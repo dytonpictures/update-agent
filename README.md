@@ -4,6 +4,7 @@ Ein kleines Windows-Tool in Rust, das Updates an einer Stelle bündelt:
 
 - **Programme** über [winget](https://learn.microsoft.com/windows/package-manager/winget/)
 - **Programme** über [Chocolatey](https://chocolatey.org/), falls installiert
+- **Microsoft 365 / Office** (Click-to-Run), falls installiert
 - **Windows Update** über die offizielle Windows-Update-API
 
 Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlussliste, Log und optionalen automatischen Updates über die Aufgabenplanung.
@@ -36,6 +37,7 @@ Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlu
 | Programm-Updates (winget) | Listet und aktualisiert alle Programme, die winget kennt – still im Hintergrund, Paket für Paket. |
 | Programm-Updates (Chocolatey) | Wird automatisch erkannt. Mit `choco pin` gesperrte Pakete werden übersprungen. |
 | Keine Doppel-Updates | Kennen winget und Chocolatey dasselbe Programm (z. B. `Mozilla.Firefox` / `firefox`), aktualisiert nur Chocolatey. |
+| Microsoft 365 / Office | Erkennt Click-to-Run-Office, vergleicht mit Microsofts offiziellem Release-Feed des installierten Kanals und aktualisiert über `OfficeC2RClient.exe`. Sind Office-Programme geöffnet, fragt Office selbst nach. Auch eine bestimmte/ältere Version ist wählbar. |
 | Windows Update | Sucht, lädt und installiert Software-Updates (keine Treiber). |
 | Neustart-Erkennung | Erkennt, wenn Windows auf einen Neustart wartet; optional automatischer Neustart mit 5 Minuten Vorwarnung. |
 | Ausschlussliste | Einzelne Programme dauerhaft von Updates ausnehmen. |
@@ -136,6 +138,8 @@ update-agent update --reboot        # bei Bedarf neu starten (5 Min. Vorwarnung,
 update-agent versions Mozilla.Firefox              # verfügbare Versionen anzeigen
 update-agent install Mozilla.Firefox --version 120.0   # bestimmte Version, auch älter (Downgrade)
 update-agent install python --version 3.15.0 --choco   # dasselbe über Chocolatey (Admin)
+update-agent versions office                           # Office-Versionen des installierten Kanals
+update-agent install office --version 16.0.20625.20174 # Office auf eine bestimmte Version
 
 update-agent exclude add Mozilla.Firefox   # winget-ID oder Chocolatey-Paketname
 update-agent exclude remove Mozilla.Firefox
@@ -145,6 +149,7 @@ update-agent log                    # letzte 30 Log-Einträge
 update-agent log -l 100
 
 update-agent gui --tray             # unsichtbar im Infobereich starten
+update-agent test-notification      # Testbenachrichtigung anzeigen
 update-agent setup                  # nach C:\Program Files\UpdateAgent kopieren (Admin)
 
 update-agent --help                 # Hilfe zu allen Befehlen
@@ -188,6 +193,7 @@ Datei: `%APPDATA%\update-agent\config.json` – wird bei Bedarf automatisch ange
 |---|---|
 | `exclude` | winget-IDs bzw. Chocolatey-Paketnamen, die nie aktualisiert werden (Groß-/Kleinschreibung egal). |
 | `disable_chocolatey` | `true` = Chocolatey ignorieren, auch wenn es installiert ist. |
+| `disable_office` | `true` = Microsoft 365/Office nicht prüfen. |
 | `disable_notifications` | `true` = keine Windows-Benachrichtigungen. |
 
 ## Log
@@ -273,6 +279,7 @@ src/
 ├── winupdate.rs  Windows Update über die COM-API (via PowerShell)
 ├── schedule.rs   Geplanter Task über schtasks
 ├── notify.rs     Windows-Benachrichtigungen (Toasts)
+├── office.rs     Microsoft 365/Office: Registry, Release-Feed, OfficeC2RClient
 ├── store.rs      Konfiguration (atomar) und Log (mit Rotation)
 ├── sys.rs        Sichere Pfade, Prozesse mit Zeitlimit, Installations-Sperre
 └── ps.rs         PowerShell-Hilfen (Admin-Prüfung, Neustart-Erkennung)
