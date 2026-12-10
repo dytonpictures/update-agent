@@ -26,6 +26,9 @@ pub struct Config {
     /// winget-IDs, die nie automatisch aktualisiert werden.
     #[serde(default)]
     pub exclude: Vec<String>,
+    /// Chocolatey ignorieren, auch wenn es installiert ist.
+    #[serde(default)]
+    pub disable_chocolatey: bool,
 }
 
 impl Config {

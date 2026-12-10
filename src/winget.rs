@@ -1,5 +1,6 @@
 //! Programm-Updates über winget.
 
+use crate::apps::{Source, Upgrade};
 use crate::ps::CREATE_NO_WINDOW;
 use anyhow::{Context, Result};
 use std::os::windows::process::CommandExt;
@@ -12,14 +13,6 @@ const UPGRADE_ARGS: [&str; 5] = [
     "--accept-source-agreements",
     "--disable-interactivity",
 ];
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Upgrade {
-    pub name: String,
-    pub id: String,
-    pub version: String,
-    pub available: String,
-}
 
 /// Listet alle Programme auf, für die winget ein Update kennt.
 pub fn list_upgrades() -> Result<Vec<Upgrade>> {
@@ -110,6 +103,7 @@ pub fn parse_table(text: &str) -> Vec<Upgrade> {
             id,
             version: col(2),
             available: col(3),
+            source: Source::Winget,
         });
     }
     result

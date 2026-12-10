@@ -1,7 +1,7 @@
 //! Kleine grafische Oberfläche (egui/eframe).
 
+use crate::apps::{self, Upgrade};
 use crate::store::{self, Config};
-use crate::winget::{self, Upgrade};
 use crate::winupdate::{self, WinUpdate};
 use crate::{ps, schedule};
 use eframe::egui::{self, Color32, RichText};
@@ -32,6 +32,7 @@ struct Shared {
     win_selected: bool,
     log: Vec<String>,
     reboot_pending: bool,
+    choco: bool,
 }
 
 impl Shared {
@@ -98,27 +99,27 @@ fn set_busy(s: &State, ctx: &egui::Context, msg: &str) {
     ctx.request_repaint();
 }
 
-fn search(s: &State, ctx: &egui::Context, _admin: bool) {
+fn search(s: &State, ctx: &egui::Context, admin: bool) {
     set_busy(s, ctx, "Suche Programm-Updates …");
     let cfg = Config::load().unwrap_or_default();
-    let result = winget::list_upgrades();
+    let found = apps::find(&cfg);
     {
         let mut g = s.lock().unwrap();
-        match result {
-            Ok(ups) => {
-                g.apps = ups
-                    .into_iter()
-                    .map(|up| AppRow {
-                        selected: !cfg.is_excluded(&up.id),
-                        up,
-                        state: RowState::Idle,
-                    })
-                    .collect();
-                let n = g.apps.len();
-                g.log(format!("{n} Programm-Update(s) gefunden"));
-            }
-            Err(e) => g.log(format!("Fehler bei winget: {e:#}")),
+        for e in &found.errors {
+            g.log(format!("Fehler: {e}"));
         }
+        g.choco = found.choco_available;
+        g.apps = found
+            .upgrades
+            .into_iter()
+            .map(|up| AppRow {
+                selected: !cfg.is_excluded(&up.id) && (admin || !up.source.needs_admin()),
+                up,
+                state: RowState::Idle,
+            })
+            .collect();
+        let n = g.apps.len();
+        g.log(format!("{n} Programm-Update(s) gefunden"));
     }
     ctx.request_repaint();
 
@@ -139,27 +140,33 @@ fn search(s: &State, ctx: &egui::Context, _admin: bool) {
 }
 
 fn install(s: &State, ctx: &egui::Context, admin: bool) {
-    let todo: Vec<(usize, String, String)> = {
+    let todo: Vec<(usize, Upgrade)> = {
         let g = s.lock().unwrap();
         g.apps
             .iter()
             .enumerate()
             .filter(|(_, r)| r.selected && r.state != RowState::Ok)
-            .map(|(i, r)| (i, r.up.id.clone(), r.up.name.clone()))
+            .filter(|(_, r)| admin || !r.up.source.needs_admin())
+            .map(|(i, r)| (i, r.up.clone()))
             .collect()
     };
 
-    for (i, id, name) in todo {
+    for (i, up) in todo {
         {
             let mut g = s.lock().unwrap();
             g.apps[i].state = RowState::Running;
-            g.busy = Some(format!("Aktualisiere {name} …"));
+            g.busy = Some(format!("Aktualisiere {} …", up.name));
         }
         ctx.request_repaint();
-        let ok = winget::upgrade_captured(&id).unwrap_or(false);
+        let ok = apps::upgrade(&up, true).unwrap_or(false);
         let mut g = s.lock().unwrap();
         g.apps[i].state = if ok { RowState::Ok } else { RowState::Failed };
-        g.log(format!("{} {name}", if ok { "OK     " } else { "FEHLER " }));
+        g.log(format!(
+            "{} [{}] {}",
+            if ok { "OK     " } else { "FEHLER " },
+            up.source.label(),
+            up.name
+        ));
     }
 
     let do_windows = admin && {
@@ -272,18 +279,28 @@ impl eframe::App for App {
                 egui::CollapsingHeader::new(RichText::new(format!("Programme ({n_apps})")).strong())
                     .default_open(true)
                     .show(ui, |ui| {
+                        if g.choco {
+                            let hint = if self.admin {
+                                "Chocolatey erkannt."
+                            } else {
+                                "Chocolatey erkannt – Chocolatey-Updates brauchen Administratorrechte."
+                            };
+                            ui.label(RichText::new(hint).weak());
+                        }
                         if !g.searched && n_apps == 0 {
                             ui.label(RichText::new("Noch nicht gesucht.").weak());
                         } else if n_apps == 0 {
                             ui.label("Alle Programme sind aktuell.");
                         }
-                        egui::Grid::new("apps").striped(true).num_columns(5).show(ui, |ui| {
+                        egui::Grid::new("apps").striped(true).num_columns(6).show(ui, |ui| {
                             for row in g.apps.iter_mut() {
                                 let excluded = self.cfg.is_excluded(&row.up.id);
+                                let allowed = self.admin || !row.up.source.needs_admin();
                                 ui.add_enabled(
-                                    !busy && !excluded && row.state != RowState::Ok,
+                                    !busy && !excluded && allowed && row.state != RowState::Ok,
                                     egui::Checkbox::without_text(&mut row.selected),
                                 );
+                                ui.label(RichText::new(row.up.source.label()).small().weak());
                                 let name = RichText::new(&row.up.name);
                                 ui.label(if excluded { name.weak() } else { name })
                                     .on_hover_text(&row.up.id);

@@ -1,3 +1,5 @@
+mod apps;
+mod choco;
 mod gui;
 mod ps;
 mod schedule;
@@ -68,7 +70,7 @@ enum Cmd {
 
 #[derive(clap::Args, Clone, Copy)]
 struct Scope {
-    /// Nur Programme (winget)
+    /// Nur Programme (winget und – falls installiert – Chocolatey)
     #[arg(long, conflicts_with = "windows")]
     apps: bool,
     /// Nur Windows Update
@@ -148,15 +150,21 @@ fn run(cli: Cli) -> Result<bool> {
 fn check(scope: Scope) -> Result<bool> {
     let cfg = Config::load()?;
     if scope.apps() {
-        println!("== Programm-Updates (winget) ==");
-        let ups = winget::list_upgrades()?;
-        if ups.is_empty() {
+        println!("== Programm-Updates ==");
+        let found = apps::find(&cfg);
+        for e in &found.errors {
+            eprintln!("  Fehler: {e}");
+        }
+        if found.choco_available {
+            println!("  (Chocolatey erkannt – Updates brauchen Administratorrechte)");
+        }
+        if found.upgrades.is_empty() {
             println!("  Alles aktuell.");
         }
-        for u in &ups {
+        for u in &found.upgrades {
             let mark = if cfg.is_excluded(&u.id) { "  [ausgeschlossen]" } else { "" };
             println!("  {:<40} {} -> {}{}", trunc(&u.name, 40), u.version, u.available, mark);
-            println!("  {:<40} ({})", "", u.id);
+            println!("  {:<40} ({}: {})", "", u.source.label(), u.id);
         }
         println!();
     }
@@ -180,8 +188,9 @@ fn check(scope: Scope) -> Result<bool> {
 
 fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
     let cfg = Config::load()?;
+    let admin = ps::is_admin();
     let mut do_windows = scope.windows();
-    if do_windows && !ps::is_admin() {
+    if do_windows && !admin {
         if scope.windows {
             bail!("Windows-Updates brauchen Administratorrechte. Bitte Terminal 'Als Administrator ausführen'.");
         }
@@ -192,11 +201,25 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
     log(&format!("Update gestartet (apps={}, windows={do_windows})", scope.apps()));
 
     // --- Programme ---
-    let apps: Vec<_> = if scope.apps() {
-        winget::list_upgrades()?
+    let apps: Vec<apps::Upgrade> = if scope.apps() {
+        let found = apps::find(&cfg);
+        for e in &found.errors {
+            eprintln!("Fehler: {e}");
+            log(&format!("FEHLER: {e}"));
+            all_ok = false;
+        }
+        let (ok, skipped): (Vec<_>, Vec<_>) = found
+            .upgrades
             .into_iter()
             .filter(|u| !cfg.is_excluded(&u.id))
-            .collect()
+            .partition(|u| admin || !u.source.needs_admin());
+        if !skipped.is_empty() {
+            println!(
+                "Hinweis: {} Chocolatey-Update(s) übersprungen – dafür als Administrator starten.\n",
+                skipped.len()
+            );
+        }
+        ok
     } else {
         Vec::new()
     };
@@ -207,7 +230,7 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
             println!("  Alles aktuell.");
         }
         for u in &apps {
-            println!("  {} ({} -> {})", u.name, u.version, u.available);
+            println!("  {} ({} -> {}) [{}]", u.name, u.version, u.available, u.source.label());
         }
         println!();
     }
@@ -239,12 +262,13 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
 
     for u in &apps {
         println!("\n>> Aktualisiere {} ...", u.name);
-        match winget::upgrade(&u.id) {
-            Ok(true) => log(&format!("OK      {} {} -> {}", u.id, u.version, u.available)),
+        let src = u.source.label();
+        match apps::upgrade(u, false) {
+            Ok(true) => log(&format!("OK      [{src}] {} {} -> {}", u.id, u.version, u.available)),
             Ok(false) | Err(_) => {
                 all_ok = false;
                 eprintln!("   Update von {} fehlgeschlagen.", u.id);
-                log(&format!("FEHLER  {} {} -> {}", u.id, u.version, u.available));
+                log(&format!("FEHLER  [{src}] {} {} -> {}", u.id, u.version, u.available));
             }
         }
     }
