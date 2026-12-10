@@ -2,6 +2,7 @@ mod apps;
 mod autostart;
 mod choco;
 mod gui;
+mod notify;
 mod ps;
 mod schedule;
 mod store;

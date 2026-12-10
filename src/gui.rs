@@ -3,7 +3,7 @@
 use crate::apps::{self, Upgrade};
 use crate::store::{self, Config};
 use crate::winupdate::{self, WinUpdate};
-use crate::{autostart, ps, schedule, sys, tray};
+use crate::{autostart, notify, ps, schedule, sys, tray};
 use eframe::egui::{self, Color32, RichText};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -12,6 +12,9 @@ use std::time::Duration;
 pub(crate) const TITLE: &str = "Update-Agent";
 /// Wie oft im Hintergrund nach Updates gesucht wird.
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+const GREEN: Color32 = Color32::from_rgb(60, 160, 90);
+const ORANGE: Color32 = Color32::from_rgb(230, 140, 20);
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum RowState {
@@ -28,14 +31,26 @@ pub(crate) struct AppRow {
     pub state: RowState,
     /// Gewählte Zielversion; `None` = neueste (`up.available`).
     pub target: Option<String>,
-    /// Verfügbare Versionen (erst nach Klick auf "Version…" geladen).
+    /// Verfügbare Versionen (erst nach "Andere Version wählen…" geladen).
     pub versions: Option<Vec<String>>,
     pub loading_versions: bool,
+    /// Fehlermeldung der letzten Installation (als Tooltip).
+    pub error: Option<String>,
 }
 
 impl AppRow {
     pub fn target_version(&self) -> &str {
         self.target.as_deref().unwrap_or(&self.up.available)
+    }
+
+    /// Darf diese Zeile mit den aktuellen Rechten installiert werden?
+    fn allowed(&self, admin: bool) -> bool {
+        admin || !self.up.source.needs_admin()
+    }
+
+    /// Steht diese Zeile noch zur Installation an?
+    fn pending(&self) -> bool {
+        !self.excluded && self.state != RowState::Ok
     }
 }
 
@@ -44,12 +59,22 @@ impl AppRow {
 pub(crate) struct Shared {
     pub busy: Option<String>,
     pub searched: bool,
+    pub searching_apps: bool,
+    pub searching_win: bool,
+    /// Uhrzeit der letzten abgeschlossenen Suche.
+    pub last_search: Option<String>,
+    /// Fortschritt der laufenden Installation (erledigt, gesamt).
+    pub progress: Option<(usize, usize)>,
     pub apps: Vec<AppRow>,
     pub win: Vec<WinUpdate>,
     pub win_selected: bool,
     pub log: Vec<String>,
     pub reboot_pending: bool,
     pub choco: bool,
+    /// Fenster-Handle, um zu prüfen, ob das Fenster sichtbar ist (für Benachrichtigungen).
+    pub hwnd: isize,
+    /// Anzahl offener Updates bei der letzten Benachrichtigung (keine Wiederholungen).
+    pub notified_total: usize,
 }
 
 impl Shared {
@@ -63,9 +88,26 @@ impl Shared {
             self.log.drain(..100);
         }
     }
+
+    /// Offene Updates: nicht ausgeschlossene Programme + Windows-Updates.
+    pub fn pending_total(&self) -> usize {
+        self.apps.iter().filter(|r| r.pending()).count() + self.win.len()
+    }
 }
 
 pub(crate) type State = Arc<Mutex<Shared>>;
+
+fn lock(s: &State) -> std::sync::MutexGuard<'_, Shared> {
+    s.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Was in einer Tabellenzeile angeklickt wurde (wird nach dem Zeichnen ausgeführt).
+#[derive(Default)]
+struct RowActions {
+    load_versions: Option<Upgrade>,
+    /// (Paket-ID, ausschließen?)
+    toggle_exclude: Option<(String, bool)>,
+}
 
 pub struct App {
     s: State,
@@ -94,8 +136,10 @@ pub fn run(start_in_tray: bool) -> anyhow::Result<()> {
             .with_title(TITLE)
             .with_icon(Arc::new(icon))
             .with_visible(!start_in_tray)
-            .with_inner_size([760.0, 620.0])
-            .with_min_inner_size([520.0, 420.0]),
+            .with_inner_size([820.0, 640.0])
+            .with_min_inner_size([560.0, 420.0]),
+        // Fenstergröße/-position und aufgeklappte Bereiche merken.
+        persist_window: true,
         ..Default::default()
     };
     eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
@@ -115,6 +159,7 @@ impl App {
             hwnd: win::hwnd(cc).unwrap_or(0),
             tray_hint_shown: false,
         };
+        lock(&app.s).hwnd = app.hwnd;
 
         // Ohne Fenster-Handle könnten wir das Fenster nicht zurückholen – dann kein Tray.
         if app.hwnd != 0 {
@@ -125,7 +170,7 @@ impl App {
                 hwnd: app.hwnd,
             };
             if let Err(e) = tray::install(env) {
-                app.s.lock().unwrap_or_else(PoisonError::into_inner).log(format!("Tray-Symbol nicht verfügbar: {e:#}"));
+                lock(&app.s).log(format!("Tray-Symbol nicht verfügbar: {e:#}"));
             }
         }
 
@@ -169,7 +214,7 @@ where
     F: FnOnce(&State, &egui::Context, bool) + Send + 'static,
 {
     {
-        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = lock(s);
         if g.busy.is_some() {
             return false;
         }
@@ -179,11 +224,14 @@ where
     thread::spawn(move || {
         // Stürzt eine Aufgabe ab, bleibt die Oberfläche bedienbar ("beschäftigt" wird zurückgesetzt).
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&s, &ctx, admin)));
-        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = lock(&s);
         if result.is_err() {
             g.log("Interner Fehler bei der Aufgabe – Details stehen im Log. Bitte erneut versuchen.");
         }
         g.busy = None;
+        g.progress = None;
+        g.searching_apps = false;
+        g.searching_win = false;
         drop(g);
         ctx.request_repaint();
     });
@@ -191,26 +239,29 @@ where
 }
 
 fn set_busy(s: &State, ctx: &egui::Context, msg: &str) {
-    s.lock().unwrap_or_else(PoisonError::into_inner).busy = Some(msg.to_string());
+    lock(s).busy = Some(msg.to_string());
     ctx.request_repaint();
 }
 
 pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
+    {
+        let mut g = lock(s);
+        g.searching_apps = true;
+        g.searching_win = true;
+    }
     set_busy(s, ctx, "Suche Programm-Updates …");
     // Ist die Konfiguration beschädigt, kennen wir die Ausschlüsse nicht –
     // dann nichts vorauswählen, damit nichts Ausgeschlossenes installiert wird.
     let (cfg, cfg_ok) = match Config::load() {
         Ok(c) => (c, true),
         Err(e) => {
-            s.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .log(format!("Konfiguration beschädigt – nichts vorausgewählt: {e:#}"));
+            lock(s).log(format!("Konfiguration beschädigt – nichts vorausgewählt: {e:#}"));
             (Config::default(), false)
         }
     };
     let found = apps::find(&cfg);
     {
-        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = lock(s);
         for e in &found.errors {
             g.log(format!("Fehler: {e}"));
         }
@@ -229,6 +280,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
                     target: None,
                     versions: None,
                     loading_versions: false,
+                    error: None,
                 };
                 // Auswahl und gewählte Version behalten, solange sich am Paket nichts geändert hat.
                 if let Some(prev) = old.iter().find(|p| {
@@ -244,6 +296,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
                 row
             })
             .collect();
+        g.searching_apps = false;
         let n = g.apps.len();
         g.log(format!("{n} Programm-Update(s) gefunden"));
     }
@@ -252,7 +305,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
     set_busy(s, ctx, "Suche Windows-Updates …");
     let result = winupdate::search();
     let reboot = ps::reboot_pending();
-    let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut g = lock(s);
     match result {
         Ok(ups) => {
             g.log(format!("{} Windows-Update(s) gefunden", ups.len()));
@@ -261,30 +314,50 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
         }
         Err(e) => g.log(format!("Fehler bei Windows Update: {e:#}")),
     }
+    g.searching_win = false;
     g.reboot_pending = reboot;
     g.searched = true;
+    g.last_search = Some(chrono::Local::now().format("%H:%M").to_string());
+
+    // Benachrichtigen, wenn neue Updates da sind und das Fenster nicht offen ist.
+    let total = g.pending_total();
+    let notify_now = total > g.notified_total && !win::is_visible(g.hwnd);
+    g.notified_total = total;
+    drop(g);
+    if notify_now {
+        notify::toast(
+            &format!("{total} Update(s) verfügbar"),
+            "Rechtsklick auf das Update-Agent-Symbol zum Installieren.",
+        );
+    }
 }
 
 /// Wählt alle installierbaren Programme aus (für "Alle installieren" aus dem Tray).
 pub(crate) fn select_all(s: &State, admin: bool, with_windows: bool) {
-    let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut g = lock(s);
     for r in g.apps.iter_mut() {
-        r.selected = !r.excluded && r.state != RowState::Ok && (admin || !r.up.source.needs_admin());
+        r.selected = r.pending() && r.allowed(admin);
     }
     g.win_selected = with_windows && !g.win.is_empty();
 }
 
 /// Aktualisiert eine Zeile auf ihre Zielversion und protokolliert das Ergebnis.
 /// Nach einem Downgrade wird das Programm ausgeschlossen, damit es nicht sofort wieder hochgezogen wird.
-fn upgrade_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade, target: Option<String>) {
+/// Gibt `true` bei Erfolg zurück.
+fn upgrade_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade, target: Option<String>) -> bool {
     let to = target.clone().unwrap_or_else(|| up.available.clone());
     let arrow = apps::arrow(&up.version, &to);
     {
-        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = lock(s);
         if let Some(row) = g.apps.get_mut(i) {
             row.state = RowState::Running;
+            row.error = None;
         }
-        g.busy = Some(format!("{} {} {arrow} {to} …", up.name, up.version));
+        let step = match g.progress {
+            Some((done, total)) => format!(" ({} von {total})", done + 1),
+            None => String::new(),
+        };
+        g.busy = Some(format!("Aktualisiere {}{step} …", up.name));
     }
     ctx.request_repaint();
 
@@ -292,15 +365,21 @@ fn upgrade_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade, target: O
         Some(v) if *v != up.available => apps::install_version(up, v, true),
         _ => apps::upgrade(up, true),
     };
-    let (ok, detail) = match result {
-        Ok(ok) => (ok, String::new()),
-        Err(e) => (false, format!(" – {e:#}")),
+    let (ok, error) = match result {
+        Ok(true) => (true, None),
+        Ok(false) => (false, Some("Der Installer hat einen Fehler gemeldet.".to_string())),
+        Err(e) => (false, Some(format!("{e:#}"))),
     };
 
-    let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut g = lock(s);
     if let Some(row) = g.apps.get_mut(i) {
         row.state = if ok { RowState::Ok } else { RowState::Failed };
+        row.error = error.clone();
     }
+    if let Some((done, total)) = g.progress {
+        g.progress = Some((done + 1, total));
+    }
+    let detail = error.map(|e| format!(" – {e}")).unwrap_or_default();
     g.log(format!(
         "{} [{}] {} {} {arrow} {to}{detail}",
         if ok { "OK     " } else { "FEHLER " },
@@ -332,6 +411,7 @@ fn upgrade_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade, target: O
             )),
         }
     }
+    ok
 }
 
 /// Lädt im Hintergrund die verfügbaren Versionen einer Zeile.
@@ -339,7 +419,7 @@ fn load_versions(s: &State, ctx: &egui::Context, up: Upgrade) {
     let (s, ctx) = (s.clone(), ctx.clone());
     thread::spawn(move || {
         let result = apps::list_versions(&up);
-        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = lock(&s);
         let err = result.as_ref().err().map(|e| format!("{e:#}"));
         if let Some(row) = g.apps.iter_mut().find(|r| r.up.id == up.id) {
             row.loading_versions = false;
@@ -354,87 +434,135 @@ fn load_versions(s: &State, ctx: &egui::Context, up: Upgrade) {
 
 /// Holt die prozessübergreifende Installations-Sperre oder meldet, dass schon etwas läuft.
 fn acquire_work_lock(s: &State) -> Option<sys::WorkLock> {
-    let lock = sys::WorkLock::try_acquire();
-    if lock.is_none() {
-        s.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .log(sys::BUSY_ELSEWHERE);
+    let work = sys::WorkLock::try_acquire();
+    if work.is_none() {
+        lock(s).log(sys::BUSY_ELSEWHERE);
     }
-    lock
+    work
+}
+
+/// Benachrichtigung nach einer Installation, falls das Fenster nicht offen ist.
+fn notify_finished(s: &State, ok: usize, failed: usize) {
+    let (visible, reboot) = {
+        let g = lock(s);
+        (win::is_visible(g.hwnd), g.reboot_pending)
+    };
+    if visible || ok + failed == 0 {
+        return;
+    }
+    let title = if failed == 0 {
+        format!("{ok} Update(s) installiert")
+    } else {
+        format!("{ok} installiert, {failed} fehlgeschlagen")
+    };
+    let body = if reboot {
+        "Ein Neustart ist nötig, um die Updates abzuschließen."
+    } else if failed > 0 {
+        "Details im Update-Agent-Fenster unter „Verlauf“."
+    } else {
+        "Alles erledigt."
+    };
+    notify::toast(&title, body);
 }
 
 pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) {
-    let Some(_lock) = acquire_work_lock(s) else {
+    let Some(_work) = acquire_work_lock(s) else {
         return;
     };
-    let todo: Vec<(usize, Upgrade, Option<String>)> = {
-        let g = s.lock().unwrap_or_else(PoisonError::into_inner);
-        g.apps
+    let (todo, want_windows) = {
+        let mut g = lock(s);
+        let todo: Vec<(usize, Upgrade, Option<String>)> = g
+            .apps
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.selected && r.state != RowState::Ok)
-            .filter(|(_, r)| admin || !r.up.source.needs_admin())
+            .filter(|(_, r)| r.selected && r.pending() && r.allowed(admin))
             .map(|(i, r)| (i, r.up.clone(), r.target.clone()))
-            .collect()
+            .collect();
+        let want_windows = g.win_selected && !g.win.is_empty();
+        let steps = todo.len() + usize::from(want_windows && admin);
+        g.progress = Some((0, steps));
+        (todo, want_windows)
     };
+
+    let (mut ok, mut failed) = (0, 0);
     for (i, up, target) in todo {
-        upgrade_row(s, ctx, i, &up, target);
+        if upgrade_row(s, ctx, i, &up, target) {
+            ok += 1;
+        } else {
+            failed += 1;
+        }
     }
 
-    let (want_windows, has_windows) = {
-        let g = s.lock().unwrap_or_else(PoisonError::into_inner);
-        (g.win_selected, !g.win.is_empty())
-    };
-    if want_windows && has_windows && !admin {
-        s.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .log("Windows-Updates übersprungen – dafür als Administrator starten.");
+    if want_windows && !admin {
+        lock(s).log("Windows-Updates übersprungen – dafür als Administrator starten.");
     }
-    if want_windows && has_windows && admin {
+    if want_windows && admin {
         set_busy(s, ctx, "Windows-Updates werden installiert (kann lange dauern) …");
         let result = winupdate::install_all();
-        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = lock(s);
         match result {
             Ok(sum) => {
                 for r in &sum.results {
                     g.log(format!("Windows [{}] {}", winupdate::code_text(r.code), r.title));
+                    if r.code == 2 {
+                        ok += 1;
+                    } else {
+                        failed += 1;
+                    }
                 }
                 if sum.results.iter().all(|r| r.code == 2) {
                     g.win.clear();
                 }
             }
-            Err(e) => g.log(format!("Fehler bei Windows Update: {e:#}")),
+            Err(e) => {
+                failed += 1;
+                g.log(format!("Fehler bei Windows Update: {e:#}"));
+            }
+        }
+        if let Some((done, total)) = g.progress {
+            g.progress = Some((done + 1, total));
         }
     }
 
     let reboot = ps::reboot_pending();
-    let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
-    g.reboot_pending = reboot;
-    g.log("Fertig.");
+    {
+        let mut g = lock(s);
+        g.reboot_pending = reboot;
+        g.notified_total = g.pending_total();
+        g.log(format!("Fertig: {ok} erfolgreich, {failed} fehlgeschlagen."));
+    }
+    notify_finished(s, ok, failed);
 }
 
 /// Ein einzelnes Programm aktualisieren (aus dem Tray-Untermenü).
 pub(crate) fn install_one(s: &State, ctx: &egui::Context, admin: bool, id: &str) {
-    let Some(_lock) = acquire_work_lock(s) else {
+    let Some(_work) = acquire_work_lock(s) else {
         return;
     };
     let found = {
-        let g = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let g = lock(s);
         g.apps
             .iter()
             .position(|r| r.up.id == id)
             .map(|i| (i, g.apps[i].up.clone(), g.apps[i].target.clone()))
     };
-    match found {
-        Some((_, up, _)) if up.source.needs_admin() && !admin => s
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .log(format!("{} braucht Administratorrechte.", up.name)),
-        Some((i, up, target)) => upgrade_row(s, ctx, i, &up, target),
-        None => {}
-    }
+    let result = match found {
+        Some((_, up, _)) if up.source.needs_admin() && !admin => {
+            lock(s).log(format!("{} braucht Administratorrechte.", up.name));
+            None
+        }
+        Some((i, up, target)) => Some(upgrade_row(s, ctx, i, &up, target)),
+        None => None,
+    };
     let reboot = ps::reboot_pending();
-    s.lock().unwrap_or_else(PoisonError::into_inner).reboot_pending = reboot;
+    {
+        let mut g = lock(s);
+        g.reboot_pending = reboot;
+        g.notified_total = g.pending_total();
+    }
+    if let Some(ok) = result {
+        notify_finished(s, usize::from(ok), usize::from(!ok));
+    }
 }
 
 impl eframe::App for App {
@@ -445,10 +573,7 @@ impl eframe::App for App {
             win::hide(self.hwnd);
             if !self.tray_hint_shown {
                 self.tray_hint_shown = true;
-                self.s
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .log("Läuft im Infobereich (Tray) weiter – Rechtsklick auf das Symbol für das Schnellmenü.");
+                lock(&self.s).log("Läuft im Infobereich (Tray) weiter – Rechtsklick auf das Symbol für das Schnellmenü.");
             }
         }
 
@@ -456,73 +581,131 @@ impl eframe::App for App {
         let mut do_install = false;
         let mut do_elevate = false;
         let mut do_reboot = false;
-        let mut do_load_versions: Option<Upgrade> = None;
-        let mut cfg_error: Option<String> = None;
+        let mut acts = RowActions::default();
 
         let s = self.s.clone();
-        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = lock(&s);
         let busy = g.busy.is_some();
+        let admin = self.admin;
+
+        // F5 = suchen
+        if !busy && ctx.input(|i| i.key_pressed(egui::Key::F5)) {
+            do_search = true;
+        }
+
+        // Kennzahlen für Kopfzeile und Knöpfe
+        let pending_total = g.pending_total();
+        let selected_count = g
+            .apps
+            .iter()
+            .filter(|r| r.selected && r.pending() && r.allowed(admin))
+            .count()
+            + if admin && g.win_selected { g.win.len() } else { 0 };
+        let needs_admin_count = g.apps.iter().filter(|r| r.pending() && !r.allowed(admin)).count()
+            + if admin { 0 } else { g.win.len() };
 
         // ---------- Kopfzeile ----------
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.heading(TITLE);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.admin {
-                        ui.label(RichText::new("Administrator").color(Color32::from_rgb(60, 160, 90)));
+                    if admin {
+                        ui.label(RichText::new("● Administrator").color(GREEN));
                     } else {
                         ui.label(RichText::new("Standardbenutzer").weak());
                     }
                 });
             });
-            ui.add_space(4.0);
+
+            // Statuszeile
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
-                do_search = ui.add_enabled(!busy, egui::Button::new("Nach Updates suchen")).clicked();
-                let any = g.apps.iter().any(|r| r.selected && r.state != RowState::Ok)
-                    || (self.admin && g.win_selected && !g.win.is_empty());
-                do_install = ui
-                    .add_enabled(!busy && any, egui::Button::new("Ausgewählte installieren"))
-                    .clicked();
                 if let Some(msg) = &g.busy {
                     ui.add(egui::Spinner::new());
                     ui.label(msg);
+                } else if !g.searched {
+                    ui.label(RichText::new("Noch nicht gesucht").weak());
+                } else if pending_total == 0 {
+                    ui.label(RichText::new("✓ Alles aktuell").color(GREEN).strong());
+                } else {
+                    ui.label(RichText::new(format!("{pending_total} Update(s) verfügbar")).strong());
+                }
+                if let Some(t) = &g.last_search {
+                    ui.label(RichText::new(format!("· zuletzt gesucht {t}")).weak());
                 }
             });
-            if !self.admin {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Für Windows- und Chocolatey-Updates werden Administratorrechte benötigt.")
-                            .color(ui.visuals().warn_fg_color),
+            if let Some((done, total)) = g.progress {
+                if total > 0 {
+                    ui.add(
+                        egui::ProgressBar::new(done as f32 / total as f32)
+                            .text(format!("{done} von {total}"))
+                            .desired_height(14.0),
                     );
-                    do_elevate = ui.add_enabled(!busy, egui::Button::new("Als Administrator neu starten")).clicked();
+                }
+            }
+
+            // Aktionen
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let label = if selected_count > 0 {
+                    format!("{selected_count} Update(s) installieren")
+                } else {
+                    "Installieren".to_string()
+                };
+                do_install = ui
+                    .add_enabled(
+                        !busy && selected_count > 0,
+                        egui::Button::new(RichText::new(label).strong()).min_size(egui::vec2(170.0, 26.0)),
+                    )
+                    .on_disabled_hover_text("Nichts ausgewählt")
+                    .clicked();
+                do_search = ui
+                    .add_enabled(!busy, egui::Button::new("Nach Updates suchen").min_size(egui::vec2(0.0, 26.0)))
+                    .on_hover_text("Taste F5")
+                    .clicked()
+                    || do_search;
+            });
+
+            // Hinweise – nur, wenn sie gerade etwas bedeuten
+            if g.reboot_pending {
+                banner(ui, "Ein Neustart ist nötig, um Updates abzuschließen.", |ui| {
+                    do_reboot = ui.add_enabled(!busy, egui::Button::new("In 1 Minute neu starten")).clicked();
                 });
             }
-            if g.reboot_pending {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Ein Neustart ist nötig, um Updates abzuschließen.")
-                            .color(ui.visuals().warn_fg_color),
-                    );
-                    do_reboot = ui.add_enabled(!busy, egui::Button::new("In 1 Minute neu starten")).clicked();
+            if !admin && needs_admin_count > 0 {
+                let text = format!("{needs_admin_count} Update(s) brauchen Administratorrechte (Windows/Chocolatey).");
+                banner(ui, &text, |ui| {
+                    do_elevate = ui.add_enabled(!busy, egui::Button::new("Als Administrator neu starten")).clicked();
                 });
             }
             ui.add_space(6.0);
         });
 
-        // ---------- Log ----------
+        // ---------- Verlauf ----------
         egui::TopBottomPanel::bottom("log")
             .resizable(true)
-            .default_height(130.0)
+            .default_height(120.0)
             .show(ctx, |ui| {
                 ui.add_space(4.0);
-                ui.label(RichText::new("Verlauf").strong());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Verlauf").strong());
+                    if ui.small_button("Logdatei öffnen").clicked() {
+                        open_path(&store::log_path());
+                    }
+                });
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for line in &g.log {
-                            ui.label(RichText::new(line).monospace().size(12.0));
+                            let text = RichText::new(line).monospace().size(12.0);
+                            let text = if line.contains("FEHLER") || line.contains("Fehler") {
+                                text.color(ui.visuals().error_fg_color)
+                            } else {
+                                text
+                            };
+                            ui.label(text);
                         }
                     });
             });
@@ -530,133 +713,101 @@ impl eframe::App for App {
         // ---------- Inhalt ----------
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                // Programme
-                let n_apps = g.apps.len();
-                egui::CollapsingHeader::new(RichText::new(format!("Programme ({n_apps})")).strong())
+                // ----- Programme -----
+                let active: usize = g.apps.iter().filter(|r| !r.excluded).count();
+                egui::CollapsingHeader::new(RichText::new(format!("Programme ({active})")).strong())
+                    .id_salt("programme")
                     .default_open(true)
                     .show(ui, |ui| {
-                        if g.choco {
-                            let hint = if self.admin {
-                                "Chocolatey erkannt."
-                            } else {
-                                "Chocolatey erkannt – Chocolatey-Updates brauchen Administratorrechte."
-                            };
-                            ui.label(RichText::new(hint).weak());
-                        }
-                        if !g.searched && n_apps == 0 {
+                        if g.searching_apps {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Spinner::new().size(12.0));
+                                ui.label(RichText::new("Suche läuft …").weak());
+                            });
+                        } else if !g.searched && g.apps.is_empty() {
                             ui.label(RichText::new("Noch nicht gesucht.").weak());
-                        } else if n_apps == 0 {
-                            ui.label("Alle Programme sind aktuell.");
+                        } else if active == 0 {
+                            ui.label(RichText::new("✓ Alle Programme sind aktuell.").color(GREEN));
                         }
-                        egui::Grid::new("apps").striped(true).num_columns(6).show(ui, |ui| {
-                            for row in g.apps.iter_mut() {
-                                let allowed = self.admin || !row.up.source.needs_admin();
-                                ui.add_enabled(
-                                    !busy && !row.excluded && allowed && row.state != RowState::Ok,
-                                    egui::Checkbox::without_text(&mut row.selected),
-                                );
-                                ui.label(RichText::new(row.up.source.label()).small().weak());
-                                let name = RichText::new(&row.up.name);
-                                ui.label(if row.excluded { name.weak() } else { name })
-                                    .on_hover_text(&row.up.id);
-                                // Version: installiert  ↑/↓/=  Ziel  [Version…]
-                                ui.horizontal(|ui| {
-                                    let to = row.target_version().to_string();
-                                    ui.label(&row.up.version);
-                                    ui.label(arrow_text(&row.up.version, &to));
-                                    match &row.versions {
-                                        Some(vs) if !vs.is_empty() => {
-                                            let mut picked: Option<String> = None;
-                                            egui::ComboBox::from_id_salt(("ver", &row.up.id))
-                                                .selected_text(&to)
-                                                .height(300.0)
-                                                .show_ui(ui, |ui| {
-                                                    for v in vs {
-                                                        let label = format!("{}  {v}", apps::arrow(&row.up.version, v));
-                                                        if ui.selectable_label(*v == to, label).clicked() {
-                                                            picked = Some(v.clone());
-                                                        }
-                                                    }
-                                                });
-                                            if let Some(v) = picked {
-                                                row.target = (v != row.up.available).then_some(v);
-                                                if !row.excluded && row.state != RowState::Ok {
-                                                    row.selected = true;
-                                                }
-                                            }
+
+                        if active > 0 {
+                            ui.horizontal(|ui| {
+                                ui.add_enabled_ui(!busy, |ui| {
+                                    if ui.small_button("Alle auswählen").clicked() {
+                                        for r in g.apps.iter_mut() {
+                                            r.selected = r.pending() && r.allowed(admin);
                                         }
-                                        _ => {
-                                            ui.label(&to);
-                                            if row.versions.as_ref().is_some_and(Vec::is_empty) {
-                                                ui.label(RichText::new("(keine weiteren Versionen)").weak().small());
-                                            }
-                                            if row.loading_versions {
-                                                ui.add(egui::Spinner::new().size(12.0));
-                                            } else if row.versions.is_none()
-                                                && ui
-                                                    .add_enabled(!busy, egui::Button::new("Version…").small())
-                                                    .on_hover_text("Andere Version wählen – auch ältere (Downgrade)")
-                                                    .clicked()
-                                            {
-                                                row.loading_versions = true;
-                                                do_load_versions = Some(row.up.clone());
-                                            }
+                                    }
+                                    if ui.small_button("Keine").clicked() {
+                                        for r in g.apps.iter_mut() {
+                                            r.selected = false;
                                         }
                                     }
                                 });
-                                match row.state {
-                                    RowState::Idle => ui.label(""),
-                                    RowState::Running => ui.add(egui::Spinner::new().size(14.0)),
-                                    RowState::Ok => ui.label(RichText::new("aktualisiert").color(Color32::from_rgb(60, 160, 90))),
-                                    RowState::Failed => ui.label(RichText::new("fehlgeschlagen").color(ui.visuals().error_fg_color)),
-                                };
-                                let label = if row.excluded { "wieder einschließen" } else { "ausschließen" };
-                                if ui.add_enabled(!busy, egui::Button::new(label).small()).clicked() {
-                                    // Frisch laden, ändern, atomar speichern. Ist die Datei beschädigt,
-                                    // wird sie nicht überschrieben, sondern ein Fehler gemeldet.
-                                    let excluding = !row.excluded;
-                                    let id = row.up.id.clone();
-                                    match Config::modify(|cfg| {
-                                        if excluding {
-                                            if !cfg.is_excluded(&id) {
-                                                cfg.exclude.push(id.clone());
-                                            }
-                                        } else {
-                                            cfg.exclude.retain(|e| !e.eq_ignore_ascii_case(&id));
-                                        }
-                                    }) {
-                                        Ok(cfg) => {
-                                            self.cfg = cfg;
-                                            row.excluded = excluding;
-                                            if excluding {
-                                                row.selected = false;
-                                            }
-                                        }
-                                        Err(e) => cfg_error = Some(format!("Ausschluss nicht gespeichert: {e:#}")),
-                                    }
+                                if g.choco {
+                                    ui.label(RichText::new("· Chocolatey erkannt").weak().small());
                                 }
-                                ui.end_row();
-                            }
-                        });
+                            });
+                            ui.add_space(2.0);
+                            egui::Grid::new("apps")
+                                .striped(true)
+                                .num_columns(5)
+                                .spacing([12.0, 6.0])
+                                .show(ui, |ui| {
+                                    for row in g.apps.iter_mut().filter(|r| !r.excluded) {
+                                        draw_row(ui, row, admin, busy, &mut acts);
+                                    }
+                                });
+                        }
+
+                        // Ausgeschlossene Programme getrennt und eingeklappt
+                        let excluded: usize = g.apps.iter().filter(|r| r.excluded).count();
+                        if excluded > 0 {
+                            ui.add_space(4.0);
+                            egui::CollapsingHeader::new(
+                                RichText::new(format!("Ausgeschlossen ({excluded})")).weak(),
+                            )
+                            .id_salt("ausgeschlossen")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                egui::Grid::new("excluded")
+                                    .num_columns(5)
+                                    .spacing([12.0, 6.0])
+                                    .show(ui, |ui| {
+                                        for row in g.apps.iter_mut().filter(|r| r.excluded) {
+                                            draw_row(ui, row, admin, busy, &mut acts);
+                                        }
+                                    });
+                            });
+                        }
                     });
 
                 ui.add_space(8.0);
 
-                // Windows Update
+                // ----- Windows Update -----
                 let n_win = g.win.len();
                 egui::CollapsingHeader::new(RichText::new(format!("Windows Update ({n_win})")).strong())
+                    .id_salt("windows")
                     .default_open(true)
                     .show(ui, |ui| {
-                        if !g.searched && n_win == 0 {
+                        if g.searching_win {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Spinner::new().size(12.0));
+                                ui.label(RichText::new("Suche läuft – das kann etwas dauern …").weak());
+                            });
+                        } else if !g.searched && n_win == 0 {
                             ui.label(RichText::new("Noch nicht gesucht.").weak());
                         } else if n_win == 0 {
-                            ui.label("Windows ist aktuell.");
+                            ui.label(RichText::new("✓ Windows ist aktuell.").color(GREEN));
                         } else {
-                            let admin = self.admin;
-                            ui.add_enabled(
-                                !busy && admin,
-                                egui::Checkbox::new(&mut g.win_selected, "Windows-Updates mitinstallieren"),
-                            );
+                            if admin {
+                                ui.add_enabled(
+                                    !busy,
+                                    egui::Checkbox::new(&mut g.win_selected, "Windows-Updates mitinstallieren"),
+                                );
+                            } else {
+                                ui.label(RichText::new("Installation nur als Administrator möglich.").weak());
+                            }
                             for u in &g.win {
                                 ui.label(format!("•  {}   {}", u.title, u.kb));
                             }
@@ -665,100 +816,303 @@ impl eframe::App for App {
 
                 ui.add_space(8.0);
 
-                // Automatik
-                egui::CollapsingHeader::new(RichText::new("Automatik").strong()).show(ui, |ui| {
-                    if ui
-                        .checkbox(&mut self.autostart, "Mit Windows starten (im Infobereich, sucht alle 6 Stunden)")
-                        .changed()
-                    {
-                        let msg = match autostart::set(self.autostart) {
-                            Ok(()) if self.autostart => "Autostart aktiviert".to_string(),
-                            Ok(()) => "Autostart deaktiviert".to_string(),
-                            Err(e) => {
-                                self.autostart = autostart::is_enabled();
-                                format!("Autostart konnte nicht geändert werden: {e:#}")
+                // ----- Einstellungen -----
+                egui::CollapsingHeader::new(RichText::new("Einstellungen").strong())
+                    .id_salt("einstellungen")
+                    .show(ui, |ui| {
+                        if ui
+                            .checkbox(&mut self.autostart, "Mit Windows starten (im Infobereich, sucht alle 6 Stunden)")
+                            .changed()
+                        {
+                            let msg = match autostart::set(self.autostart) {
+                                Ok(()) if self.autostart => "Autostart aktiviert".to_string(),
+                                Ok(()) => "Autostart deaktiviert".to_string(),
+                                Err(e) => {
+                                    self.autostart = autostart::is_enabled();
+                                    format!("Autostart konnte nicht geändert werden: {e:#}")
+                                }
+                            };
+                            g.log(msg);
+                        }
+
+                        let mut notifications = !self.cfg.disable_notifications;
+                        if ui
+                            .checkbox(&mut notifications, "Benachrichtigungen anzeigen (wenn das Fenster geschlossen ist)")
+                            .changed()
+                        {
+                            match Config::modify(|c| c.disable_notifications = !notifications) {
+                                Ok(c) => self.cfg = c,
+                                Err(e) => g.log(format!("Einstellung nicht gespeichert: {e:#}")),
                             }
-                        };
-                        g.log(msg);
-                    }
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Updates automatisch installieren, täglich um");
-                        ui.add(egui::TextEdit::singleline(&mut self.sched_time).desired_width(50.0));
-                        if ui.add_enabled(!busy, egui::Button::new("Einrichten")).clicked() {
-                            let msg = match crate::validate_time(&self.sched_time)
-                                .and_then(|_| schedule::create(&self.sched_time, None))
-                            {
-                                Ok(()) => format!("Automatische Updates täglich um {} eingerichtet", self.sched_time),
-                                Err(e) => format!("Einrichten fehlgeschlagen: {e:#}"),
-                            };
-                            g.log(msg);
                         }
-                        if ui.add_enabled(!busy, egui::Button::new("Entfernen")).clicked() {
-                            let msg = match schedule::remove() {
-                                Ok(()) => "Automatische Updates entfernt".to_string(),
-                                Err(e) => format!("Entfernen fehlgeschlagen: {e:#}"),
-                            };
-                            g.log(msg);
-                        }
-                    });
-                    ui.label(
-                        RichText::new("Installiert alle nicht ausgeschlossenen Updates, während du angemeldet bist.")
+
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Automatisch installieren (geplanter Task)").strong());
+                        ui.horizontal(|ui| {
+                            ui.label("Täglich um");
+                            ui.add(egui::TextEdit::singleline(&mut self.sched_time).desired_width(50.0));
+                            if ui.add_enabled(!busy, egui::Button::new("Einrichten")).clicked() {
+                                let msg = match crate::validate_time(&self.sched_time)
+                                    .and_then(|_| schedule::create(&self.sched_time, None))
+                                {
+                                    Ok(()) => format!("Automatische Updates täglich um {} eingerichtet", self.sched_time),
+                                    Err(e) => format!("Einrichten fehlgeschlagen: {e:#}"),
+                                };
+                                g.log(msg);
+                            }
+                            if ui.add_enabled(!busy, egui::Button::new("Entfernen")).clicked() {
+                                let msg = match schedule::remove() {
+                                    Ok(()) => "Automatische Updates entfernt".to_string(),
+                                    Err(e) => format!("Entfernen fehlgeschlagen: {e:#}"),
+                                };
+                                g.log(msg);
+                            }
+                        });
+                        ui.label(
+                            RichText::new(
+                                "Installiert alle nicht ausgeschlossenen Updates, während du angemeldet bist. \
+                                 Erfordert Installation nach C:\\Program Files (update-agent setup).",
+                            )
                             .weak(),
-                    );
-                });
+                        );
+
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Konfigurationsordner öffnen").clicked() {
+                                if let Some(dir) = store::config_path().parent() {
+                                    open_path(dir);
+                                }
+                            }
+                        });
+                    });
             });
         });
 
         drop(g);
 
-        if let Some(msg) = cfg_error {
-            self.s.lock().unwrap_or_else(PoisonError::into_inner).log(msg);
+        // ---------- Aktionen ausführen (nach dem Zeichnen, ohne gehaltene Sperre) ----------
+        if let Some((id, exclude)) = acts.toggle_exclude {
+            self.toggle_exclude(&id, exclude);
         }
-        if let Some(up) = do_load_versions {
+        if let Some(up) = acts.load_versions {
             load_versions(&self.s, ctx, up);
         }
         if do_search {
-            start_job(&self.s, ctx, self.admin, search);
+            start_job(&self.s, ctx, admin, search);
         }
         if do_install {
-            start_job(&self.s, ctx, self.admin, install);
+            start_job(&self.s, ctx, admin, install);
         }
         if do_reboot {
             let msg = match ps::schedule_reboot(60) {
                 Ok(()) => "Neustart in 1 Minute (abbrechen: shutdown /a)".to_string(),
                 Err(e) => format!("Neustart konnte nicht geplant werden: {e:#}"),
             };
-            self.s.lock().unwrap_or_else(PoisonError::into_inner).log(msg);
+            lock(&self.s).log(msg);
         }
         if do_elevate {
-            let exe = std::env::current_exe().unwrap_or_default();
-            let script = format!(
-                "Start-Process -FilePath '{}' -ArgumentList 'gui' -Verb RunAs",
-                exe.display().to_string().replace('\'', "''")
-            );
-            // Sperre freigeben, damit die neue (Admin-)Instanz starten darf.
-            win::release_instance();
-            match ps::run(&script) {
-                Ok(_) => {
-                    tray::remove();
-                    std::process::exit(0);
+            self.relaunch_as_admin();
+        }
+    }
+}
+
+impl App {
+    /// Ausschluss ändern: frisch laden, ändern, atomar speichern. Ist die Datei beschädigt,
+    /// wird sie nicht überschrieben, sondern ein Fehler gemeldet.
+    fn toggle_exclude(&mut self, id: &str, exclude: bool) {
+        let result = Config::modify(|cfg| {
+            if exclude {
+                if !cfg.is_excluded(id) {
+                    cfg.exclude.push(id.to_string());
                 }
-                Err(_) => {
-                    win::focus_existing_instance(); // Sperre wieder übernehmen
-                    self.s.lock().unwrap_or_else(PoisonError::into_inner).log("Neustart als Administrator abgebrochen");
+            } else {
+                cfg.exclude.retain(|e| !e.eq_ignore_ascii_case(id));
+            }
+        });
+        let mut g = lock(&self.s);
+        match result {
+            Ok(cfg) => {
+                self.cfg = cfg;
+                let admin = self.admin;
+                if let Some(row) = g.apps.iter_mut().find(|r| r.up.id == id) {
+                    row.excluded = exclude;
+                    row.selected = !exclude && row.state != RowState::Ok && row.allowed(admin);
                 }
+                g.log(if exclude {
+                    format!("{id} wird nicht mehr aktualisiert (ausgeschlossen).")
+                } else {
+                    format!("{id} wird wieder aktualisiert.")
+                });
+            }
+            Err(e) => g.log(format!("Ausschluss nicht gespeichert: {e:#}")),
+        }
+    }
+
+    fn relaunch_as_admin(&mut self) {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let script = format!(
+            "Start-Process -FilePath '{}' -ArgumentList 'gui' -Verb RunAs",
+            exe.display().to_string().replace('\'', "''")
+        );
+        // Sperre freigeben, damit die neue (Admin-)Instanz starten darf.
+        win::release_instance();
+        match ps::run(&script) {
+            Ok(_) => {
+                tray::remove();
+                std::process::exit(0);
+            }
+            Err(_) => {
+                win::focus_existing_instance(); // Sperre wieder übernehmen
+                lock(&self.s).log("Neustart als Administrator abgebrochen");
             }
         }
     }
+}
+
+/// Eine Tabellenzeile: Auswahl · Name · Version · Status · Menü.
+fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: &mut RowActions) {
+    let allowed = row.allowed(admin);
+
+    ui.add_enabled(
+        !busy && row.pending() && allowed,
+        egui::Checkbox::without_text(&mut row.selected),
+    );
+
+    // Name + Quelle
+    ui.horizontal(|ui| {
+        let name = RichText::new(&row.up.name);
+        ui.label(if row.excluded { name.weak() } else { name })
+            .on_hover_text(format!("{}\nQuelle: {}", row.up.id, row.up.source.label()));
+        ui.label(RichText::new(row.up.source.label()).small().weak());
+    });
+
+    // Version: installiert → Ziel (mit Pfeil), ggf. Auswahl
+    ui.horizontal(|ui| {
+        let to = row.target_version().to_string();
+        ui.label(RichText::new(&row.up.version).weak());
+        ui.label(arrow_text(&row.up.version, &to));
+        match &row.versions {
+            Some(vs) if !vs.is_empty() => {
+                let mut picked: Option<String> = None;
+                ui.add_enabled_ui(!busy, |ui| {
+                    egui::ComboBox::from_id_salt(("ver", &row.up.id))
+                        .selected_text(&to)
+                        .height(300.0)
+                        .show_ui(ui, |ui| {
+                            for v in vs {
+                                let latest = if *v == row.up.available { "  (neueste)" } else { "" };
+                                let label = format!("{}  {v}{latest}", apps::arrow(&row.up.version, v));
+                                if ui.selectable_label(*v == to, label).clicked() {
+                                    picked = Some(v.clone());
+                                }
+                            }
+                        });
+                });
+                if let Some(v) = picked {
+                    row.target = (v != row.up.available).then_some(v);
+                    if row.pending() && allowed {
+                        row.selected = true;
+                    }
+                }
+            }
+            _ => {
+                ui.label(&to);
+                if row.loading_versions {
+                    ui.add(egui::Spinner::new().size(12.0));
+                } else if row.versions.as_ref().is_some_and(Vec::is_empty) {
+                    ui.label(RichText::new("(keine weiteren Versionen)").weak().small());
+                }
+            }
+        }
+    });
+
+    // Status
+    match row.state {
+        RowState::Running => {
+            ui.add(egui::Spinner::new().size(14.0));
+        }
+        RowState::Ok => {
+            ui.label(RichText::new("✓ aktualisiert").color(GREEN));
+        }
+        RowState::Failed => {
+            let r = ui.label(RichText::new("✗ fehlgeschlagen").color(ui.visuals().error_fg_color));
+            if let Some(e) = &row.error {
+                r.on_hover_text(e);
+            }
+        }
+        RowState::Idle if row.excluded => {
+            ui.label(RichText::new("ausgeschlossen").weak());
+        }
+        RowState::Idle if !allowed => {
+            ui.label(RichText::new("Admin nötig").color(ORANGE))
+                .on_hover_text("Chocolatey-Pakete lassen sich nur mit Administratorrechten aktualisieren.");
+        }
+        RowState::Idle => {
+            ui.label("");
+        }
+    }
+
+    // Zeilen-Menü
+    ui.add_enabled_ui(!busy, |ui| {
+        ui.menu_button("…", |ui| {
+            if row.versions.is_none()
+                && !row.loading_versions
+                && ui.button("Andere Version wählen (auch älter) …").clicked()
+            {
+                row.loading_versions = true;
+                acts.load_versions = Some(row.up.clone());
+                ui.close_menu();
+            }
+            if row.target.is_some() && ui.button("Wieder neueste Version verwenden").clicked() {
+                row.target = None;
+                ui.close_menu();
+            }
+            let label = if row.excluded {
+                "Wieder einschließen"
+            } else {
+                "Von Updates ausschließen"
+            };
+            if ui.button(label).clicked() {
+                acts.toggle_exclude = Some((row.up.id.clone(), !row.excluded));
+                ui.close_menu();
+            }
+        })
+        .response
+        .on_hover_text("Weitere Aktionen");
+    });
+
+    ui.end_row();
+}
+
+/// Hinweiszeile mit Text und einem Knopf, umbricht bei schmalem Fenster.
+fn banner(ui: &mut egui::Ui, text: &str, add_button: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .fill(ui.visuals().warn_fg_color.gamma_multiply(0.12))
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(text).color(ui.visuals().warn_fg_color));
+                add_button(ui);
+            });
+        });
+}
+
+/// Datei oder Ordner im Explorer öffnen (fester Pfad zu explorer.exe).
+fn open_path(path: &std::path::Path) {
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let _ = std::process::Command::new(format!(r"{windir}\explorer.exe"))
+        .arg(path)
+        .spawn();
 }
 
 /// Farbiger Pfeil: ↑ grün (Update), ↓ orange (Downgrade), = grau (gleiche Version).
 fn arrow_text(from: &str, to: &str) -> RichText {
     let a = apps::arrow(from, to);
     let color = match a {
-        "↑" => Color32::from_rgb(60, 160, 90),
-        "↓" => Color32::from_rgb(230, 140, 20),
+        "↑" => GREEN,
+        "↓" => ORANGE,
         _ => Color32::GRAY,
     };
     RichText::new(a).color(color).strong()
@@ -803,6 +1157,7 @@ pub(crate) mod win {
         fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn IsIconic(hwnd: isize) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
         fn FindWindowW(class: *const u16, title: *const u16) -> isize;
     }
     #[link(name = "kernel32")]
@@ -846,6 +1201,11 @@ pub(crate) mod win {
         unsafe {
             ShowWindow(hwnd, SW_HIDE);
         }
+    }
+
+    /// Ist das Fenster sichtbar und nicht minimiert? (Ohne Fenster: nein.)
+    pub fn is_visible(hwnd: isize) -> bool {
+        hwnd != 0 && unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
     }
 
     /// Läuft schon eine Instanz? Dann deren Fenster nach vorn holen und `true` zurückgeben.

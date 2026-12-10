@@ -78,10 +78,14 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-- Beim Start wird sofort nach Updates gesucht.
-- Per Häkchen auswählen, was installiert werden soll; **ausschließen** merkt sich ein Programm dauerhaft.
+- Beim Start wird sofort nach Updates gesucht (erneut: **F5**). Die Statuszeile zeigt „✓ Alles aktuell“ bzw. die Anzahl offener Updates und wann zuletzt gesucht wurde.
+- Per Häkchen auswählen (oder **Alle auswählen / Keine**), dann **„N Update(s) installieren“**. Während der Installation zeigt ein **Fortschrittsbalken** „2 von 5“.
 - Pfeile zeigen die Richtung: **↑** (grün) = Update, **↓** (orange) = Downgrade, **=** = gleiche Version.
-- **„Version…“** lädt alle verfügbaren Versionen eines Programms; dort lässt sich auch eine **ältere** wählen. Nach einem erfolgreichen Downgrade wird das Programm automatisch **ausgeschlossen**, damit das nächste Update es nicht gleich wieder hochzieht.
+- Das **„…“-Menü** jeder Zeile bietet: *Andere Version wählen (auch älter)*, *Wieder neueste Version verwenden*, *Von Updates ausschließen*. Ausgeschlossene Programme stehen eingeklappt unter **„Ausgeschlossen“**. Nach einem erfolgreichen Downgrade wird das Programm automatisch ausgeschlossen.
+- Fehlgeschlagene Updates zeigen den Grund als **Tooltip**; Fehler im Verlauf sind rot markiert, **„Logdatei öffnen“** öffnet das komplette Log.
+- Hinweise (Neustart nötig, Adminrechte nötig) erscheinen nur, wenn sie gerade zutreffen.
+- **Benachrichtigungen:** Läuft der Agent im Tray, meldet eine Windows-Benachrichtigung neue Updates und das Ergebnis einer Installation (abschaltbar unter *Einstellungen*; Absender erscheint als „Windows PowerShell“).
+- Fenstergröße, -position und aufgeklappte Bereiche werden gemerkt.
 - Ohne Adminrechte bietet das Fenster **„Als Administrator neu starten“** an.
 - Suchen und Installieren laufen im Hintergrund – das Fenster bleibt bedienbar.
 
@@ -179,6 +183,7 @@ Datei: `%APPDATA%\update-agent\config.json` – wird bei Bedarf automatisch ange
 |---|---|
 | `exclude` | winget-IDs bzw. Chocolatey-Paketnamen, die nie aktualisiert werden (Groß-/Kleinschreibung egal). |
 | `disable_chocolatey` | `true` = Chocolatey ignorieren, auch wenn es installiert ist. |
+| `disable_notifications` | `true` = keine Windows-Benachrichtigungen. |
 
 ## Log
 
@@ -262,6 +267,7 @@ src/
 ├── choco.rs      Chocolatey erkennen, `choco outdated -r` parsen, Pakete aktualisieren
 ├── winupdate.rs  Windows Update über die COM-API (via PowerShell)
 ├── schedule.rs   Geplanter Task über schtasks
+├── notify.rs     Windows-Benachrichtigungen (Toasts)
 ├── store.rs      Konfiguration (atomar) und Log (mit Rotation)
 ├── sys.rs        Sichere Pfade, Prozesse mit Zeitlimit, Installations-Sperre
 └── ps.rs         PowerShell-Hilfen (Admin-Prüfung, Neustart-Erkennung)

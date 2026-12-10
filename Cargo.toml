@@ -9,7 +9,7 @@ anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
-eframe = "0.31"
+eframe = { version = "0.31", features = ["persistence"] }
 raw-window-handle = "0.6"
 tray-icon = "0.21"
 serde = { version = "1", features = ["derive"] }
