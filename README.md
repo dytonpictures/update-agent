@@ -39,6 +39,7 @@ Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlu
 | Windows Update | Sucht, lädt und installiert Software-Updates (keine Treiber). |
 | Neustart-Erkennung | Erkennt, wenn Windows auf einen Neustart wartet; optional automatischer Neustart mit 5 Minuten Vorwarnung. |
 | Ausschlussliste | Einzelne Programme dauerhaft von Updates ausnehmen. |
+| Infobereich (Tray) | Läuft nach dem Schließen im Tray weiter, sucht alle 6 Stunden nach Updates; optional mit Windows starten. |
 | Automatik | Täglicher oder wöchentlicher Lauf über die Windows-Aufgabenplanung. |
 | Log | Jede Aktion wird mit Zeitstempel protokolliert. |
 
@@ -82,6 +83,15 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
 - Ohne Adminrechte bietet das Fenster **„Als Administrator neu starten“** an.
 - Suchen und Installieren laufen im Hintergrund – das Fenster bleibt bedienbar.
 
+### Infobereich (Tray)
+
+- **Fenster schließen** = der Agent läuft im Infobereich (unten rechts) weiter.
+- **Linksklick** auf das Symbol öffnet das Fenster wieder.
+- **Rechtsklick** → *Öffnen* · *Nach Updates suchen* · *Beenden*.
+- Im Hintergrund wird **alle 6 Stunden** gesucht (installiert wird nur auf Klick).
+- **„Mit Windows starten“** (Abschnitt *Automatik*) trägt den Agenten in den Autostart ein; er startet dann unsichtbar im Tray (`update-agent gui --tray`).
+- Es läuft immer nur **eine Instanz** – ein zweiter Start holt das vorhandene Fenster nach vorn.
+
 ## Kommandozeile
 
 ```powershell
@@ -101,6 +111,8 @@ update-agent exclude list
 
 update-agent log                    # letzte 30 Log-Einträge
 update-agent log -l 100
+
+update-agent gui --tray             # unsichtbar im Infobereich starten
 
 update-agent --help                 # Hilfe zu allen Befehlen
 ```
@@ -187,7 +199,8 @@ cargo build --release
 ```
 src/
 ├── main.rs       Kommandozeile (clap) und Ablauf von check/update
-├── gui.rs        Oberfläche (egui/eframe), Arbeit in Hintergrund-Threads
+├── gui.rs        Oberfläche (egui/eframe), Tray-Symbol, Einzelinstanz
+├── autostart.rs  „Mit Windows starten“ über den Run-Schlüssel (HKCU)
 ├── apps.rs       Gemeinsame Paketliste aus winget + Chocolatey, Duplikat-Erkennung
 ├── winget.rs     winget aufrufen und Tabellenausgabe parsen
 ├── choco.rs      Chocolatey erkennen, `choco outdated -r` parsen, Pakete aktualisieren

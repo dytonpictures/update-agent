@@ -1,4 +1,5 @@
 mod apps;
+mod autostart;
 mod choco;
 mod gui;
 mod ps;
@@ -24,7 +25,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Grafische Oberfläche öffnen (Standard ohne Befehl)
-    Gui,
+    Gui {
+        /// Unsichtbar im Infobereich (Tray) starten
+        #[arg(long)]
+        tray: bool,
+    },
     /// Zeigt verfügbare Updates an (ändert nichts)
     Check {
         #[command(flatten)]
@@ -111,8 +116,8 @@ fn main() -> ExitCode {
 
 /// Gibt `Ok(false)` zurück, wenn einzelne Updates fehlgeschlagen sind.
 fn run(cli: Cli) -> Result<bool> {
-    match cli.cmd.unwrap_or(Cmd::Gui) {
-        Cmd::Gui => gui::run().map(|_| true),
+    match cli.cmd.unwrap_or(Cmd::Gui { tray: false }) {
+        Cmd::Gui { tray } => gui::run(tray).map(|_| true),
         Cmd::Check { scope } => check(scope),
         Cmd::Update { scope, yes, reboot } => update(scope, yes, reboot),
         Cmd::Exclude { action } => exclude(action),

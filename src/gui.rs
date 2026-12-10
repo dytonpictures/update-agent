@@ -1,12 +1,20 @@
-//! Kleine grafische Oberfläche (egui/eframe).
+//! Kleine grafische Oberfläche (egui/eframe) mit Tray-Symbol.
 
 use crate::apps::{self, Upgrade};
 use crate::store::{self, Config};
 use crate::winupdate::{self, WinUpdate};
-use crate::{ps, schedule};
+use crate::{autostart, ps, schedule};
 use eframe::egui::{self, Color32, RichText};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+const TITLE: &str = "Update-Agent";
+/// Wie oft im Hintergrund nach Updates gesucht wird.
+const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Clone, Copy, PartialEq)]
 enum RowState {
@@ -45,53 +53,152 @@ impl Shared {
 }
 
 type State = Arc<Mutex<Shared>>;
+type Job = fn(&State, &egui::Context, bool);
 
 pub struct App {
     s: State,
     cfg: Config,
     admin: bool,
     sched_time: String,
+    autostart: bool,
+    hwnd: isize,
+    tray: Option<TrayIcon>,
+    quit: Arc<AtomicBool>,
+    tray_hint_shown: bool,
 }
 
-/// Startet das Fenster.
-pub fn run() -> anyhow::Result<()> {
-    detach_console();
+/// Startet das Fenster. Mit `start_in_tray` bleibt es zunächst unsichtbar.
+pub fn run(start_in_tray: bool) -> anyhow::Result<()> {
+    if win::focus_existing_instance() {
+        return Ok(());
+    }
+    win::detach_console();
+
+    let icon = egui::IconData {
+        rgba: icon_rgba(32),
+        width: 32,
+        height: 32,
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Update-Agent")
+            .with_title(TITLE)
+            .with_icon(Arc::new(icon))
+            .with_visible(!start_in_tray)
             .with_inner_size([760.0, 620.0])
             .with_min_inner_size([520.0, 420.0]),
         ..Default::default()
     };
-    eframe::run_native(
-        "Update-Agent",
-        options,
-        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
-    )
-    .map_err(|e| anyhow::anyhow!("GUI-Fehler: {e}"))
+    eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+        .map_err(|e| anyhow::anyhow!("GUI-Fehler: {e}"))
 }
 
 impl App {
-    fn new(ctx: &egui::Context) -> Self {
-        let app = Self {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let ctx = cc.egui_ctx.clone();
+        let mut app = Self {
             s: State::default(),
             cfg: Config::load().unwrap_or_default(),
             admin: ps::is_admin(),
             sched_time: "03:00".into(),
+            autostart: autostart::is_enabled(),
+            hwnd: win::hwnd(cc).unwrap_or(0),
+            tray: None,
+            quit: Arc::new(AtomicBool::new(false)),
+            tray_hint_shown: false,
         };
-        app.spawn(ctx, search); // beim Start direkt suchen
+
+        // Ohne Fenster-Handle könnten wir das Fenster nicht zurückholen – dann kein Tray.
+        if app.hwnd != 0 {
+            match create_tray(&app, &ctx) {
+                Ok(tray) => app.tray = Some(tray),
+                Err(e) => app.s.lock().unwrap().log(format!("Tray-Symbol nicht verfügbar: {e:#}")),
+            }
+        }
+
+        start_job(&app.s, &ctx, app.admin, search); // beim Start direkt suchen
+
+        // Regelmäßige Suche im Hintergrund.
+        let (s, ctx2, admin) = (app.s.clone(), ctx.clone(), app.admin);
+        thread::spawn(move || loop {
+            thread::sleep(CHECK_INTERVAL);
+            if s.lock().unwrap().busy.is_none() {
+                start_job(&s, &ctx2, admin, search);
+            }
+        });
+
         app
     }
+}
 
-    fn spawn(&self, ctx: &egui::Context, job: fn(&State, &egui::Context, bool)) {
-        let (s, ctx, admin) = (self.s.clone(), ctx.clone(), self.admin);
-        s.lock().unwrap().busy = Some("Starte …".into());
-        thread::spawn(move || {
-            job(&s, &ctx, admin);
-            s.lock().unwrap().busy = None;
-            ctx.request_repaint();
-        });
-    }
+/// Startet eine Aufgabe in einem Hintergrund-Thread.
+fn start_job(s: &State, ctx: &egui::Context, admin: bool, job: Job) {
+    let (s, ctx) = (s.clone(), ctx.clone());
+    s.lock().unwrap().busy = Some("Starte …".into());
+    thread::spawn(move || {
+        job(&s, &ctx, admin);
+        s.lock().unwrap().busy = None;
+        ctx.request_repaint();
+    });
+}
+
+fn create_tray(app: &App, ctx: &egui::Context) -> anyhow::Result<TrayIcon> {
+    let open = MenuItem::new("Öffnen", true, None);
+    let check = MenuItem::new("Nach Updates suchen", true, None);
+    let exit = MenuItem::new("Beenden", true, None);
+    let menu = Menu::new();
+    menu.append_items(&[&open, &check, &PredefinedMenuItem::separator(), &exit])?;
+
+    let tray = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .with_tooltip(TITLE)
+        .with_icon(tray_icon::Icon::from_rgba(icon_rgba(32), 32, 32)?)
+        .build()?;
+
+    let hwnd = app.hwnd;
+
+    // Linksklick auf das Symbol: Fenster anzeigen.
+    let ctx_click = ctx.clone();
+    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = e
+        {
+            win::show(hwnd);
+            ctx_click.request_repaint();
+        }
+    }));
+
+    // Menü-Einträge.
+    let (open_id, check_id, exit_id) = (open.id().clone(), check.id().clone(), exit.id().clone());
+    let (s, ctx, admin, quit) = (app.s.clone(), ctx.clone(), app.admin, app.quit.clone());
+    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+        if e.id == open_id {
+            win::show(hwnd);
+        } else if e.id == check_id {
+            if s.lock().unwrap().busy.is_none() {
+                start_job(&s, &ctx, admin, search);
+            }
+            win::show(hwnd);
+        } else if e.id == exit_id {
+            if s.lock().unwrap().busy.is_some() {
+                s.lock().unwrap().log("Bitte warten – es läuft noch eine Aufgabe.");
+                win::show(hwnd);
+            } else {
+                quit.store(true, Ordering::SeqCst);
+                // Falls das (versteckte) Fenster nicht mehr neu zeichnet: hart beenden.
+                thread::spawn(|| {
+                    thread::sleep(Duration::from_secs(2));
+                    std::process::exit(0);
+                });
+            }
+        }
+        ctx.request_repaint();
+    }));
+
+    Ok(tray)
 }
 
 fn set_busy(s: &State, ctx: &egui::Context, msg: &str) {
@@ -198,6 +305,25 @@ fn install(s: &State, ctx: &egui::Context, admin: bool) {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // "Beenden" aus dem Tray-Menü.
+        if self.quit.load(Ordering::SeqCst) {
+            self.tray = None; // Symbol sauber entfernen
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        // Fenster schließen = in den Tray minimieren.
+        if self.tray.is_some() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            win::hide(self.hwnd);
+            if !self.tray_hint_shown {
+                self.tray_hint_shown = true;
+                self.s
+                    .lock()
+                    .unwrap()
+                    .log("Läuft im Infobereich (Tray) weiter – Beenden über Rechtsklick auf das Symbol.");
+            }
+        }
+
         let mut do_search = false;
         let mut do_install = false;
         let mut do_elevate = false;
@@ -211,7 +337,7 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.heading("Update-Agent");
+                ui.heading(TITLE);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.admin {
                         ui.label(RichText::new("Administrator").color(Color32::from_rgb(60, 160, 90)));
@@ -236,7 +362,7 @@ impl eframe::App for App {
             if !self.admin {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Für Windows-Updates werden Administratorrechte benötigt.")
+                        RichText::new("Für Windows- und Chocolatey-Updates werden Administratorrechte benötigt.")
                             .color(ui.visuals().warn_fg_color),
                     );
                     do_elevate = ui.add_enabled(!busy, egui::Button::new("Als Administrator neu starten")).clicked();
@@ -352,9 +478,24 @@ impl eframe::App for App {
                 ui.add_space(8.0);
 
                 // Automatik
-                egui::CollapsingHeader::new(RichText::new("Automatische Updates").strong()).show(ui, |ui| {
+                egui::CollapsingHeader::new(RichText::new("Automatik").strong()).show(ui, |ui| {
+                    if ui
+                        .checkbox(&mut self.autostart, "Mit Windows starten (im Infobereich, sucht alle 6 Stunden)")
+                        .changed()
+                    {
+                        let msg = match autostart::set(self.autostart) {
+                            Ok(()) if self.autostart => "Autostart aktiviert".to_string(),
+                            Ok(()) => "Autostart deaktiviert".to_string(),
+                            Err(e) => {
+                                self.autostart = autostart::is_enabled();
+                                format!("Autostart konnte nicht geändert werden: {e:#}")
+                            }
+                        };
+                        g.log(msg);
+                    }
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label("Täglich um");
+                        ui.label("Updates automatisch installieren, täglich um");
                         ui.add(egui::TextEdit::singleline(&mut self.sched_time).desired_width(50.0));
                         if ui.add_enabled(!busy, egui::Button::new("Einrichten")).clicked() {
                             let msg = match crate::validate_time(&self.sched_time)
@@ -384,10 +525,10 @@ impl eframe::App for App {
         drop(g);
 
         if do_search {
-            self.spawn(ctx, search);
+            start_job(&self.s, ctx, self.admin, search);
         }
         if do_install {
-            self.spawn(ctx, install);
+            start_job(&self.s, ctx, self.admin, install);
         }
         if do_reboot {
             let _ = ps::run("shutdown /r /t 60 /c 'Update-Agent: Neustart zum Abschliessen von Updates'");
@@ -399,26 +540,141 @@ impl eframe::App for App {
                 "Start-Process -FilePath '{}' -ArgumentList 'gui' -Verb RunAs",
                 exe.display().to_string().replace('\'', "''")
             );
+            // Sperre freigeben, damit die neue (Admin-)Instanz starten darf.
+            win::release_instance();
             match ps::run(&script) {
-                Ok(_) => std::process::exit(0),
-                Err(_) => self.s.lock().unwrap().log("Neustart als Administrator abgebrochen"),
+                Ok(_) => {
+                    self.tray = None;
+                    std::process::exit(0);
+                }
+                Err(_) => {
+                    win::focus_existing_instance(); // Sperre wieder übernehmen
+                    self.s.lock().unwrap().log("Neustart als Administrator abgebrochen");
+                }
             }
         }
     }
 }
 
-/// Bei Doppelklick öffnet Windows ein Konsolenfenster – das schließen wir wieder,
-/// aber nur, wenn die Konsole uns allein gehört (nicht, wenn aus einem Terminal gestartet).
-fn detach_console() {
+/// Symbol: blauer Kreis mit weißem Pfeil nach unten (RGBA, quadratisch).
+fn icon_rgba(size: u32) -> Vec<u8> {
+    let s = size as f32;
+    let mut v = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            // auf ein 32er-Raster normieren
+            let fx = (x as f32 + 0.5) / s * 32.0;
+            let fy = (y as f32 + 0.5) / s * 32.0;
+            let in_circle = ((fx - 16.0).powi(2) + (fy - 16.0).powi(2)).sqrt() <= 15.0;
+            let shaft = (fx - 16.0).abs() < 2.5 && fy > 7.0 && fy < 18.0;
+            let head = (16.0..=25.0).contains(&fy) && (fx - 16.0).abs() < 25.0 - fy;
+            let px = if !in_circle {
+                [0, 0, 0, 0]
+            } else if shaft || head {
+                [255, 255, 255, 255]
+            } else {
+                [30, 136, 229, 255]
+            };
+            v.extend_from_slice(&px);
+        }
+    }
+    v
+}
+
+/// Kleine Win32-Hilfen (Fenster zeigen/verstecken, Einzelinstanz, Konsole).
+mod win {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+        fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+    }
     #[link(name = "kernel32")]
     extern "system" {
+        fn CreateMutexW(attrs: *const c_void, owner: i32, name: *const u16) -> isize;
+        fn CloseHandle(h: isize) -> i32;
+        fn GetLastError() -> u32;
         fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
         fn FreeConsole() -> i32;
     }
-    unsafe {
-        let mut pids = [0u32; 4];
-        if GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) == 1 {
-            FreeConsole();
+
+    const SW_HIDE: i32 = 0;
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+
+    static MUTEX: AtomicIsize = AtomicIsize::new(0);
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    pub fn hwnd(cc: &eframe::CreationContext<'_>) -> Option<isize> {
+        match cc.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            _ => None,
+        }
+    }
+
+    pub fn show(hwnd: isize) {
+        unsafe {
+            ShowWindow(hwnd, SW_SHOW);
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd);
+        }
+    }
+
+    pub fn hide(hwnd: isize) {
+        unsafe {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+
+    /// Läuft schon eine Instanz? Dann deren Fenster nach vorn holen und `true` zurückgeben.
+    pub fn focus_existing_instance() -> bool {
+        let name = wide("Local\\UpdateAgentGui");
+        unsafe {
+            let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                if h != 0 {
+                    CloseHandle(h);
+                }
+                let title = wide(super::TITLE);
+                let other = FindWindowW(std::ptr::null(), title.as_ptr());
+                if other != 0 {
+                    show(other);
+                }
+                return true;
+            }
+            MUTEX.store(h, Ordering::SeqCst);
+        }
+        false
+    }
+
+    pub fn release_instance() {
+        let h = MUTEX.swap(0, Ordering::SeqCst);
+        if h != 0 {
+            unsafe {
+                CloseHandle(h);
+            }
+        }
+    }
+
+    /// Bei Doppelklick öffnet Windows ein Konsolenfenster – das schließen wir wieder,
+    /// aber nur, wenn die Konsole uns allein gehört (nicht, wenn aus einem Terminal gestartet).
+    pub fn detach_console() {
+        unsafe {
+            let mut pids = [0u32; 4];
+            if GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) == 1 {
+                FreeConsole();
+            }
         }
     }
 }
