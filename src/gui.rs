@@ -36,6 +36,8 @@ pub(crate) struct AppRow {
     pub loading_versions: bool,
     /// Fehlermeldung der letzten Installation (als Tooltip).
     pub error: Option<String>,
+    /// Wie oft das Update zuletzt hintereinander fehlgeschlagen ist (über Programmstarts hinweg).
+    pub fail_count: u32,
 }
 
 impl AppRow {
@@ -43,9 +45,9 @@ impl AppRow {
         self.target.as_deref().unwrap_or(&self.up.available)
     }
 
-    /// Darf diese Zeile mit den aktuellen Rechten installiert werden?
-    fn allowed(&self, admin: bool) -> bool {
-        admin || !self.up.source.needs_admin()
+    /// Braucht diese Zeile eine UAC-Abfrage (Chocolatey ohne Adminrechte)?
+    fn needs_elevation(&self, admin: bool) -> bool {
+        !admin && self.up.source.needs_admin()
     }
 
     /// Steht diese Zeile noch zur Installation an?
@@ -312,7 +314,7 @@ fn set_busy(s: &State, ctx: &egui::Context, msg: &str) {
     ctx.request_repaint();
 }
 
-pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
+pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
     {
         let mut g = lock(s);
         g.searching_apps = true;
@@ -329,6 +331,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
         }
     };
     let found = apps::find(&cfg);
+    let fails = store::failure_counts();
     {
         let mut g = lock(s);
         for e in &found.errors {
@@ -342,8 +345,10 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
             .into_iter()
             .map(|up| {
                 let excluded = cfg.is_excluded(&up.id);
+                let fail_count = fails.get(&up.id).copied().unwrap_or(0);
                 let mut row = AppRow {
-                    selected: cfg_ok && !excluded && (admin || !up.source.needs_admin()),
+                    // Wiederholt fehlschlagende Updates nicht automatisch erneut vorauswählen.
+                    selected: cfg_ok && !excluded && fail_count < FAIL_HINT_AFTER,
                     excluded,
                     up,
                     state: RowState::Idle,
@@ -351,6 +356,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
                     versions: None,
                     loading_versions: false,
                     error: None,
+                    fail_count,
                 };
                 // Auswahl und gewählte Version behalten, solange sich am Paket nichts geändert hat.
                 if let Some(prev) = old.iter().find(|p| {
@@ -402,49 +408,43 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
     }
 }
 
-/// Wählt alle installierbaren Programme aus (für "Alle installieren" aus dem Tray).
-pub(crate) fn select_all(s: &State, admin: bool, with_windows: bool) {
+/// Wählt alle Programme aus (für "Alle installieren" aus dem Tray).
+pub(crate) fn select_all(s: &State, _admin: bool, with_windows: bool) {
     let mut g = lock(s);
     for r in g.apps.iter_mut() {
-        r.selected = r.pending() && r.allowed(admin);
+        r.selected = r.pending();
     }
     g.win_selected = with_windows && !g.win.is_empty();
 }
 
-/// Aktualisiert eine Zeile auf ihre Zielversion und protokolliert das Ergebnis.
-/// Nach einem Downgrade wird das Programm ausgeschlossen, damit es nicht sofort wieder hochgezogen wird.
-/// Gibt `true` bei Erfolg zurück.
-fn upgrade_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade, target: Option<String>) -> bool {
-    let to = target.clone().unwrap_or_else(|| up.available.clone());
-    let arrow = apps::arrow(&up.version, &to);
-    {
-        let mut g = lock(s);
-        if let Some(row) = g.apps.get_mut(i) {
-            row.state = RowState::Running;
-            row.error = None;
-        }
-        let step = match g.progress {
-            Some((done, total)) => format!(" ({} von {total})", done + 1),
-            None => String::new(),
-        };
-        g.busy = Some(format!("Aktualisiere {}{step} …", up.name));
-    }
-    ctx.request_repaint();
+/// Ab so vielen Fehlschlägen hintereinander wird empfohlen, das Programm auszuschließen.
+const FAIL_HINT_AFTER: u32 = 2;
 
-    let result = match &target {
-        Some(v) if *v != up.available => apps::install_version(up, v, true),
-        _ => apps::upgrade(up, true),
-    };
-    let (ok, error) = match result {
-        Ok(true) => (true, None),
-        Ok(false) => (false, Some("Der Installer hat einen Fehler gemeldet.".to_string())),
-        Err(e) => (false, Some(format!("{e:#}"))),
-    };
-
+/// Zeile als "läuft" markieren und Fortschrittstext setzen.
+fn begin_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade) {
     let mut g = lock(s);
+    if let Some(row) = g.apps.get_mut(i) {
+        row.state = RowState::Running;
+        row.error = None;
+    }
+    let step = match g.progress {
+        Some((done, total)) => format!(" ({} von {total})", done + 1),
+        None => String::new(),
+    };
+    g.busy = Some(format!("Aktualisiere {}{step} …", up.name));
+    drop(g);
+    ctx.request_repaint();
+}
+
+/// Ergebnis einer Zeile eintragen, protokollieren, Fehlschläge zählen.
+/// Nach einem Downgrade wird das Programm ausgeschlossen, damit es nicht sofort wieder hochgezogen wird.
+fn finish_row(g: &mut Shared, i: usize, up: &Upgrade, to: &str, ok: bool, error: Option<String>) {
+    let arrow = apps::arrow(&up.version, to);
+    let fails = store::record_result(&up.id, ok);
     if let Some(row) = g.apps.get_mut(i) {
         row.state = if ok { RowState::Ok } else { RowState::Failed };
         row.error = error.clone();
+        row.fail_count = fails;
     }
     if let Some((done, total)) = g.progress {
         g.progress = Some((done + 1, total));
@@ -457,6 +457,12 @@ fn upgrade_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade, target: O
         up.name,
         up.version
     ));
+    if fails >= FAIL_HINT_AFTER {
+        g.log(format!(
+            "Tipp: {} ist jetzt {fails}× hintereinander fehlgeschlagen – über das „…“-Menü ausschließen?",
+            up.name
+        ));
+    }
 
     if ok && arrow == "↓" {
         let saved = Config::modify(|cfg| {
@@ -481,7 +487,141 @@ fn upgrade_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade, target: O
             )),
         }
     }
+}
+
+/// Aktualisiert eine Zeile im eigenen Prozess (winget, Office – bzw. alles, wenn wir Admin sind).
+fn upgrade_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade, target: Option<String>) -> bool {
+    let to = target.clone().unwrap_or_else(|| up.available.clone());
+    begin_row(s, ctx, i, up);
+
+    let result = match &target {
+        Some(v) if *v != up.available => apps::install_version(up, v, true),
+        _ => apps::upgrade(up, true),
+    };
+    let (ok, error) = match result {
+        Ok(true) => (true, None),
+        Ok(false) => (false, Some("Der Installer hat einen Fehler gemeldet.".to_string())),
+        Err(e) => (false, Some(format!("{e:#}"))),
+    };
+    finish_row(&mut lock(s), i, up, &to, ok, error);
     ok
+}
+
+type Item = (usize, Upgrade, Option<String>);
+
+/// Ergebnis der Windows-Updates eintragen. Gibt (erfolgreich, fehlgeschlagen) zurück.
+fn apply_windows_result(g: &mut Shared, result: Result<winupdate::InstallSummary, String>) -> (usize, usize) {
+    let (mut ok, mut failed) = (0, 0);
+    match result {
+        Ok(sum) => {
+            for r in &sum.results {
+                g.log(format!("Windows [{}] {}", winupdate::code_text(r.code), r.title));
+                if r.code == 2 {
+                    ok += 1;
+                } else {
+                    failed += 1;
+                }
+            }
+            if sum.results.iter().all(|r| r.code == 2) {
+                g.win.clear();
+            }
+        }
+        Err(e) => {
+            failed += 1;
+            g.log(format!("Fehler bei Windows Update: {e}"));
+        }
+    }
+    if let Some((done, total)) = g.progress {
+        g.progress = Some((done + 1, total));
+    }
+    (ok, failed)
+}
+
+/// Führt die Admin-Teile (Chocolatey, Windows Update) mit EINER UAC-Abfrage aus.
+/// Gibt (erfolgreich, fehlgeschlagen) zurück.
+fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: bool) -> (usize, usize) {
+    {
+        let mut g = lock(s);
+        for (i, _, _) in items {
+            if let Some(row) = g.apps.get_mut(*i) {
+                row.state = RowState::Running;
+                row.error = None;
+            }
+        }
+        g.busy = Some("Administratorrechte bestätigen – danach laufen Chocolatey-/Windows-Updates …".into());
+    }
+    ctx.request_repaint();
+
+    let result_file = std::env::temp_dir().join(format!("update-agent-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&result_file);
+    let specs: Vec<String> = items
+        .iter()
+        .map(|(_, up, target)| match target {
+            Some(v) if *v != up.available => format!("{}={v}", up.id),
+            _ => up.id.clone(),
+        })
+        .collect();
+    let outcome = crate::installer::run_elevated(&crate::elevated::args(&specs, windows, &result_file));
+    let report: Option<crate::elevated::Report> = std::fs::read_to_string(&result_file)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok());
+    let _ = std::fs::remove_file(&result_file);
+
+    let mut g = lock(s);
+    let (mut ok, mut failed) = (0, 0);
+    match (outcome, report) {
+        (Err(e), _) => {
+            // UAC abgebrochen: nichts ist passiert – Zeilen zurücksetzen, nicht als Fehler zählen.
+            for (i, _, _) in items {
+                if let Some(row) = g.apps.get_mut(*i) {
+                    row.state = RowState::Idle;
+                }
+            }
+            if let Some((done, total)) = g.progress {
+                g.progress = Some((done + items.len() + usize::from(windows), total));
+            }
+            g.log(format!("Chocolatey-/Windows-Updates übersprungen: {e:#}"));
+        }
+        (Ok(_), None) => {
+            for (i, up, target) in items {
+                let to = target.clone().unwrap_or_else(|| up.available.clone());
+                finish_row(&mut g, *i, up, &to, false, Some("Keine Rückmeldung vom Admin-Teil".into()));
+                failed += 1;
+            }
+            if windows {
+                failed += apply_windows_result(&mut g, Err("Keine Rückmeldung vom Admin-Teil".into())).1;
+            }
+        }
+        (Ok(_), Some(report)) => {
+            for (i, up, target) in items {
+                let to = target.clone().unwrap_or_else(|| up.available.clone());
+                let r = report.items.iter().find(|r| r.id.eq_ignore_ascii_case(&up.id));
+                let (item_ok, error) = match r {
+                    Some(r) => (r.ok, r.error.clone()),
+                    None => (false, Some("Nicht ausgeführt".into())),
+                };
+                finish_row(&mut g, *i, up, &to, item_ok, error);
+                if item_ok {
+                    ok += 1;
+                } else {
+                    failed += 1;
+                }
+            }
+            if windows {
+                let result = match (report.windows, report.windows_error) {
+                    (Some(sum), _) => Ok(sum),
+                    (None, Some(e)) => Err(e),
+                    (None, None) => Err("Nicht ausgeführt".into()),
+                };
+                let (o, f) = apply_windows_result(&mut g, result);
+                ok += o;
+                failed += f;
+            }
+        }
+    }
+    drop(g);
+    ctx.request_repaint();
+    (ok, failed)
 }
 
 /// Lädt im Hintergrund die verfügbaren Versionen einer Zeile.
@@ -535,27 +675,14 @@ fn notify_finished(s: &State, ok: usize, failed: usize) {
     notify::toast(&title, body);
 }
 
-pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) {
-    let Some(_work) = acquire_work_lock(s) else {
-        return;
-    };
-    let (todo, want_windows) = {
-        let mut g = lock(s);
-        let todo: Vec<(usize, Upgrade, Option<String>)> = g
-            .apps
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.selected && r.pending() && r.allowed(admin))
-            .map(|(i, r)| (i, r.up.clone(), r.target.clone()))
-            .collect();
-        let want_windows = g.win_selected && !g.win.is_empty();
-        let steps = todo.len() + usize::from(want_windows && admin);
-        g.progress = Some((0, steps));
-        (todo, want_windows)
-    };
+/// Führt eine Liste von Zeilen aus: Benutzer-Teile direkt, Admin-Teile gesammelt
+/// mit einer UAC-Abfrage. Gibt (erfolgreich, fehlgeschlagen) zurück.
+fn run_items(s: &State, ctx: &egui::Context, admin: bool, todo: Vec<Item>, want_windows: bool) -> (usize, usize) {
+    let (elevated, direct): (Vec<Item>, Vec<Item>) =
+        todo.into_iter().partition(|(_, up, _)| !admin && up.source.needs_admin());
 
     let (mut ok, mut failed) = (0, 0);
-    for (i, up, target) in todo {
+    for (i, up, target) in direct {
         if upgrade_row(s, ctx, i, &up, target) {
             ok += 1;
         } else {
@@ -563,37 +690,21 @@ pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) {
         }
     }
 
-    if want_windows && !admin {
-        lock(s).log("Windows-Updates übersprungen – dafür als Administrator starten.");
-    }
-    if want_windows && admin {
+    if admin && want_windows {
         set_busy(s, ctx, "Windows-Updates werden installiert (kann lange dauern) …");
-        let result = winupdate::install_all();
-        let mut g = lock(s);
-        match result {
-            Ok(sum) => {
-                for r in &sum.results {
-                    g.log(format!("Windows [{}] {}", winupdate::code_text(r.code), r.title));
-                    if r.code == 2 {
-                        ok += 1;
-                    } else {
-                        failed += 1;
-                    }
-                }
-                if sum.results.iter().all(|r| r.code == 2) {
-                    g.win.clear();
-                }
-            }
-            Err(e) => {
-                failed += 1;
-                g.log(format!("Fehler bei Windows Update: {e:#}"));
-            }
-        }
-        if let Some((done, total)) = g.progress {
-            g.progress = Some((done + 1, total));
-        }
+        let result = winupdate::install_all().map_err(|e| format!("{e:#}"));
+        let (o, f) = apply_windows_result(&mut lock(s), result);
+        ok += o;
+        failed += f;
+    } else if !elevated.is_empty() || want_windows {
+        let (o, f) = run_elevated_part(s, ctx, &elevated, want_windows && !admin);
+        ok += o;
+        failed += f;
     }
+    (ok, failed)
+}
 
+fn finish_install(s: &State, ok: usize, failed: usize) {
     let reboot = ps::reboot_pending();
     {
         let mut g = lock(s);
@@ -604,35 +715,44 @@ pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) {
     notify_finished(s, ok, failed);
 }
 
+pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) {
+    let Some(_work) = acquire_work_lock(s) else {
+        return;
+    };
+    let (todo, want_windows) = {
+        let mut g = lock(s);
+        let todo: Vec<Item> = g
+            .apps
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.selected && r.pending())
+            .map(|(i, r)| (i, r.up.clone(), r.target.clone()))
+            .collect();
+        let want_windows = g.win_selected && !g.win.is_empty();
+        g.progress = Some((0, todo.len() + usize::from(want_windows)));
+        (todo, want_windows)
+    };
+    let (ok, failed) = run_items(s, ctx, admin, todo, want_windows);
+    finish_install(s, ok, failed);
+}
+
 /// Ein einzelnes Programm aktualisieren (aus dem Tray-Untermenü).
 pub(crate) fn install_one(s: &State, ctx: &egui::Context, admin: bool, id: &str) {
     let Some(_work) = acquire_work_lock(s) else {
         return;
     };
-    let found = {
+    let found: Option<Item> = {
         let g = lock(s);
         g.apps
             .iter()
             .position(|r| r.up.id == id)
             .map(|i| (i, g.apps[i].up.clone(), g.apps[i].target.clone()))
     };
-    let result = match found {
-        Some((_, up, _)) if up.source.needs_admin() && !admin => {
-            lock(s).log(format!("{} braucht Administratorrechte.", up.name));
-            None
-        }
-        Some((i, up, target)) => Some(upgrade_row(s, ctx, i, &up, target)),
-        None => None,
+    let Some(item) = found else {
+        return;
     };
-    let reboot = ps::reboot_pending();
-    {
-        let mut g = lock(s);
-        g.reboot_pending = reboot;
-        g.notified_total = g.pending_total();
-    }
-    if let Some(ok) = result {
-        notify_finished(s, usize::from(ok), usize::from(!ok));
-    }
+    let (ok, failed) = run_items(s, ctx, admin, vec![item], false);
+    finish_install(s, ok, failed);
 }
 
 impl App {
@@ -664,10 +784,9 @@ impl App {
         match result {
             Ok(cfg) => {
                 self.cfg = cfg;
-                let admin = self.admin;
                 if let Some(row) = g.apps.iter_mut().find(|r| r.up.id == id) {
                     row.excluded = exclude;
-                    row.selected = !exclude && row.state != RowState::Ok && row.allowed(admin);
+                    row.selected = !exclude && row.state != RowState::Ok;
                 }
                 g.log(if exclude {
                     format!("{id} wird nicht mehr aktualisiert (ausgeschlossen).")
@@ -702,12 +821,9 @@ impl App {
 
 /// Eine Tabellenzeile: Auswahl · Name · Version · Status · Menü.
 fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: &mut RowActions) {
-    let allowed = row.allowed(admin);
+    let elevate = row.needs_elevation(admin);
 
-    ui.add_enabled(
-        !busy && row.pending() && allowed,
-        egui::Checkbox::without_text(&mut row.selected),
-    );
+    ui.add_enabled(!busy && row.pending(), egui::Checkbox::without_text(&mut row.selected));
 
     // Name + Quelle
     ui.horizontal(|ui| {
@@ -741,7 +857,7 @@ fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: 
                 });
                 if let Some(v) = picked {
                     row.target = (v != row.up.available).then_some(v);
-                    if row.pending() && allowed {
+                    if row.pending() {
                         row.selected = true;
                     }
                 }
@@ -774,9 +890,15 @@ fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: 
         RowState::Idle if row.excluded => {
             ui.label(RichText::new("ausgeschlossen").weak());
         }
-        RowState::Idle if !allowed => {
-            ui.label(RichText::new("Admin nötig").color(ORANGE))
-                .on_hover_text("Chocolatey-Pakete lassen sich nur mit Administratorrechten aktualisieren.");
+        RowState::Idle if row.fail_count >= FAIL_HINT_AFTER => {
+            ui.label(RichText::new(format!("{}× fehlgeschlagen", row.fail_count)).color(ORANGE))
+                .on_hover_text(
+                    "Dieses Update ist mehrmals hintereinander fehlgeschlagen und wird deshalb nicht mehr                      automatisch ausgewählt. Tipp: über das „…“-Menü ausschließen.",
+                );
+        }
+        RowState::Idle if elevate => {
+            ui.label(RichText::new("Admin").weak())
+                .on_hover_text("Beim Installieren fragt Windows einmal nach Administratorrechten.");
         }
         RowState::Idle => {
             ui.label("");

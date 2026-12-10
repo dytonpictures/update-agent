@@ -74,6 +74,43 @@ impl Config {
     }
 }
 
+fn failures_path() -> PathBuf {
+    dir("LOCALAPPDATA").join("failures.json")
+}
+
+/// Wie oft ist jedes Paket zuletzt hintereinander fehlgeschlagen? (Paket-ID → Anzahl)
+pub fn failure_counts() -> std::collections::BTreeMap<String, u32> {
+    fs::read_to_string(failures_path())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Ergebnis merken: Erfolg setzt den Zähler zurück, Fehler erhöht ihn. Gibt den neuen Stand zurück.
+/// Fehler beim Speichern werden ignoriert – das ist nur ein Hinweis-Zähler.
+pub fn record_result(id: &str, ok: bool) -> u32 {
+    let mut map = failure_counts();
+    let count = if ok {
+        map.remove(id);
+        0
+    } else {
+        let c = map.entry(id.to_string()).or_insert(0);
+        *c += 1;
+        *c
+    };
+    let path = failures_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&map) {
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, text).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
+    }
+    count
+}
+
 /// Ab dieser Größe wird das Log nach `update-agent.log.1` verschoben (eine Generation).
 const LOG_MAX_BYTES: u64 = 1024 * 1024;
 

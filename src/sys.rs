@@ -136,6 +136,27 @@ pub fn reg_value(key: &str, name: &str) -> Option<String> {
     parse_reg_value(&String::from_utf8_lossy(&out.stdout), name)
 }
 
+/// Schreibt einen Zeichenketten-Wert in die Registry (legt den Schlüssel bei Bedarf an).
+pub fn reg_set_sz(key: &str, name: &str, value: &str) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new(system_tool("reg.exe"));
+    cmd.args(["add", key, "/v", name, "/t", "REG_SZ", "/d", value, "/f"])
+        .creation_flags(crate::ps::CREATE_NO_WINDOW);
+    let out = output(&mut cmd, MINUTE, "reg")?;
+    if !out.status.success() {
+        bail!("Registry: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+/// Löscht einen Registry-Schlüssel (Fehler, z. B. "nicht vorhanden", werden ignoriert).
+pub fn reg_delete_key(key: &str) {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new(system_tool("reg.exe"));
+    cmd.args(["delete", key, "/f"]).creation_flags(crate::ps::CREATE_NO_WINDOW);
+    let _ = output(&mut cmd, MINUTE, "reg");
+}
+
 /// Zeile aus `reg query`: `    Name    REG_SZ    Wert`
 pub fn parse_reg_value(text: &str, name: &str) -> Option<String> {
     text.lines().find_map(|line| {

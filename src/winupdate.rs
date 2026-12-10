@@ -2,7 +2,7 @@
 
 use crate::ps;
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 const CRITERIA: &str = "IsInstalled=0 and IsHidden=0 and Type='Software'";
 
@@ -17,14 +17,14 @@ pub struct WinUpdate {
     pub kb: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct InstallResult {
     pub title: String,
     /// 2 = erfolgreich, 3 = mit Fehlern, 4 = fehlgeschlagen, 5 = abgebrochen
     pub code: i32,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct InstallSummary {
     pub results: Vec<InstallResult>,
     pub reboot_required: bool,

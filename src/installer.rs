@@ -178,6 +178,7 @@ pub fn uninstall(purge: bool, keep_pid: Option<u32>) -> Result<()> {
     let _ = autostart::set(false);
     let _ = std::fs::remove_file(start_menu_link());
     let _ = reg(&["delete", UNINSTALL_KEY, "/f"]);
+    sys::reg_delete_key(crate::notify::APP_ID_KEY);
     stop_installed_instances(keep_pid);
 
     if purge {
@@ -215,9 +216,14 @@ pub fn uninstall(purge: bool, keep_pid: Option<u32>) -> Result<()> {
 /// Gibt den Exit-Code zurück. Fehler, wenn die UAC-Abfrage abgebrochen wurde.
 pub fn run_elevated(args: &[String]) -> Result<i32> {
     let exe = std::env::current_exe()?.display().to_string().replace('\'', "''");
+    // Start-Process fügt die Argumente nur mit Leerzeichen zusammen – Werte mit
+    // Leerzeichen (z. B. Pfade) daher selbst in Anführungszeichen setzen.
     let list = args
         .iter()
-        .map(|a| format!("'{}'", a.replace('\'', "''")))
+        .map(|a| {
+            let a = if a.is_empty() || a.contains(' ') { format!("\"{a}\"") } else { a.clone() };
+            format!("'{}'", a.replace('\'', "''"))
+        })
         .collect::<Vec<_>>()
         .join(",");
     let out = ps::run_timeout(

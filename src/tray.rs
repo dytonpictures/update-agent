@@ -227,7 +227,7 @@ impl Tray {
                             crate::apps::arrow(&r.up.version, to),
                             to
                         ),
-                        admin || !r.up.source.needs_admin(),
+                        true, // Admin-Teile laufen über eine UAC-Abfrage
                     )
                 })
                 .collect();

@@ -98,7 +98,7 @@ impl eframe::App for App {
             Page::General => self.page_general(ui, &mut g, busy, &mut acts),
             Page::Schedule => self.page_schedule(ui, &mut g, busy),
             Page::Exclusions => self.page_exclusions(ui, busy, &mut acts),
-            Page::About => self.page_about(ui, &g, busy),
+            Page::About => self.page_about(ui, &g, busy, &mut acts),
         });
 
         self.install_dialog(ctx, busy, &mut acts);
@@ -295,14 +295,12 @@ impl App {
     fn page_updates(&mut self, ui: &mut egui::Ui, g: &mut Shared, busy: bool, acts: &mut Actions) {
         let admin = self.admin;
         let pending_total = g.pending_total();
-        let selected_count = g
-            .apps
-            .iter()
-            .filter(|r| r.selected && r.pending() && r.allowed(admin))
-            .count()
-            + if admin && g.win_selected { g.win.len() } else { 0 };
-        let needs_admin_count = g.apps.iter().filter(|r| r.pending() && !r.allowed(admin)).count()
-            + if admin { 0 } else { g.win.len() };
+        let selected_count = g.apps.iter().filter(|r| r.selected && r.pending()).count()
+            + if g.win_selected { g.win.len() } else { 0 };
+        // Braucht die Auswahl eine UAC-Abfrage? (Chocolatey/Windows ohne Adminrechte)
+        let needs_uac = !admin
+            && (g.apps.iter().any(|r| r.selected && r.pending() && r.needs_elevation(admin))
+                || (g.win_selected && !g.win.is_empty()));
 
         // Statuszeile
         ui.add_space(6.0);
@@ -347,10 +345,15 @@ impl App {
             } else {
                 egui::Button::new(RichText::new(label).strong())
             };
-            acts.install = ui
+            let response = ui
                 .add_enabled(enabled, button.min_size(egui::vec2(170.0, 26.0)))
-                .on_disabled_hover_text("Nichts ausgewählt")
-                .clicked();
+                .on_disabled_hover_text("Nichts ausgewählt");
+            let response = if needs_uac {
+                response.on_hover_text("Für Chocolatey-/Windows-Updates fragt Windows einmal nach Administratorrechten.")
+            } else {
+                response
+            };
+            acts.install = response.clicked();
             acts.search |= ui
                 .add_enabled(!busy, egui::Button::new("Nach Updates suchen").min_size(egui::vec2(0.0, 26.0)))
                 .on_hover_text("Taste F5")
@@ -363,11 +366,12 @@ impl App {
                 acts.reboot = ui.add_enabled(!busy, egui::Button::new("In 1 Minute neu starten")).clicked();
             });
         }
-        if !admin && needs_admin_count > 0 {
-            let text = format!("{needs_admin_count} Update(s) brauchen Administratorrechte (Windows/Chocolatey).");
-            banner(ui, &text, |ui| {
-                acts.elevate = ui.add_enabled(!busy, egui::Button::new("Als Administrator neu starten")).clicked();
-            });
+        if needs_uac && !busy {
+            ui.label(
+                RichText::new("Für einen Teil der Auswahl fragt Windows beim Installieren einmal nach Administratorrechten.")
+                    .weak()
+                    .small(),
+            );
         }
         if !self.running_installed {
             let text = match &self.installed {
@@ -413,7 +417,7 @@ impl App {
                             ui.add_enabled_ui(!busy, |ui| {
                                 if ui.small_button("Alle auswählen").clicked() {
                                     for r in g.apps.iter_mut() {
-                                        r.selected = r.pending() && r.allowed(admin);
+                                        r.selected = r.pending();
                                     }
                                 }
                                 if ui.small_button("Keine").clicked() {
@@ -479,13 +483,12 @@ impl App {
                     } else if n_win == 0 {
                         ui.label(RichText::new("✓ Windows ist aktuell.").color(GREEN));
                     } else {
-                        if admin {
-                            ui.add_enabled(
-                                !busy,
-                                egui::Checkbox::new(&mut g.win_selected, "Windows-Updates mitinstallieren"),
-                            );
-                        } else {
-                            ui.label(RichText::new("Installation nur als Administrator möglich.").weak());
+                        ui.add_enabled(
+                            !busy,
+                            egui::Checkbox::new(&mut g.win_selected, "Windows-Updates mitinstallieren"),
+                        );
+                        if !admin {
+                            ui.label(RichText::new("Windows fragt beim Installieren nach Administratorrechten.").weak().small());
                         }
                         for u in &g.win {
                             ui.label(format!("•  {}   {}", u.title, u.kb));
@@ -718,7 +721,7 @@ impl App {
     // Einstellungen: Info
     // ------------------------------------------------------------------
 
-    fn page_about(&mut self, ui: &mut egui::Ui, g: &Shared, busy: bool) {
+    fn page_about(&mut self, ui: &mut egui::Ui, g: &Shared, busy: bool, acts: &mut Actions) {
         page_title(ui, "Info");
         let exe = std::env::current_exe().unwrap_or_default();
         let protected = sys::exe_is_protected(&exe);
@@ -754,7 +757,17 @@ impl App {
             ui.end_row();
 
             ui.label(RichText::new("Rechte").weak());
-            ui.label(if self.admin { "Administrator" } else { "Standardbenutzer" });
+            ui.horizontal(|ui| {
+                ui.label(if self.admin { "Administrator" } else { "Standardbenutzer" });
+                if !self.admin
+                    && ui
+                        .add_enabled(!busy, egui::Button::new("Als Administrator neu starten").small())
+                        .on_hover_text("Nicht nötig – Admin-Teile fragen beim Installieren selbst nach.")
+                        .clicked()
+                {
+                    acts.elevate = true;
+                }
+            });
             ui.end_row();
 
             ui.label(RichText::new("Programm").weak());

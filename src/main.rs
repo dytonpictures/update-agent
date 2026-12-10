@@ -1,6 +1,7 @@
 mod apps;
 mod autostart;
 mod choco;
+mod elevated;
 mod gui;
 mod installer;
 mod notify;
@@ -121,6 +122,19 @@ enum Cmd {
     },
     /// Testbenachrichtigung anzeigen
     TestNotification,
+    /// (intern) Admin-Teile einer Installation aus der Oberfläche ausführen
+    #[command(hide = true)]
+    ElevatedInstall {
+        /// Chocolatey-Paket: "id" oder "id=version"
+        #[arg(long)]
+        choco: Vec<String>,
+        /// Windows-Updates installieren
+        #[arg(long)]
+        windows: bool,
+        /// Ergebnisdatei (JSON)
+        #[arg(long)]
+        result: std::path::PathBuf,
+    },
     /// Zeigt die letzten Log-Einträge
     Log {
         #[arg(short, long, default_value_t = 30)]
@@ -235,6 +249,10 @@ fn run(cli: Cli) -> Result<bool> {
             install_self(&opts, launch)
         }
         Cmd::Uninstall { quiet, purge, keep_pid } => uninstall(quiet, purge, keep_pid),
+        Cmd::ElevatedInstall { choco, windows, result } => {
+            elevated::run(&choco, windows, &result)?;
+            Ok(true)
+        }
         Cmd::TestNotification => {
             notify::test()?;
             println!("Testbenachrichtigung gesendet.");
