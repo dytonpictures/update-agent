@@ -653,11 +653,16 @@ impl eframe::App for App {
                 } else {
                     "Installieren".to_string()
                 };
+                let enabled = !busy && selected_count > 0;
+                // Hauptaktion farbig hervorheben (nur wenn klickbar).
+                let button = if enabled {
+                    egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
+                        .fill(Color32::from_rgb(30, 136, 229))
+                } else {
+                    egui::Button::new(RichText::new(label).strong())
+                };
                 do_install = ui
-                    .add_enabled(
-                        !busy && selected_count > 0,
-                        egui::Button::new(RichText::new(label).strong()).min_size(egui::vec2(170.0, 26.0)),
-                    )
+                    .add_enabled(enabled, button.min_size(egui::vec2(170.0, 26.0)))
                     .on_disabled_hover_text("Nichts ausgewählt")
                     .clicked();
                 do_search = ui
