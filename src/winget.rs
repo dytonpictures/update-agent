@@ -2,9 +2,12 @@
 
 use crate::apps::{Source, Upgrade};
 use crate::ps::CREATE_NO_WINDOW;
+use crate::sys;
 use anyhow::{Context, Result};
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 const UPGRADE_ARGS: [&str; 5] = [
     "--exact",
@@ -14,46 +17,60 @@ const UPGRADE_ARGS: [&str; 5] = [
     "--disable-interactivity",
 ];
 
+/// Zeitlimits: Abfragen sind schnell, Installationen (z. B. Visual Studio) können lange dauern.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// winget liegt als App-Alias im lokalen App-Ordner des Benutzers.
+/// Der Pfad wird über die Windows-API ermittelt, nicht über PATH.
+fn exe() -> Result<PathBuf> {
+    let p = sys::local_app_data()
+        .context("Lokaler App-Ordner nicht ermittelbar")?
+        .join(r"Microsoft\WindowsApps\winget.exe");
+    if !p.exists() {
+        anyhow::bail!("winget nicht gefunden – ist der 'App Installer' aus dem Microsoft Store installiert?");
+    }
+    Ok(p)
+}
+
+/// Ausgabe abfangen (für Listen und die Oberfläche).
+fn captured(args: &[&str], timeout: Duration) -> Result<std::process::Output> {
+    let mut cmd = Command::new(exe()?);
+    cmd.args(args).creation_flags(CREATE_NO_WINDOW);
+    sys::output(&mut cmd, timeout, "winget")
+}
+
+/// Installation ausführen; `quiet = false` zeigt die winget-Ausgabe im Terminal.
+fn install_run(args: &[&str], quiet: bool) -> Result<bool> {
+    if quiet {
+        return Ok(captured(args, INSTALL_TIMEOUT)?.status.success());
+    }
+    let mut cmd = Command::new(exe()?);
+    cmd.args(args);
+    Ok(sys::status(&mut cmd, INSTALL_TIMEOUT, "winget")?.success())
+}
+
 /// Listet alle Programme auf, für die winget ein Update kennt.
 pub fn list_upgrades() -> Result<Vec<Upgrade>> {
-    let out = Command::new("winget")
-        .args([
-            "upgrade",
-            "--accept-source-agreements",
-            "--disable-interactivity",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .context("winget nicht gefunden – ist der 'App Installer' aus dem Microsoft Store installiert?")?;
+    let out = captured(
+        &["upgrade", "--accept-source-agreements", "--disable-interactivity"],
+        QUERY_TIMEOUT,
+    )?;
     // winget liefert auch bei "keine Updates" teils einen Fehlercode, daher nur die Ausgabe parsen.
     Ok(parse_table(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// Aktualisiert ein einzelnes Paket still im Hintergrund. Gibt `true` bei Erfolg zurück.
-pub fn upgrade(id: &str) -> Result<bool> {
-    let status = Command::new("winget")
-        .args(["upgrade", "--id", id])
-        .args(UPGRADE_ARGS)
-        .status()
-        .context("winget konnte nicht gestartet werden")?;
-    Ok(status.success())
-}
-
-/// Wie [`upgrade`], aber ohne Konsolenausgabe (für die GUI).
-pub fn upgrade_captured(id: &str) -> Result<bool> {
-    let out = Command::new("winget")
-        .args(["upgrade", "--id", id])
-        .args(UPGRADE_ARGS)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .context("winget konnte nicht gestartet werden")?;
-    Ok(out.status.success())
+/// Aktualisiert ein Paket still. `quiet` unterdrückt die Ausgabe (Oberfläche).
+pub fn upgrade(id: &str, quiet: bool) -> Result<bool> {
+    let mut args = vec!["upgrade", "--id", id];
+    args.extend(UPGRADE_ARGS);
+    install_run(&args, quiet)
 }
 
 /// Alle Versionen, die winget für ein Paket kennt.
 pub fn list_versions(id: &str) -> Result<Vec<String>> {
-    let out = Command::new("winget")
-        .args([
+    let out = captured(
+        &[
             "show",
             "--id",
             id,
@@ -61,28 +78,17 @@ pub fn list_versions(id: &str) -> Result<Vec<String>> {
             "--versions",
             "--accept-source-agreements",
             "--disable-interactivity",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .context("winget konnte nicht gestartet werden")?;
+        ],
+        QUERY_TIMEOUT,
+    )?;
     Ok(parse_versions(&String::from_utf8_lossy(&out.stdout)))
 }
 
 /// Installiert eine bestimmte Version (`--force` erlaubt auch ältere Versionen).
 pub fn install_version(id: &str, version: &str, quiet: bool) -> Result<bool> {
-    let mut cmd = Command::new("winget");
-    cmd.args(["install", "--id", id, "--version", version, "--force"])
-        .args(UPGRADE_ARGS);
-    let ok = if quiet {
-        cmd.creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .context("winget konnte nicht gestartet werden")?
-            .status
-            .success()
-    } else {
-        cmd.status().context("winget konnte nicht gestartet werden")?.success()
-    };
-    Ok(ok)
+    let mut args = vec!["install", "--id", id, "--version", version, "--force"];
+    args.extend(UPGRADE_ARGS);
+    install_run(&args, quiet)
 }
 
 /// Parst `winget show --versions`: Überschrift, Strichlinie, dann eine Version pro Zeile.

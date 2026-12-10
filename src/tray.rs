@@ -9,6 +9,7 @@ use crate::ps;
 use eframe::egui;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::PoisonError;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -153,7 +154,7 @@ pub fn install(env: Env) -> anyhow::Result<()> {
 }
 
 fn perform(action: Action, env: &Env) {
-    let busy = env.s.lock().unwrap().busy.is_some();
+    let busy = env.s.lock().unwrap_or_else(PoisonError::into_inner).busy.is_some();
     let (s, ctx, admin) = (&env.s, &env.ctx, env.admin);
     // start_job prüft selbst noch einmal atomar, ob schon etwas läuft.
     match action {
@@ -177,11 +178,14 @@ fn perform(action: Action, env: &Env) {
             gui::start_job(s, ctx, admin, move |s, c, a| gui::install_one(s, c, a, &id));
         }
         Action::Reboot => {
-            let _ = ps::run("shutdown /r /t 60 /c 'Update-Agent: Neustart zum Abschliessen von Updates'");
-            s.lock().unwrap().log("Neustart in 1 Minute (abbrechen: shutdown /a)");
+            let msg = match ps::schedule_reboot(60) {
+                Ok(()) => "Neustart in 1 Minute (abbrechen: shutdown /a)".to_string(),
+                Err(e) => format!("Neustart konnte nicht geplant werden: {e:#}"),
+            };
+            s.lock().unwrap_or_else(PoisonError::into_inner).log(msg);
         }
         Action::Quit if busy => {
-            s.lock().unwrap().log("Bitte warten – es läuft noch eine Aufgabe.");
+            s.lock().unwrap_or_else(PoisonError::into_inner).log("Bitte warten – es läuft noch eine Aufgabe.");
             gui::win::show(env.hwnd);
         }
         Action::Quit => {
@@ -207,7 +211,7 @@ impl Tray {
         let admin = self.env.admin;
         // Zustand kurz lesen, dann Sperre wieder freigeben.
         let (busy, searched, reboot, n_win, pending) = {
-            let g = self.env.s.lock().unwrap();
+            let g = self.env.s.lock().unwrap_or_else(PoisonError::into_inner);
             let pending: Vec<(String, String, bool)> = g
                 .apps
                 .iter()

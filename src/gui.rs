@@ -3,9 +3,9 @@
 use crate::apps::{self, Upgrade};
 use crate::store::{self, Config};
 use crate::winupdate::{self, WinUpdate};
-use crate::{autostart, ps, schedule, tray};
+use crate::{autostart, ps, schedule, sys, tray};
 use eframe::egui::{self, Color32, RichText};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -125,7 +125,7 @@ impl App {
                 hwnd: app.hwnd,
             };
             if let Err(e) = tray::install(env) {
-                app.s.lock().unwrap().log(format!("Tray-Symbol nicht verfügbar: {e:#}"));
+                app.s.lock().unwrap_or_else(PoisonError::into_inner).log(format!("Tray-Symbol nicht verfügbar: {e:#}"));
             }
         }
 
@@ -169,7 +169,7 @@ where
     F: FnOnce(&State, &egui::Context, bool) + Send + 'static,
 {
     {
-        let mut g = s.lock().unwrap();
+        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
         if g.busy.is_some() {
             return false;
         }
@@ -177,24 +177,40 @@ where
     }
     let (s, ctx) = (s.clone(), ctx.clone());
     thread::spawn(move || {
-        job(&s, &ctx, admin);
-        s.lock().unwrap().busy = None;
+        // Stürzt eine Aufgabe ab, bleibt die Oberfläche bedienbar ("beschäftigt" wird zurückgesetzt).
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&s, &ctx, admin)));
+        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+        if result.is_err() {
+            g.log("Interner Fehler bei der Aufgabe – Details stehen im Log. Bitte erneut versuchen.");
+        }
+        g.busy = None;
+        drop(g);
         ctx.request_repaint();
     });
     true
 }
 
 fn set_busy(s: &State, ctx: &egui::Context, msg: &str) {
-    s.lock().unwrap().busy = Some(msg.to_string());
+    s.lock().unwrap_or_else(PoisonError::into_inner).busy = Some(msg.to_string());
     ctx.request_repaint();
 }
 
 pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
     set_busy(s, ctx, "Suche Programm-Updates …");
-    let cfg = Config::load().unwrap_or_default();
+    // Ist die Konfiguration beschädigt, kennen wir die Ausschlüsse nicht –
+    // dann nichts vorauswählen, damit nichts Ausgeschlossenes installiert wird.
+    let (cfg, cfg_ok) = match Config::load() {
+        Ok(c) => (c, true),
+        Err(e) => {
+            s.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .log(format!("Konfiguration beschädigt – nichts vorausgewählt: {e:#}"));
+            (Config::default(), false)
+        }
+    };
     let found = apps::find(&cfg);
     {
-        let mut g = s.lock().unwrap();
+        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
         for e in &found.errors {
             g.log(format!("Fehler: {e}"));
         }
@@ -206,7 +222,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
             .map(|up| {
                 let excluded = cfg.is_excluded(&up.id);
                 let mut row = AppRow {
-                    selected: !excluded && (admin || !up.source.needs_admin()),
+                    selected: cfg_ok && !excluded && (admin || !up.source.needs_admin()),
                     excluded,
                     up,
                     state: RowState::Idle,
@@ -236,7 +252,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
     set_busy(s, ctx, "Suche Windows-Updates …");
     let result = winupdate::search();
     let reboot = ps::reboot_pending();
-    let mut g = s.lock().unwrap();
+    let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
     match result {
         Ok(ups) => {
             g.log(format!("{} Windows-Update(s) gefunden", ups.len()));
@@ -251,7 +267,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
 
 /// Wählt alle installierbaren Programme aus (für "Alle installieren" aus dem Tray).
 pub(crate) fn select_all(s: &State, admin: bool, with_windows: bool) {
-    let mut g = s.lock().unwrap();
+    let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
     for r in g.apps.iter_mut() {
         r.selected = !r.excluded && r.state != RowState::Ok && (admin || !r.up.source.needs_admin());
     }
@@ -264,22 +280,29 @@ fn upgrade_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade, target: O
     let to = target.clone().unwrap_or_else(|| up.available.clone());
     let arrow = apps::arrow(&up.version, &to);
     {
-        let mut g = s.lock().unwrap();
-        g.apps[i].state = RowState::Running;
+        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(row) = g.apps.get_mut(i) {
+            row.state = RowState::Running;
+        }
         g.busy = Some(format!("{} {} {arrow} {to} …", up.name, up.version));
     }
     ctx.request_repaint();
 
-    let ok = match &target {
+    let result = match &target {
         Some(v) if *v != up.available => apps::install_version(up, v, true),
         _ => apps::upgrade(up, true),
-    }
-    .unwrap_or(false);
+    };
+    let (ok, detail) = match result {
+        Ok(ok) => (ok, String::new()),
+        Err(e) => (false, format!(" – {e:#}")),
+    };
 
-    let mut g = s.lock().unwrap();
-    g.apps[i].state = if ok { RowState::Ok } else { RowState::Failed };
+    let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(row) = g.apps.get_mut(i) {
+        row.state = if ok { RowState::Ok } else { RowState::Failed };
+    }
     g.log(format!(
-        "{} [{}] {} {} {arrow} {to}",
+        "{} [{}] {} {} {arrow} {to}{detail}",
         if ok { "OK     " } else { "FEHLER " },
         up.source.label(),
         up.name,
@@ -287,17 +310,27 @@ fn upgrade_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade, target: O
     ));
 
     if ok && arrow == "↓" {
-        let mut cfg = Config::load().unwrap_or_default();
-        if !cfg.is_excluded(&up.id) {
-            cfg.exclude.push(up.id.clone());
-            let _ = cfg.save();
+        let saved = Config::modify(|cfg| {
+            if !cfg.is_excluded(&up.id) {
+                cfg.exclude.push(up.id.clone());
+            }
+        });
+        match saved {
+            Ok(_) => {
+                if let Some(row) = g.apps.get_mut(i) {
+                    row.excluded = true;
+                    row.selected = false;
+                }
+                g.log(format!(
+                    "{} wurde nach dem Downgrade von Updates ausgeschlossen (wieder einschließen im Fenster).",
+                    up.name
+                ));
+            }
+            Err(e) => g.log(format!(
+                "Achtung: {} konnte nicht ausgeschlossen werden ({e:#}) – das nächste Update zieht es wieder hoch.",
+                up.name
+            )),
         }
-        g.apps[i].excluded = true;
-        g.apps[i].selected = false;
-        g.log(format!(
-            "{} wurde nach dem Downgrade von Updates ausgeschlossen (wieder einschließen im Fenster).",
-            up.name
-        ));
     }
 }
 
@@ -306,7 +339,7 @@ fn load_versions(s: &State, ctx: &egui::Context, up: Upgrade) {
     let (s, ctx) = (s.clone(), ctx.clone());
     thread::spawn(move || {
         let result = apps::list_versions(&up);
-        let mut g = s.lock().unwrap();
+        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
         let err = result.as_ref().err().map(|e| format!("{e:#}"));
         if let Some(row) = g.apps.iter_mut().find(|r| r.up.id == up.id) {
             row.loading_versions = false;
@@ -319,9 +352,23 @@ fn load_versions(s: &State, ctx: &egui::Context, up: Upgrade) {
     });
 }
 
+/// Holt die prozessübergreifende Installations-Sperre oder meldet, dass schon etwas läuft.
+fn acquire_work_lock(s: &State) -> Option<sys::WorkLock> {
+    let lock = sys::WorkLock::try_acquire();
+    if lock.is_none() {
+        s.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .log(sys::BUSY_ELSEWHERE);
+    }
+    lock
+}
+
 pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) {
+    let Some(_lock) = acquire_work_lock(s) else {
+        return;
+    };
     let todo: Vec<(usize, Upgrade, Option<String>)> = {
-        let g = s.lock().unwrap();
+        let g = s.lock().unwrap_or_else(PoisonError::into_inner);
         g.apps
             .iter()
             .enumerate()
@@ -335,18 +382,18 @@ pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) {
     }
 
     let (want_windows, has_windows) = {
-        let g = s.lock().unwrap();
+        let g = s.lock().unwrap_or_else(PoisonError::into_inner);
         (g.win_selected, !g.win.is_empty())
     };
     if want_windows && has_windows && !admin {
         s.lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .log("Windows-Updates übersprungen – dafür als Administrator starten.");
     }
     if want_windows && has_windows && admin {
         set_busy(s, ctx, "Windows-Updates werden installiert (kann lange dauern) …");
         let result = winupdate::install_all();
-        let mut g = s.lock().unwrap();
+        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
         match result {
             Ok(sum) => {
                 for r in &sum.results {
@@ -361,15 +408,18 @@ pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) {
     }
 
     let reboot = ps::reboot_pending();
-    let mut g = s.lock().unwrap();
+    let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
     g.reboot_pending = reboot;
     g.log("Fertig.");
 }
 
 /// Ein einzelnes Programm aktualisieren (aus dem Tray-Untermenü).
 pub(crate) fn install_one(s: &State, ctx: &egui::Context, admin: bool, id: &str) {
+    let Some(_lock) = acquire_work_lock(s) else {
+        return;
+    };
     let found = {
-        let g = s.lock().unwrap();
+        let g = s.lock().unwrap_or_else(PoisonError::into_inner);
         g.apps
             .iter()
             .position(|r| r.up.id == id)
@@ -378,13 +428,13 @@ pub(crate) fn install_one(s: &State, ctx: &egui::Context, admin: bool, id: &str)
     match found {
         Some((_, up, _)) if up.source.needs_admin() && !admin => s
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .log(format!("{} braucht Administratorrechte.", up.name)),
         Some((i, up, target)) => upgrade_row(s, ctx, i, &up, target),
         None => {}
     }
     let reboot = ps::reboot_pending();
-    s.lock().unwrap().reboot_pending = reboot;
+    s.lock().unwrap_or_else(PoisonError::into_inner).reboot_pending = reboot;
 }
 
 impl eframe::App for App {
@@ -397,7 +447,7 @@ impl eframe::App for App {
                 self.tray_hint_shown = true;
                 self.s
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(PoisonError::into_inner)
                     .log("Läuft im Infobereich (Tray) weiter – Rechtsklick auf das Symbol für das Schnellmenü.");
             }
         }
@@ -407,9 +457,10 @@ impl eframe::App for App {
         let mut do_elevate = false;
         let mut do_reboot = false;
         let mut do_load_versions: Option<Upgrade> = None;
+        let mut cfg_error: Option<String> = None;
 
         let s = self.s.clone();
-        let mut g = s.lock().unwrap();
+        let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
         let busy = g.busy.is_some();
 
         // ---------- Kopfzeile ----------
@@ -561,16 +612,28 @@ impl eframe::App for App {
                                 };
                                 let label = if row.excluded { "wieder einschließen" } else { "ausschließen" };
                                 if ui.add_enabled(!busy, egui::Button::new(label).small()).clicked() {
-                                    // Neu laden: Hintergrund-Jobs (z. B. Downgrade) können die Datei geändert haben.
-                                    self.cfg = Config::load().unwrap_or_default();
-                                    if row.excluded {
-                                        self.cfg.exclude.retain(|e| !e.eq_ignore_ascii_case(&row.up.id));
-                                    } else {
-                                        self.cfg.exclude.push(row.up.id.clone());
-                                        row.selected = false;
+                                    // Frisch laden, ändern, atomar speichern. Ist die Datei beschädigt,
+                                    // wird sie nicht überschrieben, sondern ein Fehler gemeldet.
+                                    let excluding = !row.excluded;
+                                    let id = row.up.id.clone();
+                                    match Config::modify(|cfg| {
+                                        if excluding {
+                                            if !cfg.is_excluded(&id) {
+                                                cfg.exclude.push(id.clone());
+                                            }
+                                        } else {
+                                            cfg.exclude.retain(|e| !e.eq_ignore_ascii_case(&id));
+                                        }
+                                    }) {
+                                        Ok(cfg) => {
+                                            self.cfg = cfg;
+                                            row.excluded = excluding;
+                                            if excluding {
+                                                row.selected = false;
+                                            }
+                                        }
+                                        Err(e) => cfg_error = Some(format!("Ausschluss nicht gespeichert: {e:#}")),
                                     }
-                                    row.excluded = !row.excluded;
-                                    let _ = self.cfg.save();
                                 }
                                 ui.end_row();
                             }
@@ -649,6 +712,9 @@ impl eframe::App for App {
 
         drop(g);
 
+        if let Some(msg) = cfg_error {
+            self.s.lock().unwrap_or_else(PoisonError::into_inner).log(msg);
+        }
         if let Some(up) = do_load_versions {
             load_versions(&self.s, ctx, up);
         }
@@ -659,8 +725,11 @@ impl eframe::App for App {
             start_job(&self.s, ctx, self.admin, install);
         }
         if do_reboot {
-            let _ = ps::run("shutdown /r /t 60 /c 'Update-Agent: Neustart zum Abschliessen von Updates'");
-            self.s.lock().unwrap().log("Neustart in 1 Minute (abbrechen: shutdown /a)");
+            let msg = match ps::schedule_reboot(60) {
+                Ok(()) => "Neustart in 1 Minute (abbrechen: shutdown /a)".to_string(),
+                Err(e) => format!("Neustart konnte nicht geplant werden: {e:#}"),
+            };
+            self.s.lock().unwrap_or_else(PoisonError::into_inner).log(msg);
         }
         if do_elevate {
             let exe = std::env::current_exe().unwrap_or_default();
@@ -677,7 +746,7 @@ impl eframe::App for App {
                 }
                 Err(_) => {
                     win::focus_existing_instance(); // Sperre wieder übernehmen
-                    self.s.lock().unwrap().log("Neustart als Administrator abgebrochen");
+                    self.s.lock().unwrap_or_else(PoisonError::into_inner).log("Neustart als Administrator abgebrochen");
                 }
             }
         }

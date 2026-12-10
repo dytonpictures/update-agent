@@ -41,11 +41,26 @@ impl Config {
         serde_json::from_str(&text).with_context(|| format!("Ungültige Konfiguration: {}", path.display()))
     }
 
+    /// Speichert atomar: erst in eine temporäre Datei, dann umbenennen.
+    /// So bleibt bei Absturz oder Stromausfall nie eine halb geschriebene Datei zurück.
     pub fn save(&self) -> Result<()> {
         let path = config_path();
-        fs::create_dir_all(path.parent().unwrap())?;
-        fs::write(&path, serde_json::to_string_pretty(self)?)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        fs::rename(&tmp, &path).context("Konfiguration konnte nicht gespeichert werden")?;
         Ok(())
+    }
+
+    /// Lädt, ändert und speichert in einem Schritt. Ist die Datei beschädigt, wird
+    /// NICHT überschrieben (sonst ginge die Ausschlussliste verloren) – stattdessen Fehler.
+    pub fn modify(f: impl FnOnce(&mut Config)) -> Result<Config> {
+        let mut cfg = Self::load()?;
+        f(&mut cfg);
+        cfg.save()?;
+        Ok(cfg)
     }
 
     pub fn is_excluded(&self, id: &str) -> bool {
@@ -53,10 +68,18 @@ impl Config {
     }
 }
 
+/// Ab dieser Größe wird das Log nach `update-agent.log.1` verschoben (eine Generation).
+const LOG_MAX_BYTES: u64 = 1024 * 1024;
+
 /// Schreibt eine Zeile mit Zeitstempel ins Log (Fehler beim Loggen werden ignoriert).
 pub fn log(msg: &str) {
     let path = log_path();
-    let _ = fs::create_dir_all(path.parent().unwrap());
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX_BYTES) {
+        let _ = fs::rename(&path, path.with_extension("log.1"));
+    }
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
         let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
         let _ = writeln!(f, "[{ts}] {msg}");

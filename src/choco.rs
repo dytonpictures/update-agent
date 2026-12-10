@@ -2,74 +2,108 @@
 
 use crate::apps::{Source, Upgrade};
 use crate::ps::CREATE_NO_WINDOW;
-use anyhow::{Context, Result};
+use crate::sys;
+use anyhow::Result;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
+
+const QUERY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// Findet choco.exe, falls Chocolatey installiert ist.
+///
+/// Sicherheit: Der Pfad stammt NICHT aus der Umgebungsvariable des Benutzers
+/// (die jeder ändern kann), sondern aus der systemweiten Variable in HKLM
+/// bzw. dem Standardort unter ProgramData.
 pub fn exe() -> Option<PathBuf> {
     let mut candidates = Vec::new();
-    if let Some(dir) = std::env::var_os("ChocolateyInstall") {
+    if let Some(dir) = machine_env("ChocolateyInstall") {
         candidates.push(PathBuf::from(dir).join("bin").join("choco.exe"));
     }
-    if let Some(pd) = std::env::var_os("ProgramData") {
-        candidates.push(PathBuf::from(pd).join("chocolatey").join("bin").join("choco.exe"));
-    }
+    candidates.push(sys::program_data().join(r"chocolatey\bin\choco.exe"));
     candidates.into_iter().find(|p| p.exists())
+}
+
+/// Liest eine systemweite Umgebungsvariable direkt aus der Registry (HKLM).
+fn machine_env(name: &str) -> Option<String> {
+    let mut cmd = Command::new(sys::system_tool("reg.exe"));
+    cmd.args([
+        "query",
+        r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        "/v",
+        name,
+    ])
+    .creation_flags(CREATE_NO_WINDOW);
+    let out = sys::output(&mut cmd, sys::MINUTE, "reg").ok()?;
+    parse_reg_value(&String::from_utf8_lossy(&out.stdout), name)
+}
+
+/// Zeile aus `reg query`: `    Name    REG_SZ    Wert`
+pub fn parse_reg_value(text: &str, name: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let line = line.trim();
+        let rest = line.strip_prefix(name)?.trim_start();
+        let value = rest
+            .strip_prefix("REG_EXPAND_SZ")
+            .or_else(|| rest.strip_prefix("REG_SZ"))?
+            .trim();
+        // %Variablen% (REG_EXPAND_SZ) nicht auflösen – unsicher und hier unüblich.
+        (!value.is_empty() && !value.contains('%')).then(|| value.to_string())
+    })
+}
+
+fn run(exe: &Path, args: &[&str], quiet: bool, timeout: Duration) -> Result<Option<i32>> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args);
+    if quiet {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        Ok(sys::output(&mut cmd, timeout, "choco")?.status.code())
+    } else {
+        Ok(sys::status(&mut cmd, timeout, "choco")?.code())
+    }
+}
+
+/// Exit-Codes 1641/3010 bedeuten "erfolgreich, Neustart nötig".
+fn succeeded(code: Option<i32>) -> bool {
+    matches!(code, Some(0 | 1641 | 3010))
 }
 
 /// Listet veraltete Pakete (ohne gesperrte/"gepinnte").
 pub fn list_upgrades(exe: &Path) -> Result<Vec<Upgrade>> {
-    let out = Command::new(exe)
-        .args(["outdated", "--limit-output", "--no-color"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .context("choco konnte nicht gestartet werden")?;
+    let mut cmd = Command::new(exe);
+    cmd.args(["outdated", "--limit-output", "--no-color"])
+        .creation_flags(CREATE_NO_WINDOW);
+    let out = sys::output(&mut cmd, QUERY_TIMEOUT, "choco")?;
     // Exit-Code ignorieren: choco meldet "Updates vorhanden" teils als Code 2.
     Ok(parse_outdated(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// Aktualisiert ein Paket. Exit-Codes 1641/3010 bedeuten "erfolgreich, Neustart nötig".
+/// Aktualisiert ein Paket auf die neueste Version.
 pub fn upgrade(exe: &Path, id: &str, quiet: bool) -> Result<bool> {
-    let mut cmd = Command::new(exe);
-    cmd.args(["upgrade", id, "-y", "--no-progress"]);
-    let code = if quiet {
-        cmd.creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .context("choco konnte nicht gestartet werden")?
-            .status
-            .code()
-    } else {
-        cmd.status().context("choco konnte nicht gestartet werden")?.code()
-    };
-    Ok(matches!(code, Some(0 | 1641 | 3010)))
+    let code = run(exe, &["upgrade", id, "-y", "--no-progress"], quiet, INSTALL_TIMEOUT)?;
+    Ok(succeeded(code))
 }
 
 /// Alle Versionen eines Pakets aus den Chocolatey-Quellen.
 pub fn list_versions(exe: &Path, id: &str) -> Result<Vec<String>> {
-    let out = Command::new(exe)
-        .args(["search", id, "--exact", "--all-versions", "--limit-output", "--no-color"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .context("choco konnte nicht gestartet werden")?;
+    let mut cmd = Command::new(exe);
+    cmd.args(["search", id, "--exact", "--all-versions", "--limit-output", "--no-color"])
+        .creation_flags(CREATE_NO_WINDOW);
+    let out = sys::output(&mut cmd, QUERY_TIMEOUT, "choco")?;
     Ok(parse_versions(&String::from_utf8_lossy(&out.stdout), id))
 }
 
 /// Installiert eine bestimmte Version, auch ältere (`--allow-downgrade`).
 pub fn install_version(exe: &Path, id: &str, version: &str, quiet: bool) -> Result<bool> {
-    let mut cmd = Command::new(exe);
-    cmd.args(["upgrade", id, "--version", version, "--allow-downgrade", "-y", "--no-progress"]);
-    let code = if quiet {
-        cmd.creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .context("choco konnte nicht gestartet werden")?
-            .status
-            .code()
-    } else {
-        cmd.status().context("choco konnte nicht gestartet werden")?.code()
-    };
-    Ok(matches!(code, Some(0 | 1641 | 3010)))
+    let code = run(
+        exe,
+        &["upgrade", id, "--version", version, "--allow-downgrade", "-y", "--no-progress"],
+        quiet,
+        INSTALL_TIMEOUT,
+    )?;
+    Ok(succeeded(code))
 }
 
 /// Format von `choco search -r --all-versions`: `name|version`
@@ -103,6 +137,18 @@ pub fn parse_outdated(text: &str) -> Vec<Upgrade> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_reg_value() {
+        let text = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\...\\Environment\r\n    ChocolateyInstall    REG_SZ    C:\\ProgramData\\chocolatey\r\n\r\n";
+        assert_eq!(
+            parse_reg_value(text, "ChocolateyInstall").as_deref(),
+            Some("C:\\ProgramData\\chocolatey")
+        );
+        let expand = "    ChocolateyInstall    REG_EXPAND_SZ    %ProgramData%\\chocolatey\n";
+        assert_eq!(parse_reg_value(expand, "ChocolateyInstall"), None);
+        assert_eq!(parse_reg_value("", "ChocolateyInstall"), None);
+    }
 
     #[test]
     fn parses_versions() {

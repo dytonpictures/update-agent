@@ -6,6 +6,11 @@ use serde::Deserialize;
 
 const CRITERIA: &str = "IsInstalled=0 and IsHidden=0 and Type='Software'";
 
+/// Die Suche dauert meist Sekunden, bei langsamer Verbindung auch mal länger.
+const SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+/// Große kumulative Updates brauchen inkl. Download teils sehr lange.
+const INSTALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
+
 #[derive(Debug, Deserialize)]
 pub struct WinUpdate {
     pub title: String,
@@ -41,7 +46,7 @@ $list = @(foreach ($u in $r.Updates) {{
 ConvertTo-Json -InputObject $list -Compress
 "#
     );
-    let json = ps::run(&script).context("Windows-Update-Suche fehlgeschlagen")?;
+    let json = ps::run_timeout(&script, SEARCH_TIMEOUT).context("Windows-Update-Suche fehlgeschlagen")?;
     serde_json::from_str(&json).with_context(|| format!("Unerwartete Ausgabe: {json}"))
 }
 
@@ -70,7 +75,7 @@ $results = @(for ($n = 0; $n -lt $coll.Count; $n++) {{
 ConvertTo-Json -InputObject @{{ results = $results; reboot_required = [bool]$res.RebootRequired }} -Compress -Depth 4
 "#
     );
-    let json = ps::run(&script).context("Windows-Update-Installation fehlgeschlagen")?;
+    let json = ps::run_timeout(&script, INSTALL_TIMEOUT).context("Windows-Update-Installation fehlgeschlagen")?;
     serde_json::from_str(&json).with_context(|| format!("Unerwartete Ausgabe: {json}"))
 }
 

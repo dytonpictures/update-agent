@@ -5,14 +5,15 @@ mod gui;
 mod ps;
 mod schedule;
 mod store;
+mod sys;
 mod tray;
 mod winget;
 mod winupdate;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use std::io::{self, BufRead, Write};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use store::{log, Config};
 
 #[derive(Parser)]
@@ -84,6 +85,8 @@ enum Cmd {
         #[arg(long)]
         show: bool,
     },
+    /// Agent nach C:\Program Files\UpdateAgent kopieren (Admin) – nötig für den geplanten Task
+    Setup,
     /// Zeigt die letzten Log-Einträge
     Log {
         #[arg(short, long, default_value_t = 30)]
@@ -121,6 +124,13 @@ enum ExcludeCmd {
 }
 
 fn main() -> ExitCode {
+    // Abstürze immer ins Log schreiben – die Oberfläche hat keine sichtbare Konsole.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log(&format!("ABSTURZ: {info}"));
+        default_hook(info);
+    }));
+
     match run(Cli::parse()) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
@@ -139,6 +149,7 @@ fn run(cli: Cli) -> Result<bool> {
         Cmd::Check { scope } => check(scope),
         Cmd::Update { scope, yes, reboot } => update(scope, yes, reboot),
         Cmd::Install { id, version, choco } => {
+            let _lock = sys::WorkLock::try_acquire().context(sys::BUSY_ELSEWHERE)?;
             let up = package(&id, choco);
             println!(">> Installiere {id} {version} über {} ...", up.source.label());
             let ok = apps::install_version(&up, &version, false)?;
@@ -181,6 +192,7 @@ fn run(cli: Cli) -> Result<bool> {
             }
             Ok(true)
         }
+        Cmd::Setup => setup(),
         Cmd::Log { lines } => {
             let path = store::log_path();
             match std::fs::read_to_string(&path) {
@@ -312,6 +324,12 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
         return Ok(true);
     }
 
+    // Nie zwei Installationen gleichzeitig (z. B. geplanter Task + offenes Fenster).
+    let Some(_lock) = sys::WorkLock::try_acquire() else {
+        log(sys::BUSY_ELSEWHERE);
+        bail!(sys::BUSY_ELSEWHERE);
+    };
+
     for u in &apps {
         println!("\n>> Aktualisiere {} ...", u.name);
         let src = u.source.label();
@@ -348,9 +366,7 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
         if reboot {
             println!("Neustart in 5 Minuten (abbrechen mit: shutdown /a).");
             log("Neustart in 5 Minuten geplant.");
-            Command::new("shutdown")
-                .args(["/r", "/t", "300", "/c", "update-agent: Neustart zum Abschließen von Updates"])
-                .status()?;
+            ps::schedule_reboot(300)?;
         } else {
             println!("!! Ein Neustart ist nötig, um die Updates abzuschließen.");
         }
@@ -359,21 +375,21 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
 }
 
 fn exclude(action: ExcludeCmd) -> Result<bool> {
-    let mut cfg = Config::load()?;
     match action {
         ExcludeCmd::Add { id } => {
-            if !cfg.is_excluded(&id) {
-                cfg.exclude.push(id.clone());
-                cfg.save()?;
-            }
+            Config::modify(|cfg| {
+                if !cfg.is_excluded(&id) {
+                    cfg.exclude.push(id.clone());
+                }
+            })?;
             println!("'{id}' wird nicht mehr automatisch aktualisiert.");
         }
         ExcludeCmd::Remove { id } => {
-            cfg.exclude.retain(|e| !e.eq_ignore_ascii_case(&id));
-            cfg.save()?;
+            Config::modify(|cfg| cfg.exclude.retain(|e| !e.eq_ignore_ascii_case(&id)))?;
             println!("'{id}' wird wieder aktualisiert.");
         }
         ExcludeCmd::List => {
+            let cfg = Config::load()?;
             if cfg.exclude.is_empty() {
                 println!("Keine Ausschlüsse.");
             }
@@ -383,6 +399,33 @@ fn exclude(action: ExcludeCmd) -> Result<bool> {
             println!("(Konfiguration: {})", store::config_path().display());
         }
     }
+    Ok(true)
+}
+
+/// Kopiert die EXE an einen Ort, den nur Administratoren ändern dürfen.
+fn setup() -> Result<bool> {
+    if !ps::is_admin() {
+        bail!("'setup' braucht Administratorrechte – bitte Terminal 'Als Administrator ausführen'.");
+    }
+    let src = std::env::current_exe()?;
+    let dir = sys::install_dir();
+    let dst = dir.join("update-agent.exe");
+    if sys::exe_is_protected(&src) && src.eq(&dst) {
+        println!("Der Agent läuft bereits aus {}.", dst.display());
+        return Ok(true);
+    }
+    std::fs::create_dir_all(&dir).context("Installationsordner konnte nicht angelegt werden")?;
+    std::fs::copy(&src, &dst).with_context(|| {
+        format!(
+            "Kopieren nach {} fehlgeschlagen – läuft der Agent dort noch? Dann erst beenden.",
+            dst.display()
+        )
+    })?;
+    log(&format!("Installiert nach {}", dst.display()));
+    println!("Installiert: {}", dst.display());
+    println!("Ab jetzt bitte diese Datei starten (z. B. Verknüpfung anlegen).");
+    println!("Den geplanten Task danach von dort einrichten, z. B.:");
+    println!("  \"{}\" schedule --time 03:00", dst.display());
     Ok(true)
 }
 

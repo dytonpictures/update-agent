@@ -75,8 +75,7 @@ pub fn find(cfg: &Config) -> Found {
 /// Aktualisiert ein Paket über seine Quelle. `quiet` unterdrückt die Konsolenausgabe (GUI).
 pub fn upgrade(u: &Upgrade, quiet: bool) -> Result<bool> {
     match u.source {
-        Source::Winget if quiet => winget::upgrade_captured(&u.id),
-        Source::Winget => winget::upgrade(&u.id),
+        Source::Winget => winget::upgrade(&u.id, quiet),
         Source::Choco => {
             let exe = choco::exe().context("Chocolatey wurde nicht gefunden")?;
             choco::upgrade(&exe, &u.id, quiet)

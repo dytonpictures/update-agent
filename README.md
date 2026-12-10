@@ -136,6 +136,7 @@ update-agent log                    # letzte 30 Log-Einträge
 update-agent log -l 100
 
 update-agent gui --tray             # unsichtbar im Infobereich starten
+update-agent setup                  # nach C:\Program Files\UpdateAgent kopieren (Admin)
 
 update-agent --help                 # Hilfe zu allen Befehlen
 ```
@@ -144,7 +145,14 @@ update-agent --help                 # Hilfe zu allen Befehlen
 
 ## Automatische Updates
 
-Richtet einen Task in der Windows-Aufgabenplanung ein, der `update-agent update --yes` ausführt. Am besten aus einem **Administrator-Terminal** einrichten, damit der Task auch Windows- und Chocolatey-Updates installieren darf.
+Richtet einen Task in der Windows-Aufgabenplanung ein, der `update-agent update --yes` mit höchsten Rechten ausführt.
+
+**Voraussetzung:** Der Agent muss aus `C:\Program Files\UpdateAgent\` laufen (siehe [Sicherheit](#sicherheit)). Einmalig in einem **Administrator-Terminal**:
+
+```powershell
+.\update-agent.exe setup                   # kopiert den Agenten nach C:\Program Files\UpdateAgent
+& "C:\Program Files\UpdateAgent\update-agent.exe" schedule --time 03:00
+```
 
 ```powershell
 update-agent schedule                      # täglich um 03:00
@@ -183,6 +191,30 @@ Datei: `%LOCALAPPDATA%\update-agent\update-agent.log`
 [2026-12-10 03:15:09] WINUPD  [OK] 2026-12 Kumulatives Update für Windows 11 …
 [2026-12-10 03:15:10] Update beendet (erfolgreich=true, neustart_noetig=true)
 ```
+
+## Sicherheit
+
+Der Agent läuft oft mit Administratorrechten. Deshalb gilt:
+
+| Maßnahme | Warum |
+|---|---|
+| **Feste Pfade** für `powershell`, `schtasks`, `reg`, `shutdown` (System32), winget (über die Windows-API ermittelter App-Ordner) und Chocolatey (systemweite Variable in HKLM bzw. `ProgramData`) | Verhindert, dass ein untergeschobenes Programm gleichen Namens – z. B. neben der EXE oder über eine vom Benutzer geänderte Umgebungsvariable – mit Adminrechten gestartet wird. |
+| **Geplanter Task nur aus `C:\Program Files\UpdateAgent\`** (`update-agent setup`) | Der Task läuft mit höchsten Rechten. Läge die EXE in einem Benutzerordner, könnte jedes Programm sie austauschen und bekäme beim nächsten Lauf Adminrechte. |
+| **Keine Ausführung beliebiger Befehle** | Der Agent startet nur winget, Chocolatey und die Windows-Update-API mit festen Argumenten; Paket-IDs werden nie über eine Shell interpretiert. |
+| **Konfiguration wird atomar geschrieben** und bei Beschädigung **nicht überschrieben** | Die Ausschlussliste kann nicht verloren gehen; bei beschädigter Datei wird nichts vorausgewählt. |
+
+**Stabilität:**
+
+- **Zeitlimits** für alle externen Programme: Abfragen 5 Minuten, Installationen 60 Minuten, Windows-Update-Installation 4 Stunden. Hängt ein Installer, wird er beendet, statt den Agenten zu blockieren.
+- **Nur eine Installation gleichzeitig:** Fenster, Tray, Terminal und geplanter Task teilen sich eine Sperre.
+- **Absturzschutz:** Fehler in Hintergrundaufgaben legen die Oberfläche nicht lahm. Abstürze werden ins Log geschrieben.
+- **Log-Rotation:** Ab 1 MB wird das Log nach `update-agent.log.1` verschoben.
+- **Windows-Updates, die eine Benutzereingabe verlangen,** werden übersprungen, damit die Installation nicht hängen bleibt.
+
+**Bekannte Restrisiken:**
+
+- winget ist ein App-Alias im Benutzerprofil. Ein Programm, das bereits als dein Benutzer läuft, könnte diesen Alias manipulieren. Das ist eine Eigenschaft von winget selbst.
+- Die EXE ist noch **nicht signiert** (siehe unten).
 
 ## Smart App Control & Signierung
 
@@ -230,7 +262,8 @@ src/
 ├── choco.rs      Chocolatey erkennen, `choco outdated -r` parsen, Pakete aktualisieren
 ├── winupdate.rs  Windows Update über die COM-API (via PowerShell)
 ├── schedule.rs   Geplanter Task über schtasks
-├── store.rs      Konfiguration und Log
+├── store.rs      Konfiguration (atomar) und Log (mit Rotation)
+├── sys.rs        Sichere Pfade, Prozesse mit Zeitlimit, Installations-Sperre
 └── ps.rs         PowerShell-Hilfen (Admin-Prüfung, Neustart-Erkennung)
 ```
 

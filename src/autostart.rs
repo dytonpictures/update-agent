@@ -1,6 +1,7 @@
 //! "Mit Windows starten" über den Run-Schlüssel des Benutzers (startet im Tray).
 
 use crate::ps::CREATE_NO_WINDOW;
+use crate::sys;
 use anyhow::{bail, Result};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
@@ -9,11 +10,9 @@ const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const VALUE: &str = "UpdateAgent";
 
 fn reg(args: &[&str]) -> Result<bool> {
-    let out = Command::new("reg")
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()?;
-    Ok(out.status.success())
+    let mut cmd = Command::new(sys::system_tool("reg.exe"));
+    cmd.args(args).creation_flags(CREATE_NO_WINDOW);
+    Ok(sys::output(&mut cmd, sys::MINUTE, "reg")?.status.success())
 }
 
 pub fn is_enabled() -> bool {
