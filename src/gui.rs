@@ -105,6 +105,7 @@ pub fn run(start_in_tray: bool) -> anyhow::Result<()> {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
+        install_symbol_font(&ctx);
         let app = Self {
             s: State::default(),
             cfg: Config::load().unwrap_or_default(),
@@ -139,6 +140,25 @@ impl App {
 
         app
     }
+}
+
+/// Die eingebaute egui-Schrift hat keine Pfeile (↑ ↓) – Segoe UI Symbol aus Windows
+/// als Ersatzschrift anhängen. Fehlt sie, bleibt alles wie es ist.
+fn install_symbol_font(ctx: &egui::Context) {
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let Ok(bytes) = std::fs::read(format!(r"{windir}\Fonts\seguisym.ttf")) else {
+        return;
+    };
+    let mut fonts = egui::FontDefinitions::default();
+    fonts
+        .font_data
+        .insert("symbols".into(), Arc::new(egui::FontData::from_owned(bytes)));
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        if let Some(list) = fonts.families.get_mut(&family) {
+            list.push("symbols".into());
+        }
+    }
+    ctx.set_fonts(fonts);
 }
 
 /// Startet eine Aufgabe in einem Hintergrund-Thread – aber nur, wenn gerade keine läuft.
