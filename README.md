@@ -1,0 +1,206 @@
+# Update-Agent
+
+Ein kleines Windows-Tool in Rust, das Updates an einer Stelle bündelt:
+
+- **Programme** über [winget](https://learn.microsoft.com/windows/package-manager/winget/)
+- **Programme** über [Chocolatey](https://chocolatey.org/), falls installiert
+- **Windows Update** über die offizielle Windows-Update-API
+
+Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlussliste, Log und optionalen automatischen Updates über die Aufgabenplanung.
+
+> **Status:** frühe Version. Das Programm wird ausschließlich in der Cloud gebaut (siehe [Bauen](#bauen)) und ist noch nicht signiert.
+
+---
+
+## Inhalt
+
+- [Funktionen](#funktionen)
+- [Voraussetzungen](#voraussetzungen)
+- [Installation](#installation)
+- [Oberfläche](#oberfläche)
+- [Kommandozeile](#kommandozeile)
+- [Automatische Updates](#automatische-updates)
+- [Konfiguration](#konfiguration)
+- [Log](#log)
+- [Smart App Control & Signierung](#smart-app-control--signierung)
+- [Bauen](#bauen)
+- [Projektstruktur](#projektstruktur)
+- [Bekannte Einschränkungen](#bekannte-einschränkungen)
+
+---
+
+## Funktionen
+
+| Funktion | Details |
+|---|---|
+| Programm-Updates (winget) | Listet und aktualisiert alle Programme, die winget kennt – still im Hintergrund, Paket für Paket. |
+| Programm-Updates (Chocolatey) | Wird automatisch erkannt. Mit `choco pin` gesperrte Pakete werden übersprungen. |
+| Keine Doppel-Updates | Kennen winget und Chocolatey dasselbe Programm (z. B. `Mozilla.Firefox` / `firefox`), aktualisiert nur Chocolatey. |
+| Windows Update | Sucht, lädt und installiert Software-Updates (keine Treiber). |
+| Neustart-Erkennung | Erkennt, wenn Windows auf einen Neustart wartet; optional automatischer Neustart mit 5 Minuten Vorwarnung. |
+| Ausschlussliste | Einzelne Programme dauerhaft von Updates ausnehmen. |
+| Automatik | Täglicher oder wöchentlicher Lauf über die Windows-Aufgabenplanung. |
+| Log | Jede Aktion wird mit Zeitstempel protokolliert. |
+
+## Voraussetzungen
+
+- Windows 10 oder 11
+- **winget** („App Installer“ aus dem Microsoft Store – auf aktuellen Systemen vorinstalliert)
+- **Chocolatey** – optional
+- **Administratorrechte** für Windows Update und Chocolatey. Programm-Updates über winget funktionieren auch ohne.
+
+## Installation
+
+1. Im Repository unter **Actions** den neuesten erfolgreichen *Build*-Lauf öffnen und das Artefakt **update-agent** herunterladen – oder bei getaggten Versionen die EXE unter **Releases**.
+2. `update-agent.exe` an einen festen Ort legen, z. B. `C:\Tools\update-agent\`.
+3. Optional den Ordner zur `PATH`-Umgebungsvariable hinzufügen, um `update-agent` in jedem Terminal nutzen zu können.
+
+Eine Installation im eigentlichen Sinn gibt es nicht – es ist eine einzelne EXE.
+
+## Oberfläche
+
+Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das Fenster:
+
+```
+┌─ Update-Agent ─────────────────────────────────── Administrator ┐
+│ [Nach Updates suchen] [Ausgewählte installieren]  ⟳ Suche …    │
+├─────────────────────────────────────────────────────────────────┤
+│ ▼ Programme (3)                                                 │
+│   ☑ winget  Mozilla Firefox   120.0 → 121.0  aktualisiert       │
+│   ☑ choco   python            3.15.0 → 3.15.3                   │
+│   ☐ winget  Discord           1.0.1 → 1.0.2  [wieder einschließen]│
+│ ▼ Windows Update (1)                                            │
+│   ☑ Windows-Updates mitinstallieren                             │
+│ ▶ Automatische Updates                                          │
+├─ Verlauf ───────────────────────────────────────────────────────┤
+│ 14:02:11  3 Programm-Update(s) gefunden                         │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+- Beim Start wird sofort nach Updates gesucht.
+- Per Häkchen auswählen, was installiert werden soll; **ausschließen** merkt sich ein Programm dauerhaft.
+- Ohne Adminrechte bietet das Fenster **„Als Administrator neu starten“** an.
+- Suchen und Installieren laufen im Hintergrund – das Fenster bleibt bedienbar.
+
+## Kommandozeile
+
+```powershell
+update-agent check                  # verfügbare Updates anzeigen (ändert nichts)
+update-agent check --apps           # nur Programme
+update-agent check --windows        # nur Windows Update
+
+update-agent update                 # alles installieren, mit Rückfrage
+update-agent update -y              # ohne Rückfrage
+update-agent update --apps -y       # nur Programme
+update-agent update --windows       # nur Windows Update (Admin)
+update-agent update --reboot        # bei Bedarf neu starten (5 Min. Vorwarnung, abbrechen mit: shutdown /a)
+
+update-agent exclude add Mozilla.Firefox   # winget-ID oder Chocolatey-Paketname
+update-agent exclude remove Mozilla.Firefox
+update-agent exclude list
+
+update-agent log                    # letzte 30 Log-Einträge
+update-agent log -l 100
+
+update-agent --help                 # Hilfe zu allen Befehlen
+```
+
+**Exit-Codes:** `0` = alles erfolgreich, `1` = einzelne Updates fehlgeschlagen, `2` = Fehler (z. B. fehlende Rechte).
+
+## Automatische Updates
+
+Richtet einen Task in der Windows-Aufgabenplanung ein, der `update-agent update --yes` ausführt. Am besten aus einem **Administrator-Terminal** einrichten, damit der Task auch Windows- und Chocolatey-Updates installieren darf.
+
+```powershell
+update-agent schedule                      # täglich um 03:00
+update-agent schedule --time 12:30         # täglich um 12:30
+update-agent schedule --day SUN            # wöchentlich sonntags um 03:00
+update-agent schedule --show               # Task anzeigen
+update-agent schedule --remove             # Task entfernen
+```
+
+Der Task heißt `UpdateAgent` und läuft, **während du angemeldet bist** (winget ist an das Benutzerkonto gebunden). Er startet nie automatisch neu.
+
+## Konfiguration
+
+Datei: `%APPDATA%\update-agent\config.json` – wird bei Bedarf automatisch angelegt.
+
+```json
+{
+  "exclude": ["Mozilla.Firefox", "python"],
+  "disable_chocolatey": false
+}
+```
+
+| Schlüssel | Bedeutung |
+|---|---|
+| `exclude` | winget-IDs bzw. Chocolatey-Paketnamen, die nie aktualisiert werden (Groß-/Kleinschreibung egal). |
+| `disable_chocolatey` | `true` = Chocolatey ignorieren, auch wenn es installiert ist. |
+
+## Log
+
+Datei: `%LOCALAPPDATA%\update-agent\update-agent.log`
+
+```
+[2026-12-10 03:00:04] Update gestartet (apps=true, windows=true)
+[2026-12-10 03:01:12] OK      [winget] Mozilla.Firefox 120.0 -> 121.0
+[2026-12-10 03:02:40] OK      [choco] python 3.15.0 -> 3.15.3
+[2026-12-10 03:15:09] WINUPD  [OK] 2026-12 Kumulatives Update für Windows 11 …
+[2026-12-10 03:15:10] Update beendet (erfolgreich=true, neustart_noetig=true)
+```
+
+## Smart App Control & Signierung
+
+Auf PCs mit aktivem **Smart App Control** (Windows 11, Neuinstallation) werden unsignierte Programme blockiert – auch diese EXE. Es gibt dafür keine Ausnahmeliste.
+
+| Situation | Ergebnis |
+|---|---|
+| PC **ohne** Smart App Control | Läuft. SmartScreen warnt beim ersten Start → *Weitere Informationen → Trotzdem ausführen*. |
+| PC **mit** Smart App Control | Wird blockiert, solange die EXE nicht signiert ist. |
+
+Status prüfen: *Windows-Sicherheit → App- & Browsersteuerung → Smart App Control*.
+
+**Lösung:** die EXE mit einem Code-Signing-Zertifikat einer von Microsoft anerkannten Zertifizierungsstelle signieren (OV-Zertifikat, auch für Privatpersonen erhältlich). In `.github/workflows/build.yml` ist dafür bereits ein Platz vorgesehen.
+
+## Bauen
+
+Smart App Control blockiert auch lokale Rust-Builds (Cargo erzeugt und startet unsignierte Hilfsprogramme). Deshalb wird **in der Cloud** gebaut:
+
+- Jeder Push auf `main` startet den Workflow **Build** (`.github/workflows/build.yml`): Tests → Release-Build → EXE als Artefakt.
+- Ein Tag `v*` erstellt zusätzlich ein GitHub-Release:
+
+  ```powershell
+  git tag v0.1.0
+  git push origin v0.1.0
+  ```
+
+**Lokal bauen** (nur auf PCs ohne Smart App Control):
+
+```powershell
+cargo test
+cargo build --release
+# Ergebnis: target\release\update-agent.exe
+```
+
+## Projektstruktur
+
+```
+src/
+├── main.rs       Kommandozeile (clap) und Ablauf von check/update
+├── gui.rs        Oberfläche (egui/eframe), Arbeit in Hintergrund-Threads
+├── apps.rs       Gemeinsame Paketliste aus winget + Chocolatey, Duplikat-Erkennung
+├── winget.rs     winget aufrufen und Tabellenausgabe parsen
+├── choco.rs      Chocolatey erkennen, `choco outdated -r` parsen, Pakete aktualisieren
+├── winupdate.rs  Windows Update über die COM-API (via PowerShell)
+├── schedule.rs   Geplanter Task über schtasks
+├── store.rs      Konfiguration und Log
+└── ps.rs         PowerShell-Hilfen (Admin-Prüfung, Neustart-Erkennung)
+```
+
+## Bekannte Einschränkungen
+
+- **winget-Ausgabe:** winget hat für `upgrade` keine maschinenlesbare Ausgabe; die Tabelle wird anhand der Spaltenpositionen gelesen. Das funktioniert sprachunabhängig, kann aber bei sehr ungewöhnlichen Programmnamen danebenliegen.
+- **Duplikat-Erkennung** zwischen winget und Chocolatey ist eine Heuristik über Paketnamen und erkennt nicht jedes Paar.
+- **Treiber** aus Windows Update werden bewusst nicht installiert.
+- **Geplanter Task** läuft nur, solange du angemeldet bist.
+- **Signierung** fehlt noch (siehe oben).
