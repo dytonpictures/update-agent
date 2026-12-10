@@ -176,7 +176,7 @@ fn check(scope: Scope) -> Result<bool> {
             println!("  Alles aktuell.");
         }
         for u in &ups {
-            println!("  {} [{}] {:.1} MB", u.title, u.kb, u.size_mb);
+            println!("  {} [{}]", u.title, u.kb);
         }
         println!();
     }

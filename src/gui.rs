@@ -344,7 +344,7 @@ impl eframe::App for App {
                                 egui::Checkbox::new(&mut g.win_selected, "Windows-Updates mitinstallieren"),
                             );
                             for u in &g.win {
-                                ui.label(format!("•  {}   {}  ({:.1} MB)", u.title, u.kb, u.size_mb));
+                                ui.label(format!("•  {}   {}", u.title, u.kb));
                             }
                         }
                     });

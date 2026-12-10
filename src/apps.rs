@@ -101,7 +101,19 @@ pub fn same_package(w: &Upgrade, c: &Upgrade) -> bool {
         return false;
     }
     let last = w.id.rsplit('.').next().unwrap_or(&w.id);
-    norm(&w.id) == cid || norm(last) == cid
+    if norm(&w.id) == cid || norm(last) == cid {
+        return true;
+    }
+    // Gleiche Wörter in anderer Reihenfolge, z. B. "Visual Studio Build Tools 2026"
+    // ~ "visualstudio2026buildtools": gleiche Zeichen, nur umsortiert.
+    let name = norm(&w.name);
+    cid.len() >= 8 && name.len() == cid.len() && sorted(&name) == sorted(&cid)
+}
+
+fn sorted(s: &str) -> Vec<char> {
+    let mut v: Vec<char> = s.chars().collect();
+    v.sort_unstable();
+    v
 }
 
 #[cfg(test)]
@@ -126,5 +138,9 @@ mod tests {
         assert!(same_package(&w("7zip.7zip"), &c("7zip.install")));
         assert!(same_package(&w("Google.Chrome"), &c("googlechrome")));
         assert!(!same_package(&w("GitHub.GitHubDesktop"), &c("git")));
+
+        let mut vs = w("Microsoft.VisualStudio.BuildTools");
+        vs.name = "Visual Studio Build Tools 2026".into();
+        assert!(same_package(&vs, &c("visualstudio2026buildtools")));
     }
 }

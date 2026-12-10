@@ -10,7 +10,6 @@ const CRITERIA: &str = "IsInstalled=0 and IsHidden=0 and Type='Software'";
 pub struct WinUpdate {
     pub title: String,
     pub kb: String,
-    pub size_mb: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -36,7 +35,6 @@ $list = @(foreach ($u in $r.Updates) {{
     [pscustomobject]@{{
         title   = $u.Title
         kb      = (@($u.KBArticleIDs) | ForEach-Object {{ "KB$_" }}) -join ','
-        size_mb = [math]::Round($u.MaxDownloadSize / 1MB, 1)
     }}
 }})
 ConvertTo-Json -InputObject $list -Compress
