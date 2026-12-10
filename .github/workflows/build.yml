@@ -1,0 +1,43 @@
+# Baut update-agent.exe in der Cloud (Windows-Runner) – nötig, weil Smart App Control
+# lokale Builds blockiert. Ergebnis: Download unter "Actions" -> Lauf -> Artifacts.
+# Bei einem Tag (z. B. v0.1.0) wird zusätzlich ein privates GitHub-Release erstellt.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tests
+        run: cargo test --release
+
+      - name: Build
+        run: cargo build --release
+
+      # Platz für späteres Signieren mit eigenem Zertifikat (signtool / Cloud-Signing des Anbieters).
+
+      - name: EXE hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-agent
+          path: target/release/update-agent.exe
+
+      - name: Release erstellen
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" target/release/update-agent.exe --generate-notes

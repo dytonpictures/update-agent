@@ -1,0 +1,338 @@
+mod gui;
+mod ps;
+mod schedule;
+mod store;
+mod winget;
+mod winupdate;
+
+use anyhow::{bail, Result};
+use clap::{Parser, Subcommand};
+use std::io::{self, BufRead, Write};
+use std::process::{Command, ExitCode};
+use store::{log, Config};
+
+#[derive(Parser)]
+#[command(name = "update-agent", version, about = "Einfacher Update-Agent für Windows- und Programm-Updates")]
+struct Cli {
+    /// Ohne Befehl startet die grafische Oberfläche.
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Grafische Oberfläche öffnen (Standard ohne Befehl)
+    Gui,
+    /// Zeigt verfügbare Updates an (ändert nichts)
+    Check {
+        #[command(flatten)]
+        scope: Scope,
+    },
+    /// Installiert verfügbare Updates
+    Update {
+        #[command(flatten)]
+        scope: Scope,
+        /// Nicht nachfragen
+        #[arg(short, long)]
+        yes: bool,
+        /// Bei Bedarf automatisch neu starten (5 Minuten Vorwarnung)
+        #[arg(long)]
+        reboot: bool,
+    },
+    /// Programme von automatischen Updates ausschließen
+    Exclude {
+        #[command(subcommand)]
+        action: ExcludeCmd,
+    },
+    /// Automatische Updates über die Aufgabenplanung einrichten
+    Schedule {
+        /// Uhrzeit (HH:MM)
+        #[arg(long, default_value = "03:00")]
+        time: String,
+        /// Nur wöchentlich an diesem Tag (MON, TUE, WED, THU, FRI, SAT, SUN)
+        #[arg(long)]
+        day: Option<String>,
+        /// Geplanten Task entfernen
+        #[arg(long, conflicts_with_all = ["time", "day", "show"])]
+        remove: bool,
+        /// Geplanten Task anzeigen
+        #[arg(long)]
+        show: bool,
+    },
+    /// Zeigt die letzten Log-Einträge
+    Log {
+        #[arg(short, long, default_value_t = 30)]
+        lines: usize,
+    },
+}
+
+#[derive(clap::Args, Clone, Copy)]
+struct Scope {
+    /// Nur Programme (winget)
+    #[arg(long, conflicts_with = "windows")]
+    apps: bool,
+    /// Nur Windows Update
+    #[arg(long)]
+    windows: bool,
+}
+
+impl Scope {
+    fn apps(self) -> bool {
+        self.apps || !self.windows
+    }
+    fn windows(self) -> bool {
+        self.windows || !self.apps
+    }
+}
+
+#[derive(Subcommand)]
+enum ExcludeCmd {
+    /// winget-ID ausschließen (z. B. Mozilla.Firefox)
+    Add { id: String },
+    /// Ausschluss wieder entfernen
+    Remove { id: String },
+    /// Alle Ausschlüsse anzeigen
+    List,
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("Fehler: {e:#}");
+            log(&format!("FEHLER: {e:#}"));
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Gibt `Ok(false)` zurück, wenn einzelne Updates fehlgeschlagen sind.
+fn run(cli: Cli) -> Result<bool> {
+    match cli.cmd.unwrap_or(Cmd::Gui) {
+        Cmd::Gui => gui::run().map(|_| true),
+        Cmd::Check { scope } => check(scope),
+        Cmd::Update { scope, yes, reboot } => update(scope, yes, reboot),
+        Cmd::Exclude { action } => exclude(action),
+        Cmd::Schedule { time, day, remove, show } => {
+            if remove {
+                schedule::remove()?;
+                println!("Geplanter Task '{}' entfernt.", schedule::TASK_NAME);
+            } else if show {
+                print!("{}", schedule::show()?);
+            } else {
+                validate_time(&time)?;
+                schedule::create(&time, day.as_deref())?;
+                let when = day.map(|d| format!("jeden {d}")).unwrap_or_else(|| "täglich".into());
+                println!("Automatische Updates eingerichtet: {when} um {time}.");
+                println!("Hinweis: Der Task läuft, wenn du angemeldet bist; das Log findest du mit 'update-agent log'.");
+            }
+            Ok(true)
+        }
+        Cmd::Log { lines } => {
+            let path = store::log_path();
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    let all: Vec<&str> = text.lines().collect();
+                    for l in &all[all.len().saturating_sub(lines)..] {
+                        println!("{l}");
+                    }
+                }
+                Err(_) => println!("Noch kein Log vorhanden ({}).", path.display()),
+            }
+            Ok(true)
+        }
+    }
+}
+
+fn check(scope: Scope) -> Result<bool> {
+    let cfg = Config::load()?;
+    if scope.apps() {
+        println!("== Programm-Updates (winget) ==");
+        let ups = winget::list_upgrades()?;
+        if ups.is_empty() {
+            println!("  Alles aktuell.");
+        }
+        for u in &ups {
+            let mark = if cfg.is_excluded(&u.id) { "  [ausgeschlossen]" } else { "" };
+            println!("  {:<40} {} -> {}{}", trunc(&u.name, 40), u.version, u.available, mark);
+            println!("  {:<40} ({})", "", u.id);
+        }
+        println!();
+    }
+    if scope.windows() {
+        println!("== Windows Update ==");
+        println!("  Suche läuft (kann etwas dauern)...");
+        let ups = winupdate::search()?;
+        if ups.is_empty() {
+            println!("  Alles aktuell.");
+        }
+        for u in &ups {
+            println!("  {} [{}] {:.1} MB", u.title, u.kb, u.size_mb);
+        }
+        println!();
+    }
+    if ps::reboot_pending() {
+        println!("!! Windows wartet auf einen Neustart, um Updates abzuschließen.");
+    }
+    Ok(true)
+}
+
+fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
+    let cfg = Config::load()?;
+    let mut do_windows = scope.windows();
+    if do_windows && !ps::is_admin() {
+        if scope.windows {
+            bail!("Windows-Updates brauchen Administratorrechte. Bitte Terminal 'Als Administrator ausführen'.");
+        }
+        println!("Hinweis: Windows-Updates werden übersprungen – dafür als Administrator starten.\n");
+        do_windows = false;
+    }
+    let mut all_ok = true;
+    log(&format!("Update gestartet (apps={}, windows={do_windows})", scope.apps()));
+
+    // --- Programme ---
+    let apps: Vec<_> = if scope.apps() {
+        winget::list_upgrades()?
+            .into_iter()
+            .filter(|u| !cfg.is_excluded(&u.id))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if scope.apps() {
+        println!("== Programm-Updates ==");
+        if apps.is_empty() {
+            println!("  Alles aktuell.");
+        }
+        for u in &apps {
+            println!("  {} ({} -> {})", u.name, u.version, u.available);
+        }
+        println!();
+    }
+
+    let mut win_count = 0;
+    if do_windows {
+        println!("== Windows Update ==\n  Suche läuft...");
+        let ups = winupdate::search()?;
+        win_count = ups.len();
+        if ups.is_empty() {
+            println!("  Alles aktuell.");
+        }
+        for u in &ups {
+            println!("  {} [{}]", u.title, u.kb);
+        }
+        println!();
+    }
+
+    if apps.is_empty() && win_count == 0 {
+        println!("Nichts zu tun.");
+        log("Keine Updates verfügbar.");
+        return Ok(true);
+    }
+
+    if !yes && !confirm("Diese Updates jetzt installieren?")? {
+        println!("Abgebrochen.");
+        return Ok(true);
+    }
+
+    for u in &apps {
+        println!("\n>> Aktualisiere {} ...", u.name);
+        match winget::upgrade(&u.id) {
+            Ok(true) => log(&format!("OK      {} {} -> {}", u.id, u.version, u.available)),
+            Ok(false) | Err(_) => {
+                all_ok = false;
+                eprintln!("   Update von {} fehlgeschlagen.", u.id);
+                log(&format!("FEHLER  {} {} -> {}", u.id, u.version, u.available));
+            }
+        }
+    }
+
+    let mut needs_reboot = false;
+    if win_count > 0 {
+        println!("\n>> Windows-Updates werden heruntergeladen und installiert (kann lange dauern)...");
+        let summary = winupdate::install_all()?;
+        for r in &summary.results {
+            println!("   [{}] {}", winupdate::code_text(r.code), r.title);
+            log(&format!("WINUPD  [{}] {}", winupdate::code_text(r.code), r.title));
+            if r.code != 2 {
+                all_ok = false;
+            }
+        }
+        needs_reboot = summary.reboot_required;
+    }
+    needs_reboot |= ps::reboot_pending();
+
+    println!();
+    println!("{}", if all_ok { "Fertig – alle Updates erfolgreich." } else { "Fertig – einige Updates sind fehlgeschlagen (siehe 'update-agent log')." });
+    log(&format!("Update beendet (erfolgreich={all_ok}, neustart_noetig={needs_reboot})"));
+
+    if needs_reboot {
+        if reboot {
+            println!("Neustart in 5 Minuten (abbrechen mit: shutdown /a).");
+            log("Neustart in 5 Minuten geplant.");
+            Command::new("shutdown")
+                .args(["/r", "/t", "300", "/c", "update-agent: Neustart zum Abschließen von Updates"])
+                .status()?;
+        } else {
+            println!("!! Ein Neustart ist nötig, um die Updates abzuschließen.");
+        }
+    }
+    Ok(all_ok)
+}
+
+fn exclude(action: ExcludeCmd) -> Result<bool> {
+    let mut cfg = Config::load()?;
+    match action {
+        ExcludeCmd::Add { id } => {
+            if !cfg.is_excluded(&id) {
+                cfg.exclude.push(id.clone());
+                cfg.save()?;
+            }
+            println!("'{id}' wird nicht mehr automatisch aktualisiert.");
+        }
+        ExcludeCmd::Remove { id } => {
+            cfg.exclude.retain(|e| !e.eq_ignore_ascii_case(&id));
+            cfg.save()?;
+            println!("'{id}' wird wieder aktualisiert.");
+        }
+        ExcludeCmd::List => {
+            if cfg.exclude.is_empty() {
+                println!("Keine Ausschlüsse.");
+            }
+            for e in &cfg.exclude {
+                println!("  {e}");
+            }
+            println!("(Konfiguration: {})", store::config_path().display());
+        }
+    }
+    Ok(true)
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    print!("{question} [j/N] ");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    io::stdin().lock().read_line(&mut line)?;
+    Ok(matches!(line.trim().to_lowercase().as_str(), "j" | "ja" | "y" | "yes"))
+}
+
+fn validate_time(t: &str) -> Result<()> {
+    let ok = t.len() == 5
+        && t.as_bytes()[2] == b':'
+        && t[..2].parse::<u8>().is_ok_and(|h| h < 24)
+        && t[3..].parse::<u8>().is_ok_and(|m| m < 60);
+    if !ok {
+        bail!("Ungültige Uhrzeit '{t}' – Format HH:MM, z. B. 03:00");
+    }
+    Ok(())
+}
+
+fn trunc(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        s.chars().take(max - 1).collect::<String>() + "…"
+    }
+}

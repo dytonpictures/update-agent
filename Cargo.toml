@@ -1,0 +1,19 @@
+[package]
+name = "update-agent"
+version = "0.1.0"
+edition = "2021"
+description = "Einfacher Update-Agent für Windows- und Programm-Updates"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+eframe = "0.31"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

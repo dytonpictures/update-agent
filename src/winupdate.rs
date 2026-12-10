@@ -1,0 +1,84 @@
+//! Windows-Updates über die Windows-Update-COM-API (Microsoft.Update.Session).
+
+use crate::ps;
+use anyhow::{Context, Result};
+use serde::Deserialize;
+
+const CRITERIA: &str = "IsInstalled=0 and IsHidden=0 and Type='Software'";
+
+#[derive(Debug, Deserialize)]
+pub struct WinUpdate {
+    pub title: String,
+    pub kb: String,
+    pub size_mb: f64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InstallResult {
+    pub title: String,
+    /// 2 = erfolgreich, 3 = mit Fehlern, 4 = fehlgeschlagen, 5 = abgebrochen
+    pub code: i32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InstallSummary {
+    pub results: Vec<InstallResult>,
+    pub reboot_required: bool,
+}
+
+/// Sucht nach verfügbaren Windows-Updates (benötigt keine Adminrechte).
+pub fn search() -> Result<Vec<WinUpdate>> {
+    let script = format!(
+        r#"
+$s = New-Object -ComObject Microsoft.Update.Session
+$r = $s.CreateUpdateSearcher().Search("{CRITERIA}")
+$list = @(foreach ($u in $r.Updates) {{
+    [pscustomobject]@{{
+        title   = $u.Title
+        kb      = (@($u.KBArticleIDs) | ForEach-Object {{ "KB$_" }}) -join ','
+        size_mb = [math]::Round($u.MaxDownloadSize / 1MB, 1)
+    }}
+}})
+ConvertTo-Json -InputObject $list -Compress
+"#
+    );
+    let json = ps::run(&script).context("Windows-Update-Suche fehlgeschlagen")?;
+    serde_json::from_str(&json).with_context(|| format!("Unerwartete Ausgabe: {json}"))
+}
+
+/// Lädt alle verfügbaren Windows-Updates herunter und installiert sie (Adminrechte nötig).
+pub fn install_all() -> Result<InstallSummary> {
+    let script = format!(
+        r#"
+$s = New-Object -ComObject Microsoft.Update.Session
+$r = $s.CreateUpdateSearcher().Search("{CRITERIA}")
+$coll = New-Object -ComObject Microsoft.Update.UpdateColl
+foreach ($u in $r.Updates) {{
+    if (-not $u.EulaAccepted) {{ $u.AcceptEula() }}
+    [void]$coll.Add($u)
+}}
+if ($coll.Count -eq 0) {{
+    ConvertTo-Json -InputObject @{{ results = @(); reboot_required = $false }} -Compress
+    return
+}}
+$d = $s.CreateUpdateDownloader(); $d.Updates = $coll; [void]$d.Download()
+$i = $s.CreateUpdateInstaller();  $i.Updates = $coll; $res = $i.Install()
+$results = @(for ($n = 0; $n -lt $coll.Count; $n++) {{
+    [pscustomobject]@{{ title = $coll.Item($n).Title; code = [int]$res.GetUpdateResult($n).ResultCode }}
+}})
+ConvertTo-Json -InputObject @{{ results = $results; reboot_required = [bool]$res.RebootRequired }} -Compress -Depth 4
+"#
+    );
+    let json = ps::run(&script).context("Windows-Update-Installation fehlgeschlagen")?;
+    serde_json::from_str(&json).with_context(|| format!("Unerwartete Ausgabe: {json}"))
+}
+
+pub fn code_text(code: i32) -> &'static str {
+    match code {
+        2 => "OK",
+        3 => "mit Fehlern",
+        4 => "FEHLGESCHLAGEN",
+        5 => "abgebrochen",
+        _ => "unbekannt",
+    }
+}
