@@ -25,13 +25,17 @@ fn schtasks(args: &[&str]) -> Result<String> {
 /// den der normale Benutzer beschreiben darf, könnte jedes Programm sie austauschen
 /// und bekäme beim nächsten Lauf Adminrechte. Deshalb nur von einem geschützten Ort.
 pub fn create(time: &str, day: Option<&str>) -> Result<()> {
-    let exe = std::env::current_exe()?;
-    if !sys::exe_is_protected(&exe) {
+    create_for(&std::env::current_exe()?, time, day)
+}
+
+/// Wie [`create`], aber für eine bestimmte EXE (z. B. die gerade installierte).
+pub fn create_for(exe: &std::path::Path, time: &str, day: Option<&str>) -> Result<()> {
+    if !sys::exe_is_protected(exe) {
         bail!(
             "Aus Sicherheitsgründen nur aus einem geschützten Ordner möglich.\n\
-             Bitte zuerst als Administrator 'update-agent setup' ausführen und den Agenten\n\
-             danach von dort starten: {}",
-            sys::install_dir().join("update-agent.exe").display()
+             Bitte den Agenten zuerst installieren ('update-agent install-self' oder im Fenster\n\
+             „Auf diesem PC installieren“) und danach von dort starten: {}",
+            sys::installed_exe().display()
         );
     }
     let action = format!("\"{}\" update --yes", exe.display());

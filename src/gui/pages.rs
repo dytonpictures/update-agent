@@ -1,11 +1,11 @@
 //! Fensteraufbau: Navigationsbaum links, Seiten rechts.
 
 use super::{
-    banner, draw_row, install, load_versions, lock, open_path, search, start_job, win, App, Page,
-    RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_YES, TITLE,
+    banner, draw_row, install, load_versions, lock, open_path, search, start_job, win, App, InstallForm,
+    Page, RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_YES, TITLE,
 };
 use crate::store::{self, Config};
-use crate::{autostart, ps, schedule, sys, tray};
+use crate::{autostart, installer, ps, schedule, sys, tray};
 use eframe::egui::{self, Color32, RichText};
 
 /// Wochentage für den geplanten Task: (Anzeige, schtasks-Kürzel; None = täglich).
@@ -28,6 +28,9 @@ struct Actions {
     elevate: bool,
     reboot: bool,
     row: RowActions,
+    /// Installieren mit diesen Optionen
+    install_self: Option<installer::Options>,
+    uninstall: bool,
 }
 
 impl eframe::App for App {
@@ -46,6 +49,24 @@ impl eframe::App for App {
         let s = self.s.clone();
         let mut g = lock(&s);
         let busy = g.busy.is_some();
+
+        // Nach Installation: installierte Version starten, diese Kopie beenden.
+        if g.relaunch_installed {
+            drop(g);
+            win::release_instance();
+            tray::remove();
+            if let Err(e) = installer::launch_installed() {
+                lock(&self.s).log(format!("{e:#}"));
+                return;
+            }
+            std::process::exit(0);
+        }
+        // Nach Deinstallation: beenden.
+        if g.exit_requested {
+            drop(g);
+            tray::remove();
+            std::process::exit(0);
+        }
 
         // F5 = suchen (von überall)
         if !busy && ctx.input(|i| i.key_pressed(egui::Key::F5)) {
@@ -77,11 +98,119 @@ impl eframe::App for App {
             Page::General => self.page_general(ui, &mut g, busy, &mut acts),
             Page::Schedule => self.page_schedule(ui, &mut g, busy),
             Page::Exclusions => self.page_exclusions(ui, busy, &mut acts),
-            Page::About => self.page_about(ui, &g),
+            Page::About => self.page_about(ui, &g, busy),
         });
+
+        self.install_dialog(ctx, busy, &mut acts);
+        self.uninstall_dialog(ctx, busy, &mut acts);
 
         drop(g);
         self.run_actions(ctx, acts);
+    }
+}
+
+impl App {
+    // ------------------------------------------------------------------
+    // Installieren / Deinstallieren
+    // ------------------------------------------------------------------
+
+    fn install_dialog(&mut self, ctx: &egui::Context, busy: bool, acts: &mut Actions) {
+        let Some(form) = &mut self.install_form else {
+            return;
+        };
+        let mut close = false;
+        let replacing = self.installed.clone();
+        let title = if replacing.is_some() { "Installierte Version ersetzen" } else { "Auf diesem PC installieren" };
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("Ziel: {}", sys::installed_exe().display()));
+                if let Some(v) = &replacing {
+                    ui.label(
+                        RichText::new(format!("Installiert ist Version {v}; diese Datei ist Version {}.", installer::VERSION))
+                            .weak(),
+                    );
+                }
+                ui.add_space(6.0);
+                ui.checkbox(&mut form.autostart, "Mit Windows starten (im Infobereich)");
+                ui.checkbox(&mut form.start_menu, "Verknüpfung im Startmenü");
+                ui.checkbox(&mut form.schedule, "Updates automatisch installieren");
+                ui.add_enabled_ui(form.schedule, |ui| {
+                    ui.indent("install_sched", |ui| {
+                        ui.horizontal(|ui| {
+                            let current = DAYS.iter().find(|(_, d)| *d == form.day).map_or("Täglich", |(n, _)| n);
+                            egui::ComboBox::from_id_salt("install_day")
+                                .selected_text(current)
+                                .show_ui(ui, |ui| {
+                                    for (name, day) in DAYS {
+                                        ui.selectable_value(&mut form.day, day, name);
+                                    }
+                                });
+                            ui.label("um");
+                            ui.add(egui::TextEdit::singleline(&mut form.time).desired_width(50.0));
+                            ui.label("Uhr");
+                        });
+                    });
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Dafür fragt Windows nach Administratorrechten. Danach startet die installierte Version.")
+                        .weak()
+                        .small(),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let valid = !form.schedule || crate::validate_time(&form.time).is_ok();
+                    let go = egui::Button::new(RichText::new("Installieren").strong().color(Color32::WHITE))
+                        .fill(Color32::from_rgb(30, 136, 229));
+                    if ui
+                        .add_enabled(!busy && valid, go)
+                        .on_disabled_hover_text("Uhrzeit im Format HH:MM")
+                        .clicked()
+                    {
+                        acts.install_self = Some(installer::Options {
+                            autostart: form.autostart,
+                            start_menu: form.start_menu,
+                            schedule: form
+                                .schedule
+                                .then(|| (form.time.clone(), form.day.map(str::to_string))),
+                        });
+                        close = true;
+                    }
+                    if ui.button("Abbrechen").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close {
+            self.install_form = None;
+        }
+    }
+
+    fn uninstall_dialog(&mut self, ctx: &egui::Context, busy: bool, acts: &mut Actions) {
+        if !self.confirm_uninstall {
+            return;
+        }
+        egui::Window::new("Update-Agent deinstallieren?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label("Entfernt Programm, Startmenü-Eintrag, Autostart und geplanten Task.");
+                ui.label(RichText::new("Konfiguration und Log bleiben erhalten.").weak());
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!busy, egui::Button::new("Deinstallieren")).clicked() {
+                        acts.uninstall = true;
+                        self.confirm_uninstall = false;
+                    }
+                    if ui.button("Abbrechen").clicked() {
+                        self.confirm_uninstall = false;
+                    }
+                });
+            });
     }
 }
 
@@ -239,6 +368,23 @@ impl App {
             banner(ui, &text, |ui| {
                 acts.elevate = ui.add_enabled(!busy, egui::Button::new("Als Administrator neu starten")).clicked();
             });
+        }
+        if !self.running_installed {
+            let text = match &self.installed {
+                None => "Nicht installiert – läuft als einzelne Datei.".to_string(),
+                Some(v) => format!(
+                    "Installiert ist Version {v}, diese Datei ist Version {}.",
+                    installer::VERSION
+                ),
+            };
+            let label = if self.installed.is_some() { "Installierte Version ersetzen …" } else { "Auf diesem PC installieren …" };
+            let mut open = false;
+            banner(ui, &text, |ui| {
+                open = ui.add_enabled(!busy, egui::Button::new(label)).clicked();
+            });
+            if open {
+                self.install_form = Some(InstallForm::default());
+            }
         }
 
         ui.add_space(6.0);
@@ -458,12 +604,16 @@ impl App {
         });
 
         if !protected {
+            let mut open = false;
             banner(
                 ui,
-                "Aus Sicherheitsgründen nur möglich, wenn der Agent aus C:\\Program Files\\UpdateAgent läuft. \
-                 Einmalig im Administrator-Terminal: update-agent setup – danach den Agenten von dort starten.",
-                |_| {},
+                "Aus Sicherheitsgründen nur möglich, wenn der Agent installiert ist (C:\\Program Files\\UpdateAgent). \
+                 Beim Installieren lässt sich der Zeitplan direkt mit einrichten.",
+                |ui| open = ui.add_enabled(!busy, egui::Button::new("Auf diesem PC installieren …")).clicked(),
             );
+            if open {
+                self.install_form = Some(InstallForm { schedule: true, ..Default::default() });
+            }
             ui.add_space(6.0);
         }
 
@@ -568,14 +718,39 @@ impl App {
     // Einstellungen: Info
     // ------------------------------------------------------------------
 
-    fn page_about(&mut self, ui: &mut egui::Ui, g: &Shared) {
+    fn page_about(&mut self, ui: &mut egui::Ui, g: &Shared, busy: bool) {
         page_title(ui, "Info");
         let exe = std::env::current_exe().unwrap_or_default();
         let protected = sys::exe_is_protected(&exe);
 
         egui::Grid::new("about").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
             ui.label(RichText::new("Version").weak());
-            ui.label(env!("CARGO_PKG_VERSION"));
+            ui.label(installer::VERSION);
+            ui.end_row();
+
+            ui.label(RichText::new("Installation").weak());
+            ui.horizontal(|ui| {
+                match (&self.installed, self.running_installed) {
+                    (Some(_), true) => {
+                        ui.label(RichText::new("✓ installiert").color(GREEN));
+                        if ui.add_enabled(!busy, egui::Button::new("Deinstallieren …").small()).clicked() {
+                            self.confirm_uninstall = true;
+                        }
+                    }
+                    (Some(v), false) => {
+                        ui.label(RichText::new(format!("Version {v} installiert; diese Datei ist eine andere Kopie")).color(ORANGE));
+                        if ui.add_enabled(!busy, egui::Button::new("Ersetzen …").small()).clicked() {
+                            self.install_form = Some(InstallForm::default());
+                        }
+                    }
+                    (None, _) => {
+                        ui.label(RichText::new("nicht installiert").color(ORANGE));
+                        if ui.add_enabled(!busy, egui::Button::new("Installieren …").small()).clicked() {
+                            self.install_form = Some(InstallForm::default());
+                        }
+                    }
+                }
+            });
             ui.end_row();
 
             ui.label(RichText::new("Rechte").weak());
@@ -589,7 +764,7 @@ impl App {
                     ui.label(RichText::new("✓ geschützter Ort").color(GREEN).small());
                 } else {
                     ui.label(
-                        RichText::new("Benutzerordner – für den geplanten Task: update-agent setup")
+                        RichText::new("Benutzerordner – für den geplanten Task bitte installieren")
                             .color(ORANGE)
                             .small(),
                     );
@@ -657,6 +832,55 @@ impl App {
         }
         if acts.elevate {
             self.relaunch_as_admin();
+        }
+        if let Some(opts) = acts.install_self {
+            start_job(&self.s, ctx, admin, move |s, ctx, admin| {
+                lock(s).busy = Some("Installiere (Administratorrechte bestätigen) …".into());
+                ctx.request_repaint();
+                let result = if admin {
+                    installer::install(&opts).map(|_| 0)
+                } else {
+                    installer::run_elevated(&opts.to_args())
+                };
+                let mut g = lock(s);
+                match result {
+                    Ok(0) => {
+                        g.log(format!("Installiert nach {} – starte installierte Version …", sys::installed_exe().display()));
+                        g.relaunch_installed = true;
+                    }
+                    Ok(code) => g.log(format!("Installation fehlgeschlagen (Code {code}) – Details in der Logdatei.")),
+                    Err(e) => g.log(format!("Installation abgebrochen: {e:#}")),
+                }
+                ctx.request_repaint();
+            });
+        }
+        if acts.uninstall {
+            start_job(&self.s, ctx, admin, move |s, ctx, admin| {
+                lock(s).busy = Some("Deinstalliere (Administratorrechte bestätigen) …".into());
+                ctx.request_repaint();
+                let me = std::process::id();
+                let result = if admin {
+                    installer::uninstall(false, Some(me)).map(|_| 0)
+                } else {
+                    installer::run_elevated(&[
+                        "uninstall".into(),
+                        "--quiet".into(),
+                        "--keep-pid".into(),
+                        me.to_string(),
+                    ])
+                };
+                let mut g = lock(s);
+                match result {
+                    Ok(0) => {
+                        g.log("Deinstalliert.");
+                        crate::notify::toast("Update-Agent deinstalliert", "Konfiguration und Log wurden behalten.");
+                        g.exit_requested = true;
+                    }
+                    Ok(code) => g.log(format!("Deinstallation fehlgeschlagen (Code {code}).")),
+                    Err(e) => g.log(format!("Deinstallation abgebrochen: {e:#}")),
+                }
+                ctx.request_repaint();
+            });
         }
     }
 }

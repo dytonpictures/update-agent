@@ -2,6 +2,7 @@ mod apps;
 mod autostart;
 mod choco;
 mod gui;
+mod installer;
 mod notify;
 mod office;
 mod ps;
@@ -87,8 +88,37 @@ enum Cmd {
         #[arg(long)]
         show: bool,
     },
-    /// Agent nach C:\Program Files\UpdateAgent kopieren (Admin) – nötig für den geplanten Task
-    Setup,
+    /// Auf diesem PC installieren: C:\Program Files\UpdateAgent, Apps & Features, Startmenü
+    #[command(alias = "setup")]
+    InstallSelf {
+        /// Mit Windows starten (im Infobereich)
+        #[arg(long)]
+        autostart: bool,
+        /// Keine Startmenü-Verknüpfung anlegen
+        #[arg(long)]
+        no_start_menu: bool,
+        /// Updates automatisch installieren um diese Uhrzeit (HH:MM)
+        #[arg(long, value_name = "HH:MM")]
+        schedule: Option<String>,
+        /// Nur an diesem Wochentag (MON, TUE, WED, THU, FRI, SAT, SUN)
+        #[arg(long, requires = "schedule")]
+        day: Option<String>,
+        /// Danach die Oberfläche starten
+        #[arg(long)]
+        launch: bool,
+    },
+    /// Vom PC entfernen (Konfiguration und Log bleiben, außer mit --purge)
+    Uninstall {
+        /// Ohne Rückfrage
+        #[arg(long)]
+        quiet: bool,
+        /// Auch Konfiguration und Log löschen
+        #[arg(long)]
+        purge: bool,
+        /// (intern) Diesen Prozess nicht beenden – das Fenster, das die Deinstallation auslöst
+        #[arg(long, hide = true)]
+        keep_pid: Option<u32>,
+    },
     /// Testbenachrichtigung anzeigen
     TestNotification,
     /// Zeigt die letzten Log-Einträge
@@ -196,7 +226,15 @@ fn run(cli: Cli) -> Result<bool> {
             }
             Ok(true)
         }
-        Cmd::Setup => setup(),
+        Cmd::InstallSelf { autostart, no_start_menu, schedule, day, launch } => {
+            let opts = installer::Options {
+                autostart,
+                start_menu: !no_start_menu,
+                schedule: schedule.map(|t| (t, day)),
+            };
+            install_self(&opts, launch)
+        }
+        Cmd::Uninstall { quiet, purge, keep_pid } => uninstall(quiet, purge, keep_pid),
         Cmd::TestNotification => {
             notify::test()?;
             println!("Testbenachrichtigung gesendet.");
@@ -414,30 +452,55 @@ fn exclude(action: ExcludeCmd) -> Result<bool> {
     Ok(true)
 }
 
-/// Kopiert die EXE an einen Ort, den nur Administratoren ändern dürfen.
-fn setup() -> Result<bool> {
-    if !ps::is_admin() {
-        bail!("'setup' braucht Administratorrechte – bitte Terminal 'Als Administrator ausführen'.");
+/// Installiert den Agenten auf diesem PC. Ohne Adminrechte wird per UAC nachgefragt.
+fn install_self(opts: &installer::Options, launch: bool) -> Result<bool> {
+    if ps::is_admin() {
+        let dst = installer::install(opts)?;
+        println!("Installiert: {} (Version {})", dst.display(), installer::VERSION);
+    } else {
+        println!("Administratorrechte werden angefordert …");
+        let code = installer::run_elevated(&opts.to_args())?;
+        if code != 0 {
+            bail!("Installation fehlgeschlagen (Code {code}) – Details mit 'update-agent log'.");
+        }
+        println!("Installiert: {} (Version {})", sys::installed_exe().display(), installer::VERSION);
     }
-    let src = std::env::current_exe()?;
-    let dir = sys::install_dir();
-    let dst = dir.join("update-agent.exe");
-    if sys::exe_is_protected(&src) && src.eq(&dst) {
-        println!("Der Agent läuft bereits aus {}.", dst.display());
+    if opts.autostart {
+        println!("  • startet mit Windows im Infobereich");
+    }
+    if let Some((t, d)) = &opts.schedule {
+        println!("  • installiert Updates automatisch {} um {t}", d.as_deref().unwrap_or("täglich"));
+    }
+    if launch {
+        installer::launch_installed()?;
+    }
+    Ok(true)
+}
+
+/// Entfernt den Agenten von diesem PC.
+fn uninstall(quiet: bool, purge: bool, keep_pid: Option<u32>) -> Result<bool> {
+    if installer::installed_version().is_none() && !quiet {
+        println!("Update-Agent ist auf diesem PC nicht installiert.");
         return Ok(true);
     }
-    std::fs::create_dir_all(&dir).context("Installationsordner konnte nicht angelegt werden")?;
-    std::fs::copy(&src, &dst).with_context(|| {
-        format!(
-            "Kopieren nach {} fehlgeschlagen – läuft der Agent dort noch? Dann erst beenden.",
-            dst.display()
-        )
-    })?;
-    log(&format!("Installiert nach {}", dst.display()));
-    println!("Installiert: {}", dst.display());
-    println!("Ab jetzt bitte diese Datei starten (z. B. Verknüpfung anlegen).");
-    println!("Den geplanten Task danach von dort einrichten, z. B.:");
-    println!("  \"{}\" schedule --time 03:00", dst.display());
+    if !quiet && !confirm("Update-Agent wirklich von diesem PC entfernen?")? {
+        println!("Abgebrochen.");
+        return Ok(true);
+    }
+    if ps::is_admin() {
+        installer::uninstall(purge, keep_pid)?;
+    } else {
+        println!("Administratorrechte werden angefordert …");
+        let mut args = vec!["uninstall".to_string(), "--quiet".to_string()];
+        if purge {
+            args.push("--purge".into());
+        }
+        let code = installer::run_elevated(&args)?;
+        if code != 0 {
+            bail!("Deinstallation fehlgeschlagen (Code {code}).");
+        }
+    }
+    println!("Update-Agent wurde entfernt{}.", if purge { " (inkl. Konfiguration und Log)" } else { "" });
     Ok(true)
 }
 

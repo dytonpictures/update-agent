@@ -18,6 +18,7 @@ Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlu
 - [Funktionen](#funktionen)
 - [Voraussetzungen](#voraussetzungen)
 - [Installation](#installation)
+- [Auf andere PCs verteilen](#auf-andere-pcs-verteilen)
 - [Oberfläche](#oberfläche)
 - [Kommandozeile](#kommandozeile)
 - [Automatische Updates](#automatische-updates)
@@ -54,9 +55,70 @@ Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlu
 
 ## Installation
 
-1. Im Repository unter **Actions** den neuesten erfolgreichen *Build*-Lauf öffnen und das Artefakt **update-agent** herunterladen – oder bei getaggten Versionen die EXE unter **Releases**.
-2. `update-agent.exe` an einen festen Ort legen, z. B. `C:\Tools\update-agent\`.
-3. Optional den Ordner zur `PATH`-Umgebungsvariable hinzufügen, um `update-agent` in jedem Terminal nutzen zu können.
+Die EXE installiert sich selbst – es gibt keinen separaten Installer.
+
+**Per Oberfläche:** `update-agent.exe` doppelklicken → Hinweis *„Nicht installiert“* → **„Auf diesem PC installieren …“** → Optionen wählen → Windows fragt nach Administratorrechten → die installierte Version startet.
+
+**Per Befehl** (auch für mehrere PCs, ohne Klicks):
+
+```powershell
+.\update-agent.exe install-self --autostart --launch
+.\update-agent.exe install-self --autostart --schedule 03:00 --day SUN   # mit wöchentlichem Auto-Update
+```
+
+Die Installation legt an:
+
+| Was | Wo |
+|---|---|
+| Programm | `C:\Program Files\UpdateAgent\update-agent.exe` (nur Admins dürfen ändern) |
+| Eintrag in **Apps & Features** | Name, Version, *Deinstallieren* |
+| Startmenü-Verknüpfung | „Update-Agent“ (abschaltbar: `--no-start-menu`) |
+| Autostart im Tray | nur mit `--autostart` |
+| Geplanter Task | nur mit `--schedule HH:MM` (optional `--day MON…SUN`) |
+
+**Aktualisieren:** einfach die neue EXE starten → *„Installierte Version ersetzen …“* bzw. erneut `install-self` ausführen. Eine laufende alte Version (z. B. im Tray) wird dabei beendet und ersetzt.
+
+**Deinstallieren:** über *Apps & Features*, *Einstellungen → Info → Deinstallieren* oder `update-agent uninstall`. Konfiguration und Log bleiben erhalten, außer mit `--purge`.
+
+## Auf andere PCs verteilen
+
+Verteilt wird über **GitHub-Releases** dieses (privaten) Repositories. Jedes Release enthält `update-agent.exe` und `update-agent.exe.sha256`.
+
+### Neue Version veröffentlichen
+
+1. Version in `Cargo.toml` erhöhen (z. B. `0.3.0`) und committen.
+2. Tag setzen und pushen – die Pipeline baut, testet und erstellt das Release:
+
+   ```powershell
+   git tag v0.3.0
+   git push origin v0.3.0
+   ```
+
+   Passt der Tag nicht zur Version in `Cargo.toml`, bricht die Pipeline ab.
+
+### Auf einem anderen PC installieren
+
+Einmalig auf dem Ziel-PC (das Repository ist privat, daher ist eine Anmeldung nötig):
+
+```powershell
+winget install --id GitHub.cli -e
+gh auth login
+```
+
+Dann die neueste Version holen, Prüfsumme kontrollieren und installieren:
+
+```powershell
+$d = "$env:TEMP\update-agent"
+gh release download --repo dytonpictures/update-agent --pattern "update-agent.exe*" --dir $d --clobber
+$expected = (Get-Content "$d\update-agent.exe.sha256").Split(' ')[0]
+$actual   = (Get-FileHash "$d\update-agent.exe" -Algorithm SHA256).Hash.ToLower()
+if ($actual -ne $expected) { throw "Prüfsumme stimmt nicht – Datei NICHT ausführen!" }
+& "$d\update-agent.exe" install-self --autostart --launch
+```
+
+Für ein Update auf eine neue Version dieselben Befehle erneut ausführen.
+
+> Hinweis: Auf PCs mit aktivem **Smart App Control** wird die (noch unsignierte) EXE blockiert – siehe [Smart App Control & Signierung](#smart-app-control--signierung).
 
 Eine Installation im eigentlichen Sinn gibt es nicht – es ist eine einzelne EXE.
 
@@ -150,7 +212,8 @@ update-agent log -l 100
 
 update-agent gui --tray             # unsichtbar im Infobereich starten
 update-agent test-notification      # Testbenachrichtigung anzeigen
-update-agent setup                  # nach C:\Program Files\UpdateAgent kopieren (Admin)
+update-agent install-self --autostart   # auf diesem PC installieren (fragt nach Adminrechten)
+update-agent uninstall              # wieder entfernen (--purge: auch Konfiguration und Log)
 
 update-agent --help                 # Hilfe zu allen Befehlen
 ```
@@ -161,12 +224,7 @@ update-agent --help                 # Hilfe zu allen Befehlen
 
 Richtet einen Task in der Windows-Aufgabenplanung ein, der `update-agent update --yes` mit höchsten Rechten ausführt.
 
-**Voraussetzung:** Der Agent muss aus `C:\Program Files\UpdateAgent\` laufen (siehe [Sicherheit](#sicherheit)). Einmalig in einem **Administrator-Terminal**:
-
-```powershell
-.\update-agent.exe setup                   # kopiert den Agenten nach C:\Program Files\UpdateAgent
-& "C:\Program Files\UpdateAgent\update-agent.exe" schedule --time 03:00
-```
+**Voraussetzung:** Der Agent ist [installiert](#installation) (`C:\Program Files\UpdateAgent\`, siehe [Sicherheit](#sicherheit)). Am einfachsten gleich beim Installieren mit `--schedule 03:00` bzw. im Installations-Dialog. Nachträglich (Administrator-Terminal, aus dem Installationsordner):
 
 ```powershell
 update-agent schedule                      # täglich um 03:00
@@ -215,7 +273,7 @@ Der Agent läuft oft mit Administratorrechten. Deshalb gilt:
 | Maßnahme | Warum |
 |---|---|
 | **Feste Pfade** für `powershell`, `schtasks`, `reg`, `shutdown` (System32), winget (über die Windows-API ermittelter App-Ordner) und Chocolatey (systemweite Variable in HKLM bzw. `ProgramData`) | Verhindert, dass ein untergeschobenes Programm gleichen Namens – z. B. neben der EXE oder über eine vom Benutzer geänderte Umgebungsvariable – mit Adminrechten gestartet wird. |
-| **Geplanter Task nur aus `C:\Program Files\UpdateAgent\`** (`update-agent setup`) | Der Task läuft mit höchsten Rechten. Läge die EXE in einem Benutzerordner, könnte jedes Programm sie austauschen und bekäme beim nächsten Lauf Adminrechte. |
+| **Geplanter Task nur aus `C:\Program Files\UpdateAgent\`** ([Installation](#installation)) | Der Task läuft mit höchsten Rechten. Läge die EXE in einem Benutzerordner, könnte jedes Programm sie austauschen und bekäme beim nächsten Lauf Adminrechte. |
 | **Keine Ausführung beliebiger Befehle** | Der Agent startet nur winget, Chocolatey und die Windows-Update-API mit festen Argumenten; Paket-IDs werden nie über eine Shell interpretiert. |
 | **Konfiguration wird atomar geschrieben** und bei Beschädigung **nicht überschrieben** | Die Ausschlussliste kann nicht verloren gehen; bei beschädigter Datei wird nichts vorausgewählt. |
 
@@ -270,7 +328,9 @@ cargo build --release
 ```
 src/
 ├── main.rs       Kommandozeile (clap) und Ablauf von check/update
-├── gui.rs        Oberfläche (egui/eframe), Einzelinstanz
+├── gui.rs        Oberfläche (egui/eframe): Zustand, Aufgaben, Einzelinstanz
+├── gui/pages.rs  Navigation (Baum) und Seiten, Installations-Dialog
+├── installer.rs  Selbstinstallation, Apps & Features, Deinstallation
 ├── tray.rs       Tray-Symbol mit Schnellmenü (Status, installieren, einzeln aktualisieren)
 ├── autostart.rs  „Mit Windows starten“ über den Run-Schlüssel (HKCU)
 ├── apps.rs       Gemeinsame Paketliste aus winget + Chocolatey, Duplikat-Erkennung

@@ -76,6 +76,10 @@ pub(crate) struct Shared {
     pub hwnd: isize,
     /// Anzahl offener Updates bei der letzten Benachrichtigung (keine Wiederholungen).
     pub notified_total: usize,
+    /// Installation fertig: installierte Version starten und diese Kopie beenden.
+    pub relaunch_installed: bool,
+    /// Deinstallation fertig: Programm beenden.
+    pub exit_requested: bool,
 }
 
 impl Shared {
@@ -142,11 +146,43 @@ pub struct App {
     hwnd: isize,
     tray_hint_shown: bool,
     page: Page,
+    /// Offener Installations-Dialog
+    install_form: Option<InstallForm>,
+    /// Offene Rückfrage "Wirklich deinstallieren?"
+    confirm_uninstall: bool,
+    /// Installierte Version (beim Start ermittelt), `None` = nicht installiert.
+    installed: Option<String>,
+    /// Läuft gerade die installierte EXE?
+    running_installed: bool,
+}
+
+/// Eingaben im Dialog "Auf diesem PC installieren".
+struct InstallForm {
+    autostart: bool,
+    start_menu: bool,
+    schedule: bool,
+    time: String,
+    day: Option<&'static str>,
+}
+
+impl Default for InstallForm {
+    fn default() -> Self {
+        Self {
+            autostart: true,
+            start_menu: true,
+            schedule: false,
+            time: "03:00".into(),
+            day: None,
+        }
+    }
 }
 
 /// Startet das Fenster. Mit `start_in_tray` bleibt es zunächst unsichtbar.
 pub fn run(start_in_tray: bool) -> anyhow::Result<()> {
-    if win::focus_existing_instance() {
+    // Eine heruntergeladene Kopie soll auch starten können, wenn die installierte Version
+    // gerade im Tray läuft – sonst könnte man sie nicht über das Fenster aktualisieren.
+    let foreign_copy = !sys::running_installed() && sys::installed_exe().exists();
+    if !foreign_copy && win::focus_existing_instance() {
         return Ok(());
     }
     win::detach_console();
@@ -187,6 +223,10 @@ impl App {
             hwnd: win::hwnd(cc).unwrap_or(0),
             tray_hint_shown: false,
             page: Page::Updates,
+            install_form: None,
+            confirm_uninstall: false,
+            installed: crate::installer::installed_version(),
+            running_installed: sys::running_installed(),
         };
         lock(&app.s).hwnd = app.hwnd;
 

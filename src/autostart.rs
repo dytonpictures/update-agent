@@ -20,8 +20,12 @@ pub fn is_enabled() -> bool {
 }
 
 pub fn set(enabled: bool) -> Result<()> {
+    set_for(&std::env::current_exe()?, enabled)
+}
+
+/// Wie [`set`], aber für eine bestimmte EXE (z. B. die gerade installierte).
+pub fn set_for(exe: &std::path::Path, enabled: bool) -> Result<()> {
     let ok = if enabled {
-        let exe = std::env::current_exe()?;
         let cmd = format!("\"{}\" gui --tray", exe.display());
         reg(&["add", KEY, "/v", VALUE, "/t", "REG_SZ", "/d", &cmd, "/f"])?
     } else {

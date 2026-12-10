@@ -98,6 +98,20 @@ pub fn install_dir() -> PathBuf {
     program_files().join("UpdateAgent")
 }
 
+/// Pfad der installierten EXE.
+pub fn installed_exe() -> PathBuf {
+    install_dir().join("update-agent.exe")
+}
+
+/// Läuft gerade die installierte EXE (und nicht z. B. eine heruntergeladene Kopie)?
+pub fn running_installed() -> bool {
+    std::env::current_exe().is_ok_and(|e| same_path(&e, &installed_exe()))
+}
+
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
 /// Liegt die laufende EXE an einem Ort, den nur Administratoren ändern können?
 pub fn exe_is_protected(exe: &Path) -> bool {
     let pf = program_files().to_string_lossy().to_lowercase();
