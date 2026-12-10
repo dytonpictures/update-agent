@@ -58,6 +58,10 @@ impl Shared {
         store::log(&msg);
         let ts = chrono::Local::now().format("%H:%M:%S");
         self.log.push(format!("{ts}  {msg}"));
+        // Im Dauerbetrieb (Tray) nicht endlos wachsen; die Logdatei behält alles.
+        if self.log.len() > 500 {
+            self.log.drain(..100);
+        }
     }
 }
 
@@ -130,27 +134,34 @@ impl App {
         let (s, ctx2, admin) = (app.s.clone(), ctx.clone(), app.admin);
         thread::spawn(move || loop {
             thread::sleep(CHECK_INTERVAL);
-            if s.lock().unwrap().busy.is_none() {
-                start_job(&s, &ctx2, admin, search);
-            }
+            start_job(&s, &ctx2, admin, search); // läuft schon etwas, wird diese Runde übersprungen
         });
 
         app
     }
 }
 
-/// Startet eine Aufgabe in einem Hintergrund-Thread.
-pub(crate) fn start_job<F>(s: &State, ctx: &egui::Context, admin: bool, job: F)
+/// Startet eine Aufgabe in einem Hintergrund-Thread – aber nur, wenn gerade keine läuft.
+/// Prüfen und Belegen passieren unter derselben Sperre, damit nie zwei Aufgaben
+/// gleichzeitig die Liste verändern. Gibt `false` zurück, wenn schon etwas läuft.
+pub(crate) fn start_job<F>(s: &State, ctx: &egui::Context, admin: bool, job: F) -> bool
 where
     F: FnOnce(&State, &egui::Context, bool) + Send + 'static,
 {
+    {
+        let mut g = s.lock().unwrap();
+        if g.busy.is_some() {
+            return false;
+        }
+        g.busy = Some("Starte …".into());
+    }
     let (s, ctx) = (s.clone(), ctx.clone());
-    s.lock().unwrap().busy = Some("Starte …".into());
     thread::spawn(move || {
         job(&s, &ctx, admin);
         s.lock().unwrap().busy = None;
         ctx.request_repaint();
     });
+    true
 }
 
 fn set_busy(s: &State, ctx: &egui::Context, msg: &str) {
@@ -168,12 +179,13 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
             g.log(format!("Fehler: {e}"));
         }
         g.choco = found.choco_available;
+        let old = std::mem::take(&mut g.apps);
         g.apps = found
             .upgrades
             .into_iter()
             .map(|up| {
                 let excluded = cfg.is_excluded(&up.id);
-                AppRow {
+                let mut row = AppRow {
                     selected: !excluded && (admin || !up.source.needs_admin()),
                     excluded,
                     up,
@@ -181,7 +193,19 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
                     target: None,
                     versions: None,
                     loading_versions: false,
+                };
+                // Auswahl und gewählte Version behalten, solange sich am Paket nichts geändert hat.
+                if let Some(prev) = old.iter().find(|p| {
+                    p.up.id == row.up.id
+                        && p.up.version == row.up.version
+                        && p.up.available == row.up.available
+                        && p.state != RowState::Ok
+                }) {
+                    row.selected = prev.selected && !excluded;
+                    row.target = prev.target.clone();
+                    row.versions = prev.versions.clone();
                 }
+                row
             })
             .collect();
         let n = g.apps.len();
@@ -492,6 +516,9 @@ impl eframe::App for App {
                                         }
                                         _ => {
                                             ui.label(&to);
+                                            if row.versions.as_ref().is_some_and(Vec::is_empty) {
+                                                ui.label(RichText::new("(keine weiteren Versionen)").weak().small());
+                                            }
                                             if row.loading_versions {
                                                 ui.add(egui::Spinner::new().size(12.0));
                                             } else if row.versions.is_none()

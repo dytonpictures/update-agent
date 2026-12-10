@@ -155,19 +155,26 @@ pub fn install(env: Env) -> anyhow::Result<()> {
 fn perform(action: Action, env: &Env) {
     let busy = env.s.lock().unwrap().busy.is_some();
     let (s, ctx, admin) = (&env.s, &env.ctx, env.admin);
+    // start_job prüft selbst noch einmal atomar, ob schon etwas läuft.
     match action {
         Action::Open => gui::win::show(env.hwnd),
-        Action::Search if !busy => gui::start_job(s, ctx, admin, gui::search),
-        Action::InstallAll if !busy => gui::start_job(s, ctx, admin, |s, c, a| {
-            gui::select_all(s, a, true);
-            gui::install(s, c, a);
-        }),
-        Action::InstallApps if !busy => gui::start_job(s, ctx, admin, |s, c, a| {
-            gui::select_all(s, a, false);
-            gui::install(s, c, a);
-        }),
-        Action::InstallOne(id) if !busy => {
-            gui::start_job(s, ctx, admin, move |s, c, a| gui::install_one(s, c, a, &id))
+        Action::Search => {
+            gui::start_job(s, ctx, admin, gui::search);
+        }
+        Action::InstallAll => {
+            gui::start_job(s, ctx, admin, |s, c, a| {
+                gui::select_all(s, a, true);
+                gui::install(s, c, a);
+            });
+        }
+        Action::InstallApps => {
+            gui::start_job(s, ctx, admin, |s, c, a| {
+                gui::select_all(s, a, false);
+                gui::install(s, c, a);
+            });
+        }
+        Action::InstallOne(id) => {
+            gui::start_job(s, ctx, admin, move |s, c, a| gui::install_one(s, c, a, &id));
         }
         Action::Reboot => {
             let _ = ps::run("shutdown /r /t 60 /c 'Update-Agent: Neustart zum Abschliessen von Updates'");
@@ -181,7 +188,6 @@ fn perform(action: Action, env: &Env) {
             remove();
             std::process::exit(0);
         }
-        _ => {} // beschäftigt: Klick ignorieren (Einträge sind dann ohnehin ausgegraut)
     }
     ctx.request_repaint();
     refresh();
@@ -225,6 +231,9 @@ impl Tray {
         };
 
         let total = pending.len() + n_win;
+        // Was ohne Adminrechte wirklich installierbar ist (Chocolatey/Windows brauchen Admin).
+        let installable_apps = pending.iter().filter(|p| p.2).count();
+        let installable = installable_apps + if admin { n_win } else { 0 };
         let status = match &busy {
             Some(b) => b.clone(),
             None if !searched => "Noch nicht gesucht".into(),
@@ -232,8 +241,9 @@ impl Tray {
             None => format!("{total} Update(s) verfügbar"),
         };
 
-        let ids: Vec<&str> = pending.iter().map(|p| p.0.as_str()).collect();
-        let sig = format!("{status}|{reboot}|{n_win}|{}", ids.join(","));
+        // Labels statt IDs: so fällt auch eine im Fenster geänderte Zielversion auf.
+        let labels: Vec<&str> = pending.iter().map(|p| p.1.as_str()).collect();
+        let sig = format!("{status}|{reboot}|{n_win}|{}", labels.join("\u{1f}"));
         if sig == self.last_sig {
             return;
         }
@@ -241,9 +251,13 @@ impl Tray {
 
         let idle = busy.is_none();
         self.status.set_text(format!("Update-Agent: {status}"));
-        self.all.set_text(format!("Alle Updates installieren ({total})"));
-        self.all.set_enabled(idle && total > 0);
-        self.apps_only.set_enabled(idle && !pending.is_empty());
+        self.all.set_text(if installable < total {
+            format!("Alle Updates installieren ({installable} von {total}, Rest braucht Admin)")
+        } else {
+            format!("Alle Updates installieren ({total})")
+        });
+        self.all.set_enabled(idle && installable > 0);
+        self.apps_only.set_enabled(idle && installable_apps > 0);
         self.search.set_enabled(idle);
         self.reboot.set_enabled(reboot);
 

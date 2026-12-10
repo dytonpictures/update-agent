@@ -32,6 +32,7 @@ pub fn search() -> Result<Vec<WinUpdate>> {
 $s = New-Object -ComObject Microsoft.Update.Session
 $r = $s.CreateUpdateSearcher().Search("{CRITERIA}")
 $list = @(foreach ($u in $r.Updates) {{
+    if ($u.InstallationBehavior.CanRequestUserInput) {{ continue }}
     [pscustomobject]@{{
         title   = $u.Title
         kb      = (@($u.KBArticleIDs) | ForEach-Object {{ "KB$_" }}) -join ','
@@ -52,6 +53,8 @@ $s = New-Object -ComObject Microsoft.Update.Session
 $r = $s.CreateUpdateSearcher().Search("{CRITERIA}")
 $coll = New-Object -ComObject Microsoft.Update.UpdateColl
 foreach ($u in $r.Updates) {{
+    # Updates mit Benutzereingabe würden unbeaufsichtigt ewig warten -> überspringen.
+    if ($u.InstallationBehavior.CanRequestUserInput) {{ continue }}
     if (-not $u.EulaAccepted) {{ $u.AcceptEula() }}
     [void]$coll.Add($u)
 }}
