@@ -47,6 +47,11 @@ pub fn remove() -> Result<()> {
     schtasks(&["/Delete", "/TN", TASK_NAME, "/F"]).map(|_| ())
 }
 
+/// Ist der geplante Task eingerichtet?
+pub fn exists() -> bool {
+    schtasks(&["/Query", "/TN", TASK_NAME]).is_ok()
+}
+
 pub fn show() -> Result<String> {
     schtasks(&["/Query", "/TN", TASK_NAME, "/FO", "LIST"])
 }

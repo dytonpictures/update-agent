@@ -78,6 +78,11 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
 └─────────────────────────────────────────────────────────────────┘
 ```
 
+- **Navigation links als Baum:** *Übersicht* (Updates, Verlauf) und *Einstellungen* (Allgemein, Automatisch installieren, Ausschlüsse, Info).
+  - **Allgemein:** Mit Windows starten, Benachrichtigungen, Paketquellen (Chocolatey an/aus).
+  - **Automatisch installieren:** täglich oder an einem Wochentag, mit Status „eingerichtet / nicht eingerichtet“.
+  - **Ausschlüsse:** Liste mit *Entfernen*, Feld zum *Hinzufügen*.
+  - **Info:** Version, Rechte, Programmpfad (geschützt?), Konfiguration und Log mit *Öffnen*.
 - Beim Start wird sofort nach Updates gesucht (erneut: **F5**). Die Statuszeile zeigt „✓ Alles aktuell“ bzw. die Anzahl offener Updates und wann zuletzt gesucht wurde.
 - Per Häkchen auswählen (oder **Alle auswählen / Keine**), dann **„N Update(s) installieren“**. Während der Installation zeigt ein **Fortschrittsbalken** „2 von 5“.
 - Pfeile zeigen die Richtung: **↑** (grün) = Update, **↓** (orange) = Downgrade, **=** = gleiche Version.
