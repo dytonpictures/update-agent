@@ -5,6 +5,7 @@ mod gui;
 mod ps;
 mod schedule;
 mod store;
+mod tray;
 mod winget;
 mod winupdate;
 
@@ -45,6 +46,23 @@ enum Cmd {
         /// Bei Bedarf automatisch neu starten (5 Minuten Vorwarnung)
         #[arg(long)]
         reboot: bool,
+    },
+    /// Bestimmte Version eines Programms installieren (auch ältere = Downgrade)
+    Install {
+        /// winget-ID (z. B. Mozilla.Firefox) oder mit --choco ein Chocolatey-Paketname
+        id: String,
+        /// Gewünschte Version
+        #[arg(long)]
+        version: String,
+        /// Über Chocolatey statt winget (Admin nötig)
+        #[arg(long)]
+        choco: bool,
+    },
+    /// Verfügbare Versionen eines Programms anzeigen
+    Versions {
+        id: String,
+        #[arg(long)]
+        choco: bool,
     },
     /// Programme von automatischen Updates ausschließen
     Exclude {
@@ -120,6 +138,33 @@ fn run(cli: Cli) -> Result<bool> {
         Cmd::Gui { tray } => gui::run(tray).map(|_| true),
         Cmd::Check { scope } => check(scope),
         Cmd::Update { scope, yes, reboot } => update(scope, yes, reboot),
+        Cmd::Install { id, version, choco } => {
+            let up = package(&id, choco);
+            println!(">> Installiere {id} {version} über {} ...", up.source.label());
+            let ok = apps::install_version(&up, &version, false)?;
+            log(&format!(
+                "{} [{}] {id} -> {version} (gezielt)",
+                if ok { "OK     " } else { "FEHLER " },
+                up.source.label()
+            ));
+            if ok {
+                println!("Fertig. Tipp: Bei einem Downgrade mit 'update-agent exclude add {id}' verhindern,");
+                println!("dass das nächste Update wieder auf die neueste Version geht.");
+            } else {
+                eprintln!("Installation fehlgeschlagen.");
+            }
+            Ok(ok)
+        }
+        Cmd::Versions { id, choco } => {
+            let vs = apps::list_versions(&package(&id, choco))?;
+            if vs.is_empty() {
+                println!("Keine Versionen gefunden – stimmt die ID? (winget: exakte ID wie 'Mozilla.Firefox')");
+            }
+            for v in vs {
+                println!("  {v}");
+            }
+            Ok(true)
+        }
         Cmd::Exclude { action } => exclude(action),
         Cmd::Schedule { time, day, remove, show } => {
             if remove {
@@ -168,7 +213,8 @@ fn check(scope: Scope) -> Result<bool> {
         }
         for u in &found.upgrades {
             let mark = if cfg.is_excluded(&u.id) { "  [ausgeschlossen]" } else { "" };
-            println!("  {:<40} {} -> {}{}", trunc(&u.name, 40), u.version, u.available, mark);
+            let arrow = apps::arrow(&u.version, &u.available);
+            println!("  {:<40} {} {arrow} {}{}", trunc(&u.name, 40), u.version, u.available, mark);
             println!("  {:<40} ({}: {})", "", u.source.label(), u.id);
         }
         println!();
@@ -235,7 +281,8 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
             println!("  Alles aktuell.");
         }
         for u in &apps {
-            println!("  {} ({} -> {}) [{}]", u.name, u.version, u.available, u.source.label());
+            let arrow = apps::arrow(&u.version, &u.available);
+            println!("  {} ({} {arrow} {}) [{}]", u.name, u.version, u.available, u.source.label());
         }
         println!();
     }
@@ -337,6 +384,17 @@ fn exclude(action: ExcludeCmd) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+/// Paket-Beschreibung für gezielte Befehle (installierte Version ist hier egal).
+fn package(id: &str, choco: bool) -> apps::Upgrade {
+    apps::Upgrade {
+        name: id.to_string(),
+        id: id.to_string(),
+        version: String::new(),
+        available: String::new(),
+        source: if choco { apps::Source::Choco } else { apps::Source::Winget },
+    }
 }
 
 fn confirm(question: &str) -> Result<bool> {

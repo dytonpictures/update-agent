@@ -3,6 +3,7 @@
 use crate::store::Config;
 use crate::{choco, winget};
 use anyhow::{Context, Result};
+use std::cmp::Ordering;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -83,6 +84,63 @@ pub fn upgrade(u: &Upgrade, quiet: bool) -> Result<bool> {
     }
 }
 
+/// Alle installierbaren Versionen eines Pakets, neueste zuerst.
+pub fn list_versions(u: &Upgrade) -> Result<Vec<String>> {
+    let mut v = match u.source {
+        Source::Winget => winget::list_versions(&u.id)?,
+        Source::Choco => {
+            let exe = choco::exe().context("Chocolatey wurde nicht gefunden")?;
+            choco::list_versions(&exe, &u.id)?
+        }
+    };
+    v.sort_by(|a, b| compare_versions(b, a));
+    v.dedup();
+    Ok(v)
+}
+
+/// Installiert eine bestimmte Version (auch älter = Downgrade).
+pub fn install_version(u: &Upgrade, version: &str, quiet: bool) -> Result<bool> {
+    match u.source {
+        Source::Winget => winget::install_version(&u.id, version, quiet),
+        Source::Choco => {
+            let exe = choco::exe().context("Chocolatey wurde nicht gefunden")?;
+            choco::install_version(&exe, &u.id, version, quiet)
+        }
+    }
+}
+
+/// Vergleicht Versionsnummern teilweise numerisch ("1.10" > "1.9").
+pub fn compare_versions(a: &str, b: &str) -> Ordering {
+    let parts = |s: &str| -> Vec<String> {
+        s.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|p| !p.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let (pa, pb) = (parts(a), parts(b));
+    for i in 0..pa.len().max(pb.len()) {
+        let x = pa.get(i).map_or("0", String::as_str);
+        let y = pb.get(i).map_or("0", String::as_str);
+        let o = match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(m), Ok(n)) => m.cmp(&n),
+            _ => x.cmp(y),
+        };
+        if o != Ordering::Equal {
+            return o;
+        }
+    }
+    Ordering::Equal
+}
+
+/// Pfeil von der installierten zur Zielversion: ↑ Update, ↓ Downgrade, = gleich.
+pub fn arrow(from: &str, to: &str) -> &'static str {
+    match compare_versions(to, from) {
+        Ordering::Greater => "↑",
+        Ordering::Less => "↓",
+        Ordering::Equal => "=",
+    }
+}
+
 fn norm(s: &str) -> String {
     s.chars()
         .filter(char::is_ascii_alphanumeric)
@@ -128,6 +186,16 @@ mod tests {
             available: "2".into(),
             source,
         }
+    }
+
+    #[test]
+    fn compares_versions_numerically() {
+        assert_eq!(compare_versions("1.10", "1.9"), Ordering::Greater);
+        assert_eq!(compare_versions("121.0", "120.0.1"), Ordering::Greater);
+        assert_eq!(compare_versions("3.15.0", "3.15"), Ordering::Equal);
+        assert_eq!(arrow("120.0", "121.0"), "↑");
+        assert_eq!(arrow("121.0", "120.0"), "↓");
+        assert_eq!(arrow("1.0", "1.0.0"), "=");
     }
 
     #[test]

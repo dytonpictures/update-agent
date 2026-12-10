@@ -50,6 +50,61 @@ pub fn upgrade_captured(id: &str) -> Result<bool> {
     Ok(out.status.success())
 }
 
+/// Alle Versionen, die winget für ein Paket kennt.
+pub fn list_versions(id: &str) -> Result<Vec<String>> {
+    let out = Command::new("winget")
+        .args([
+            "show",
+            "--id",
+            id,
+            "--exact",
+            "--versions",
+            "--accept-source-agreements",
+            "--disable-interactivity",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .context("winget konnte nicht gestartet werden")?;
+    Ok(parse_versions(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Installiert eine bestimmte Version (`--force` erlaubt auch ältere Versionen).
+pub fn install_version(id: &str, version: &str, quiet: bool) -> Result<bool> {
+    let mut cmd = Command::new("winget");
+    cmd.args(["install", "--id", id, "--version", version, "--force"])
+        .args(UPGRADE_ARGS);
+    let ok = if quiet {
+        cmd.creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .context("winget konnte nicht gestartet werden")?
+            .status
+            .success()
+    } else {
+        cmd.status().context("winget konnte nicht gestartet werden")?.success()
+    };
+    Ok(ok)
+}
+
+/// Parst `winget show --versions`: Überschrift, Strichlinie, dann eine Version pro Zeile.
+pub fn parse_versions(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|l| l.rsplit('\r').next().unwrap_or(l))
+        .collect();
+    let Some(sep) = lines
+        .iter()
+        .position(|l| l.trim().len() >= 3 && l.trim().chars().all(|c| c == '-'))
+    else {
+        return Vec::new();
+    };
+    lines[sep + 1..]
+        .iter()
+        .map(|l| l.trim())
+        .take_while(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
+}
+
 /// Parst die Tabellen-Ausgabe von `winget upgrade` (sprachunabhängig über die Spaltenpositionen).
 pub fn parse_table(text: &str) -> Vec<Upgrade> {
     // Fortschrittsanzeigen werden mit '\r' überschrieben – nur das letzte Segment zählt.
@@ -126,6 +181,12 @@ Mozilla Firefox (x64) Mozilla.Firefox      120.0     121.0     winget\n\
         assert_eq!(ups[1].id, "7zip.7zip");
         assert_eq!(ups[1].version, "23.01");
         assert_eq!(ups[1].available, "24.08");
+    }
+
+    #[test]
+    fn parses_versions() {
+        let text = "Gefunden Mozilla Firefox [Mozilla.Firefox]\nVersion\n-------\n121.0\n120.0.1\n120.0\n";
+        assert_eq!(parse_versions(text), vec!["121.0", "120.0.1", "120.0"]);
     }
 
     #[test]

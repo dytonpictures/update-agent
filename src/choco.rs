@@ -46,6 +46,41 @@ pub fn upgrade(exe: &Path, id: &str, quiet: bool) -> Result<bool> {
     Ok(matches!(code, Some(0 | 1641 | 3010)))
 }
 
+/// Alle Versionen eines Pakets aus den Chocolatey-Quellen.
+pub fn list_versions(exe: &Path, id: &str) -> Result<Vec<String>> {
+    let out = Command::new(exe)
+        .args(["search", id, "--exact", "--all-versions", "--limit-output", "--no-color"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .context("choco konnte nicht gestartet werden")?;
+    Ok(parse_versions(&String::from_utf8_lossy(&out.stdout), id))
+}
+
+/// Installiert eine bestimmte Version, auch ältere (`--allow-downgrade`).
+pub fn install_version(exe: &Path, id: &str, version: &str, quiet: bool) -> Result<bool> {
+    let mut cmd = Command::new(exe);
+    cmd.args(["upgrade", id, "--version", version, "--allow-downgrade", "-y", "--no-progress"]);
+    let code = if quiet {
+        cmd.creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .context("choco konnte nicht gestartet werden")?
+            .status
+            .code()
+    } else {
+        cmd.status().context("choco konnte nicht gestartet werden")?.code()
+    };
+    Ok(matches!(code, Some(0 | 1641 | 3010)))
+}
+
+/// Format von `choco search -r --all-versions`: `name|version`
+pub fn parse_versions(text: &str, id: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.trim().split_once('|'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case(id))
+        .map(|(_, v)| v.to_string())
+        .collect()
+}
+
 /// Format von `choco outdated -r`: `name|aktuell|verfügbar|gepinnt`
 pub fn parse_outdated(text: &str) -> Vec<Upgrade> {
     text.lines()
@@ -68,6 +103,12 @@ pub fn parse_outdated(text: &str) -> Vec<Upgrade> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_versions() {
+        let text = "firefox|121.0\nfirefox|120.0\nfirefox-nightly|122.0\n";
+        assert_eq!(parse_versions(text, "firefox"), vec!["121.0", "120.0"]);
+    }
 
     #[test]
     fn parses_outdated_and_skips_pinned() {

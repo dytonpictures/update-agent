@@ -1,50 +1,59 @@
-//! Kleine grafische Oberfläche (egui/eframe) mit Tray-Symbol.
+//! Kleine grafische Oberfläche (egui/eframe). Das Tray-Schnellmenü liegt in `tray.rs`.
 
 use crate::apps::{self, Upgrade};
 use crate::store::{self, Config};
 use crate::winupdate::{self, WinUpdate};
-use crate::{autostart, ps, schedule};
+use crate::{autostart, ps, schedule, tray};
 use eframe::egui::{self, Color32, RichText};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-const TITLE: &str = "Update-Agent";
+pub(crate) const TITLE: &str = "Update-Agent";
 /// Wie oft im Hintergrund nach Updates gesucht wird.
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Clone, Copy, PartialEq)]
-enum RowState {
+pub(crate) enum RowState {
     Idle,
     Running,
     Ok,
     Failed,
 }
 
-struct AppRow {
-    up: Upgrade,
-    selected: bool,
-    state: RowState,
+pub(crate) struct AppRow {
+    pub up: Upgrade,
+    pub selected: bool,
+    pub excluded: bool,
+    pub state: RowState,
+    /// Gewählte Zielversion; `None` = neueste (`up.available`).
+    pub target: Option<String>,
+    /// Verfügbare Versionen (erst nach Klick auf "Version…" geladen).
+    pub versions: Option<Vec<String>>,
+    pub loading_versions: bool,
 }
 
-/// Zustand, den UI-Thread und Hintergrund-Threads teilen.
+impl AppRow {
+    pub fn target_version(&self) -> &str {
+        self.target.as_deref().unwrap_or(&self.up.available)
+    }
+}
+
+/// Zustand, den UI-Thread, Tray und Hintergrund-Threads teilen.
 #[derive(Default)]
-struct Shared {
-    busy: Option<String>,
-    searched: bool,
-    apps: Vec<AppRow>,
-    win: Vec<WinUpdate>,
-    win_selected: bool,
-    log: Vec<String>,
-    reboot_pending: bool,
-    choco: bool,
+pub(crate) struct Shared {
+    pub busy: Option<String>,
+    pub searched: bool,
+    pub apps: Vec<AppRow>,
+    pub win: Vec<WinUpdate>,
+    pub win_selected: bool,
+    pub log: Vec<String>,
+    pub reboot_pending: bool,
+    pub choco: bool,
 }
 
 impl Shared {
-    fn log(&mut self, msg: impl Into<String>) {
+    pub fn log(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
         store::log(&msg);
         let ts = chrono::Local::now().format("%H:%M:%S");
@@ -52,8 +61,7 @@ impl Shared {
     }
 }
 
-type State = Arc<Mutex<Shared>>;
-type Job = fn(&State, &egui::Context, bool);
+pub(crate) type State = Arc<Mutex<Shared>>;
 
 pub struct App {
     s: State,
@@ -62,8 +70,6 @@ pub struct App {
     sched_time: String,
     autostart: bool,
     hwnd: isize,
-    tray: Option<TrayIcon>,
-    quit: Arc<AtomicBool>,
     tray_hint_shown: bool,
 }
 
@@ -75,7 +81,7 @@ pub fn run(start_in_tray: bool) -> anyhow::Result<()> {
     win::detach_console();
 
     let icon = egui::IconData {
-        rgba: icon_rgba(32),
+        rgba: icon_rgba(32, false),
         width: 32,
         height: 32,
     };
@@ -95,23 +101,26 @@ pub fn run(start_in_tray: bool) -> anyhow::Result<()> {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
-        let mut app = Self {
+        let app = Self {
             s: State::default(),
             cfg: Config::load().unwrap_or_default(),
             admin: ps::is_admin(),
             sched_time: "03:00".into(),
             autostart: autostart::is_enabled(),
             hwnd: win::hwnd(cc).unwrap_or(0),
-            tray: None,
-            quit: Arc::new(AtomicBool::new(false)),
             tray_hint_shown: false,
         };
 
         // Ohne Fenster-Handle könnten wir das Fenster nicht zurückholen – dann kein Tray.
         if app.hwnd != 0 {
-            match create_tray(&app, &ctx) {
-                Ok(tray) => app.tray = Some(tray),
-                Err(e) => app.s.lock().unwrap().log(format!("Tray-Symbol nicht verfügbar: {e:#}")),
+            let env = tray::Env {
+                s: app.s.clone(),
+                ctx: ctx.clone(),
+                admin: app.admin,
+                hwnd: app.hwnd,
+            };
+            if let Err(e) = tray::install(env) {
+                app.s.lock().unwrap().log(format!("Tray-Symbol nicht verfügbar: {e:#}"));
             }
         }
 
@@ -131,7 +140,10 @@ impl App {
 }
 
 /// Startet eine Aufgabe in einem Hintergrund-Thread.
-fn start_job(s: &State, ctx: &egui::Context, admin: bool, job: Job) {
+pub(crate) fn start_job<F>(s: &State, ctx: &egui::Context, admin: bool, job: F)
+where
+    F: FnOnce(&State, &egui::Context, bool) + Send + 'static,
+{
     let (s, ctx) = (s.clone(), ctx.clone());
     s.lock().unwrap().busy = Some("Starte …".into());
     thread::spawn(move || {
@@ -141,72 +153,12 @@ fn start_job(s: &State, ctx: &egui::Context, admin: bool, job: Job) {
     });
 }
 
-fn create_tray(app: &App, ctx: &egui::Context) -> anyhow::Result<TrayIcon> {
-    let open = MenuItem::new("Öffnen", true, None);
-    let check = MenuItem::new("Nach Updates suchen", true, None);
-    let exit = MenuItem::new("Beenden", true, None);
-    let menu = Menu::new();
-    menu.append_items(&[&open, &check, &PredefinedMenuItem::separator(), &exit])?;
-
-    let tray = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_menu_on_left_click(false)
-        .with_tooltip(TITLE)
-        .with_icon(tray_icon::Icon::from_rgba(icon_rgba(32), 32, 32)?)
-        .build()?;
-
-    let hwnd = app.hwnd;
-
-    // Linksklick auf das Symbol: Fenster anzeigen.
-    let ctx_click = ctx.clone();
-    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-        if let TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        } = e
-        {
-            win::show(hwnd);
-            ctx_click.request_repaint();
-        }
-    }));
-
-    // Menü-Einträge.
-    let (open_id, check_id, exit_id) = (open.id().clone(), check.id().clone(), exit.id().clone());
-    let (s, ctx, admin, quit) = (app.s.clone(), ctx.clone(), app.admin, app.quit.clone());
-    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-        if e.id == open_id {
-            win::show(hwnd);
-        } else if e.id == check_id {
-            if s.lock().unwrap().busy.is_none() {
-                start_job(&s, &ctx, admin, search);
-            }
-            win::show(hwnd);
-        } else if e.id == exit_id {
-            if s.lock().unwrap().busy.is_some() {
-                s.lock().unwrap().log("Bitte warten – es läuft noch eine Aufgabe.");
-                win::show(hwnd);
-            } else {
-                quit.store(true, Ordering::SeqCst);
-                // Falls das (versteckte) Fenster nicht mehr neu zeichnet: hart beenden.
-                thread::spawn(|| {
-                    thread::sleep(Duration::from_secs(2));
-                    std::process::exit(0);
-                });
-            }
-        }
-        ctx.request_repaint();
-    }));
-
-    Ok(tray)
-}
-
 fn set_busy(s: &State, ctx: &egui::Context, msg: &str) {
     s.lock().unwrap().busy = Some(msg.to_string());
     ctx.request_repaint();
 }
 
-fn search(s: &State, ctx: &egui::Context, admin: bool) {
+pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
     set_busy(s, ctx, "Suche Programm-Updates …");
     let cfg = Config::load().unwrap_or_default();
     let found = apps::find(&cfg);
@@ -219,10 +171,17 @@ fn search(s: &State, ctx: &egui::Context, admin: bool) {
         g.apps = found
             .upgrades
             .into_iter()
-            .map(|up| AppRow {
-                selected: !cfg.is_excluded(&up.id) && (admin || !up.source.needs_admin()),
-                up,
-                state: RowState::Idle,
+            .map(|up| {
+                let excluded = cfg.is_excluded(&up.id);
+                AppRow {
+                    selected: !excluded && (admin || !up.source.needs_admin()),
+                    excluded,
+                    up,
+                    state: RowState::Idle,
+                    target: None,
+                    versions: None,
+                    loading_versions: false,
+                }
             })
             .collect();
         let n = g.apps.len();
@@ -230,7 +189,7 @@ fn search(s: &State, ctx: &egui::Context, admin: bool) {
     }
     ctx.request_repaint();
 
-    set_busy(s, ctx, "Suche Windows-Updates (kann etwas dauern) …");
+    set_busy(s, ctx, "Suche Windows-Updates …");
     let result = winupdate::search();
     let reboot = ps::reboot_pending();
     let mut g = s.lock().unwrap();
@@ -246,42 +205,102 @@ fn search(s: &State, ctx: &egui::Context, admin: bool) {
     g.searched = true;
 }
 
-fn install(s: &State, ctx: &egui::Context, admin: bool) {
-    let todo: Vec<(usize, Upgrade)> = {
+/// Wählt alle installierbaren Programme aus (für "Alle installieren" aus dem Tray).
+pub(crate) fn select_all(s: &State, admin: bool, with_windows: bool) {
+    let mut g = s.lock().unwrap();
+    for r in g.apps.iter_mut() {
+        r.selected = !r.excluded && r.state != RowState::Ok && (admin || !r.up.source.needs_admin());
+    }
+    g.win_selected = with_windows && !g.win.is_empty();
+}
+
+/// Aktualisiert eine Zeile auf ihre Zielversion und protokolliert das Ergebnis.
+/// Nach einem Downgrade wird das Programm ausgeschlossen, damit es nicht sofort wieder hochgezogen wird.
+fn upgrade_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade, target: Option<String>) {
+    let to = target.clone().unwrap_or_else(|| up.available.clone());
+    let arrow = apps::arrow(&up.version, &to);
+    {
+        let mut g = s.lock().unwrap();
+        g.apps[i].state = RowState::Running;
+        g.busy = Some(format!("{} {} {arrow} {to} …", up.name, up.version));
+    }
+    ctx.request_repaint();
+
+    let ok = match &target {
+        Some(v) if *v != up.available => apps::install_version(up, v, true),
+        _ => apps::upgrade(up, true),
+    }
+    .unwrap_or(false);
+
+    let mut g = s.lock().unwrap();
+    g.apps[i].state = if ok { RowState::Ok } else { RowState::Failed };
+    g.log(format!(
+        "{} [{}] {} {} {arrow} {to}",
+        if ok { "OK     " } else { "FEHLER " },
+        up.source.label(),
+        up.name,
+        up.version
+    ));
+
+    if ok && arrow == "↓" {
+        let mut cfg = Config::load().unwrap_or_default();
+        if !cfg.is_excluded(&up.id) {
+            cfg.exclude.push(up.id.clone());
+            let _ = cfg.save();
+        }
+        g.apps[i].excluded = true;
+        g.apps[i].selected = false;
+        g.log(format!(
+            "{} wurde nach dem Downgrade von Updates ausgeschlossen (wieder einschließen im Fenster).",
+            up.name
+        ));
+    }
+}
+
+/// Lädt im Hintergrund die verfügbaren Versionen einer Zeile.
+fn load_versions(s: &State, ctx: &egui::Context, up: Upgrade) {
+    let (s, ctx) = (s.clone(), ctx.clone());
+    thread::spawn(move || {
+        let result = apps::list_versions(&up);
+        let mut g = s.lock().unwrap();
+        let err = result.as_ref().err().map(|e| format!("{e:#}"));
+        if let Some(row) = g.apps.iter_mut().find(|r| r.up.id == up.id) {
+            row.loading_versions = false;
+            row.versions = Some(result.unwrap_or_default());
+        }
+        if let Some(e) = err {
+            g.log(format!("Versionen von {} nicht abrufbar: {e}", up.name));
+        }
+        ctx.request_repaint();
+    });
+}
+
+pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) {
+    let todo: Vec<(usize, Upgrade, Option<String>)> = {
         let g = s.lock().unwrap();
         g.apps
             .iter()
             .enumerate()
             .filter(|(_, r)| r.selected && r.state != RowState::Ok)
             .filter(|(_, r)| admin || !r.up.source.needs_admin())
-            .map(|(i, r)| (i, r.up.clone()))
+            .map(|(i, r)| (i, r.up.clone(), r.target.clone()))
             .collect()
     };
-
-    for (i, up) in todo {
-        {
-            let mut g = s.lock().unwrap();
-            g.apps[i].state = RowState::Running;
-            g.busy = Some(format!("Aktualisiere {} …", up.name));
-        }
-        ctx.request_repaint();
-        let ok = apps::upgrade(&up, true).unwrap_or(false);
-        let mut g = s.lock().unwrap();
-        g.apps[i].state = if ok { RowState::Ok } else { RowState::Failed };
-        g.log(format!(
-            "{} [{}] {}",
-            if ok { "OK     " } else { "FEHLER " },
-            up.source.label(),
-            up.name
-        ));
+    for (i, up, target) in todo {
+        upgrade_row(s, ctx, i, &up, target);
     }
 
-    let do_windows = admin && {
+    let (want_windows, has_windows) = {
         let g = s.lock().unwrap();
-        g.win_selected && !g.win.is_empty()
+        (g.win_selected, !g.win.is_empty())
     };
-    if do_windows {
-        set_busy(s, ctx, "Windows-Updates werden geladen und installiert (kann lange dauern) …");
+    if want_windows && has_windows && !admin {
+        s.lock()
+            .unwrap()
+            .log("Windows-Updates übersprungen – dafür als Administrator starten.");
+    }
+    if want_windows && has_windows && admin {
+        set_busy(s, ctx, "Windows-Updates werden installiert (kann lange dauern) …");
         let result = winupdate::install_all();
         let mut g = s.lock().unwrap();
         match result {
@@ -303,16 +322,31 @@ fn install(s: &State, ctx: &egui::Context, admin: bool) {
     g.log("Fertig.");
 }
 
+/// Ein einzelnes Programm aktualisieren (aus dem Tray-Untermenü).
+pub(crate) fn install_one(s: &State, ctx: &egui::Context, admin: bool, id: &str) {
+    let found = {
+        let g = s.lock().unwrap();
+        g.apps
+            .iter()
+            .position(|r| r.up.id == id)
+            .map(|i| (i, g.apps[i].up.clone(), g.apps[i].target.clone()))
+    };
+    match found {
+        Some((_, up, _)) if up.source.needs_admin() && !admin => s
+            .lock()
+            .unwrap()
+            .log(format!("{} braucht Administratorrechte.", up.name)),
+        Some((i, up, target)) => upgrade_row(s, ctx, i, &up, target),
+        None => {}
+    }
+    let reboot = ps::reboot_pending();
+    s.lock().unwrap().reboot_pending = reboot;
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // "Beenden" aus dem Tray-Menü.
-        if self.quit.load(Ordering::SeqCst) {
-            self.tray = None; // Symbol sauber entfernen
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
-        }
         // Fenster schließen = in den Tray minimieren.
-        if self.tray.is_some() && ctx.input(|i| i.viewport().close_requested()) {
+        if tray::active() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             win::hide(self.hwnd);
             if !self.tray_hint_shown {
@@ -320,7 +354,7 @@ impl eframe::App for App {
                 self.s
                     .lock()
                     .unwrap()
-                    .log("Läuft im Infobereich (Tray) weiter – Beenden über Rechtsklick auf das Symbol.");
+                    .log("Läuft im Infobereich (Tray) weiter – Rechtsklick auf das Symbol für das Schnellmenü.");
             }
         }
 
@@ -328,6 +362,7 @@ impl eframe::App for App {
         let mut do_install = false;
         let mut do_elevate = false;
         let mut do_reboot = false;
+        let mut do_load_versions: Option<Upgrade> = None;
 
         let s = self.s.clone();
         let mut g = s.lock().unwrap();
@@ -420,31 +455,74 @@ impl eframe::App for App {
                         }
                         egui::Grid::new("apps").striped(true).num_columns(6).show(ui, |ui| {
                             for row in g.apps.iter_mut() {
-                                let excluded = self.cfg.is_excluded(&row.up.id);
                                 let allowed = self.admin || !row.up.source.needs_admin();
                                 ui.add_enabled(
-                                    !busy && !excluded && allowed && row.state != RowState::Ok,
+                                    !busy && !row.excluded && allowed && row.state != RowState::Ok,
                                     egui::Checkbox::without_text(&mut row.selected),
                                 );
                                 ui.label(RichText::new(row.up.source.label()).small().weak());
                                 let name = RichText::new(&row.up.name);
-                                ui.label(if excluded { name.weak() } else { name })
+                                ui.label(if row.excluded { name.weak() } else { name })
                                     .on_hover_text(&row.up.id);
-                                ui.label(format!("{}  →  {}", row.up.version, row.up.available));
+                                // Version: installiert  ↑/↓/=  Ziel  [Version…]
+                                ui.horizontal(|ui| {
+                                    let to = row.target_version().to_string();
+                                    ui.label(&row.up.version);
+                                    ui.label(arrow_text(&row.up.version, &to));
+                                    match &row.versions {
+                                        Some(vs) if !vs.is_empty() => {
+                                            let mut picked: Option<String> = None;
+                                            egui::ComboBox::from_id_salt(("ver", &row.up.id))
+                                                .selected_text(&to)
+                                                .height(300.0)
+                                                .show_ui(ui, |ui| {
+                                                    for v in vs {
+                                                        let label = format!("{}  {v}", apps::arrow(&row.up.version, v));
+                                                        if ui.selectable_label(*v == to, label).clicked() {
+                                                            picked = Some(v.clone());
+                                                        }
+                                                    }
+                                                });
+                                            if let Some(v) = picked {
+                                                row.target = (v != row.up.available).then_some(v);
+                                                if !row.excluded && row.state != RowState::Ok {
+                                                    row.selected = true;
+                                                }
+                                            }
+                                        }
+                                        _ => {
+                                            ui.label(&to);
+                                            if row.loading_versions {
+                                                ui.add(egui::Spinner::new().size(12.0));
+                                            } else if row.versions.is_none()
+                                                && ui
+                                                    .add_enabled(!busy, egui::Button::new("Version…").small())
+                                                    .on_hover_text("Andere Version wählen – auch ältere (Downgrade)")
+                                                    .clicked()
+                                            {
+                                                row.loading_versions = true;
+                                                do_load_versions = Some(row.up.clone());
+                                            }
+                                        }
+                                    }
+                                });
                                 match row.state {
                                     RowState::Idle => ui.label(""),
                                     RowState::Running => ui.add(egui::Spinner::new().size(14.0)),
                                     RowState::Ok => ui.label(RichText::new("aktualisiert").color(Color32::from_rgb(60, 160, 90))),
                                     RowState::Failed => ui.label(RichText::new("fehlgeschlagen").color(ui.visuals().error_fg_color)),
                                 };
-                                let label = if excluded { "wieder einschließen" } else { "ausschließen" };
+                                let label = if row.excluded { "wieder einschließen" } else { "ausschließen" };
                                 if ui.add_enabled(!busy, egui::Button::new(label).small()).clicked() {
-                                    if excluded {
+                                    // Neu laden: Hintergrund-Jobs (z. B. Downgrade) können die Datei geändert haben.
+                                    self.cfg = Config::load().unwrap_or_default();
+                                    if row.excluded {
                                         self.cfg.exclude.retain(|e| !e.eq_ignore_ascii_case(&row.up.id));
                                     } else {
                                         self.cfg.exclude.push(row.up.id.clone());
                                         row.selected = false;
                                     }
+                                    row.excluded = !row.excluded;
                                     let _ = self.cfg.save();
                                 }
                                 ui.end_row();
@@ -524,6 +602,9 @@ impl eframe::App for App {
 
         drop(g);
 
+        if let Some(up) = do_load_versions {
+            load_versions(&self.s, ctx, up);
+        }
         if do_search {
             start_job(&self.s, ctx, self.admin, search);
         }
@@ -544,7 +625,7 @@ impl eframe::App for App {
             win::release_instance();
             match ps::run(&script) {
                 Ok(_) => {
-                    self.tray = None;
+                    tray::remove();
                     std::process::exit(0);
                 }
                 Err(_) => {
@@ -556,8 +637,19 @@ impl eframe::App for App {
     }
 }
 
-/// Symbol: blauer Kreis mit weißem Pfeil nach unten (RGBA, quadratisch).
-fn icon_rgba(size: u32) -> Vec<u8> {
+/// Farbiger Pfeil: ↑ grün (Update), ↓ orange (Downgrade), = grau (gleiche Version).
+fn arrow_text(from: &str, to: &str) -> RichText {
+    let a = apps::arrow(from, to);
+    let color = match a {
+        "↑" => Color32::from_rgb(60, 160, 90),
+        "↓" => Color32::from_rgb(230, 140, 20),
+        _ => Color32::GRAY,
+    };
+    RichText::new(a).color(color).strong()
+}
+
+/// Symbol: blauer Kreis mit weißem Pfeil nach unten, optional mit orangem Punkt (RGBA).
+pub(crate) fn icon_rgba(size: u32, badge: bool) -> Vec<u8> {
     let s = size as f32;
     let mut v = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
@@ -565,10 +657,13 @@ fn icon_rgba(size: u32) -> Vec<u8> {
             // auf ein 32er-Raster normieren
             let fx = (x as f32 + 0.5) / s * 32.0;
             let fy = (y as f32 + 0.5) / s * 32.0;
-            let in_circle = ((fx - 16.0).powi(2) + (fy - 16.0).powi(2)).sqrt() <= 15.0;
+            let dist = |cx: f32, cy: f32| ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
+            let in_circle = dist(16.0, 16.0) <= 15.0;
             let shaft = (fx - 16.0).abs() < 2.5 && fy > 7.0 && fy < 18.0;
             let head = (16.0..=25.0).contains(&fy) && (fx - 16.0).abs() < 25.0 - fy;
-            let px = if !in_circle {
+            let px = if badge && dist(25.0, 25.0) <= 6.5 {
+                if dist(25.0, 25.0) <= 5.0 { [255, 140, 0, 255] } else { [255, 255, 255, 255] }
+            } else if !in_circle {
                 [0, 0, 0, 0]
             } else if shaft || head {
                 [255, 255, 255, 255]
@@ -582,7 +677,7 @@ fn icon_rgba(size: u32) -> Vec<u8> {
 }
 
 /// Kleine Win32-Hilfen (Fenster zeigen/verstecken, Einzelinstanz, Konsole).
-mod win {
+pub(crate) mod win {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicIsize, Ordering};

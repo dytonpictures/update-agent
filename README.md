@@ -80,6 +80,8 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
 
 - Beim Start wird sofort nach Updates gesucht.
 - Per Häkchen auswählen, was installiert werden soll; **ausschließen** merkt sich ein Programm dauerhaft.
+- Pfeile zeigen die Richtung: **↑** (grün) = Update, **↓** (orange) = Downgrade, **=** = gleiche Version.
+- **„Version…“** lädt alle verfügbaren Versionen eines Programms; dort lässt sich auch eine **ältere** wählen. Nach einem erfolgreichen Downgrade wird das Programm automatisch **ausgeschlossen**, damit das nächste Update es nicht gleich wieder hochzieht.
 - Ohne Adminrechte bietet das Fenster **„Als Administrator neu starten“** an.
 - Suchen und Installieren laufen im Hintergrund – das Fenster bleibt bedienbar.
 
@@ -87,7 +89,24 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
 
 - **Fenster schließen** = der Agent läuft im Infobereich (unten rechts) weiter.
 - **Linksklick** auf das Symbol öffnet das Fenster wieder.
-- **Rechtsklick** → *Öffnen* · *Nach Updates suchen* · *Beenden*.
+- **Rechtsklick** öffnet das **Schnellmenü** – für die meisten Fälle braucht man das Fenster gar nicht:
+
+  ```
+   Update-Agent: 5 Update(s) verfügbar
+   ─────────────────────────────
+   Alle Updates installieren (5)
+   Nur Programme aktualisieren
+   Einzeln aktualisieren (4)   ▸  Firefox   120.0 → 121.0
+                                  7-Zip     23.01 → 24.08
+   Nach Updates suchen
+   ─────────────────────────────
+   Neu starten (Updates abschließen)
+   Fenster öffnen
+   ─────────────────────────────
+   Beenden
+  ```
+
+- Ein **oranger Punkt** am Symbol zeigt verfügbare Updates (oder einen nötigen Neustart); der Tooltip nennt den Status.
 - Im Hintergrund wird **alle 6 Stunden** gesucht (installiert wird nur auf Klick).
 - **„Mit Windows starten“** (Abschnitt *Automatik*) trägt den Agenten in den Autostart ein; er startet dann unsichtbar im Tray (`update-agent gui --tray`).
 - Es läuft immer nur **eine Instanz** – ein zweiter Start holt das vorhandene Fenster nach vorn.
@@ -104,6 +123,10 @@ update-agent update -y              # ohne Rückfrage
 update-agent update --apps -y       # nur Programme
 update-agent update --windows       # nur Windows Update (Admin)
 update-agent update --reboot        # bei Bedarf neu starten (5 Min. Vorwarnung, abbrechen mit: shutdown /a)
+
+update-agent versions Mozilla.Firefox              # verfügbare Versionen anzeigen
+update-agent install Mozilla.Firefox --version 120.0   # bestimmte Version, auch älter (Downgrade)
+update-agent install python --version 3.15.0 --choco   # dasselbe über Chocolatey (Admin)
 
 update-agent exclude add Mozilla.Firefox   # winget-ID oder Chocolatey-Paketname
 update-agent exclude remove Mozilla.Firefox
@@ -199,7 +222,8 @@ cargo build --release
 ```
 src/
 ├── main.rs       Kommandozeile (clap) und Ablauf von check/update
-├── gui.rs        Oberfläche (egui/eframe), Tray-Symbol, Einzelinstanz
+├── gui.rs        Oberfläche (egui/eframe), Einzelinstanz
+├── tray.rs       Tray-Symbol mit Schnellmenü (Status, installieren, einzeln aktualisieren)
 ├── autostart.rs  „Mit Windows starten“ über den Run-Schlüssel (HKCU)
 ├── apps.rs       Gemeinsame Paketliste aus winget + Chocolatey, Duplikat-Erkennung
 ├── winget.rs     winget aufrufen und Tabellenausgabe parsen
@@ -214,6 +238,7 @@ src/
 
 - **winget-Ausgabe:** winget hat für `upgrade` keine maschinenlesbare Ausgabe; die Tabelle wird anhand der Spaltenpositionen gelesen. Das funktioniert sprachunabhängig, kann aber bei sehr ungewöhnlichen Programmnamen danebenliegen.
 - **Duplikat-Erkennung** zwischen winget und Chocolatey ist eine Heuristik über Paketnamen und erkennt nicht jedes Paar.
+- **Downgrades** hängen vom jeweiligen Installer ab – manche Programme verweigern eine ältere Version über eine neuere. Dann hilft nur Deinstallieren und die gewünschte Version neu installieren.
 - **Treiber** aus Windows Update werden bewusst nicht installiert.
 - **Geplanter Task** läuft nur, solange du angemeldet bist.
 - **Signierung** fehlt noch (siehe oben).
