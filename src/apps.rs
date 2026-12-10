@@ -1,7 +1,7 @@
-//! Gemeinsame Sicht auf Programm-Updates aus winget und Chocolatey.
+//! Gemeinsame Sicht auf Programm-Updates aus winget, Chocolatey und Office (Click-to-Run).
 
 use crate::store::Config;
-use crate::{choco, winget};
+use crate::{choco, office, winget};
 use anyhow::{Context, Result};
 use std::cmp::Ordering;
 
@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 pub enum Source {
     Winget,
     Choco,
+    Office,
 }
 
 impl Source {
@@ -16,6 +17,7 @@ impl Source {
         match self {
             Source::Winget => "winget",
             Source::Choco => "choco",
+            Source::Office => "office",
         }
     }
 
@@ -37,6 +39,7 @@ pub struct Upgrade {
 pub struct Found {
     pub upgrades: Vec<Upgrade>,
     pub choco_available: bool,
+    pub office_available: bool,
     pub errors: Vec<String>,
 }
 
@@ -65,9 +68,24 @@ pub fn find(cfg: &Config) -> Found {
         .collect();
     upgrades.extend(ch);
 
+    // Office (Click-to-Run) über Microsofts eigenen Weg; einen evtl. winget-Eintrag
+    // für dasselbe Office nicht zusätzlich anbieten.
+    let office_available = !cfg.disable_office && office::installed().is_some();
+    if office_available {
+        match office::check() {
+            Ok(Some(o)) => {
+                upgrades.retain(|u| !u.id.eq_ignore_ascii_case(office::ID));
+                upgrades.push(o);
+            }
+            Ok(None) => upgrades.retain(|u| !u.id.eq_ignore_ascii_case(office::ID)),
+            Err(e) => errors.push(format!("Office: {e:#}")),
+        }
+    }
+
     Found {
         upgrades,
         choco_available: choco_exe.is_some(),
+        office_available,
         errors,
     }
 }
@@ -80,6 +98,7 @@ pub fn upgrade(u: &Upgrade, quiet: bool) -> Result<bool> {
             let exe = choco::exe().context("Chocolatey wurde nicht gefunden")?;
             choco::upgrade(&exe, &u.id, quiet)
         }
+        Source::Office => office::update(&u.available, false, quiet),
     }
 }
 
@@ -91,6 +110,7 @@ pub fn list_versions(u: &Upgrade) -> Result<Vec<String>> {
             let exe = choco::exe().context("Chocolatey wurde nicht gefunden")?;
             choco::list_versions(&exe, &u.id)?
         }
+        Source::Office => office::list_versions()?,
     };
     v.sort_by(|a, b| compare_versions(b, a));
     v.dedup();
@@ -105,6 +125,7 @@ pub fn install_version(u: &Upgrade, version: &str, quiet: bool) -> Result<bool> 
             let exe = choco::exe().context("Chocolatey wurde nicht gefunden")?;
             choco::install_version(&exe, &u.id, version, quiet)
         }
+        Source::Office => office::update(version, true, quiet),
     }
 }
 

@@ -106,6 +106,42 @@ pub fn exe_is_protected(exe: &Path) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// Registry (über reg.exe mit festem Pfad)
+// ---------------------------------------------------------------------------
+
+/// Liest einen Zeichenketten-Wert aus der Registry, z. B. `reg_value(r"HKLM\SOFTWARE\...", "Name")`.
+pub fn reg_value(key: &str, name: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new(system_tool("reg.exe"));
+    cmd.args(["query", key, "/v", name])
+        .creation_flags(crate::ps::CREATE_NO_WINDOW);
+    let out = output(&mut cmd, MINUTE, "reg").ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_reg_value(&String::from_utf8_lossy(&out.stdout), name)
+}
+
+/// Zeile aus `reg query`: `    Name    REG_SZ    Wert`
+pub fn parse_reg_value(text: &str, name: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let line = line.trim();
+        let rest = line.strip_prefix(name)?;
+        // Der Name muss vollständig passen ("Version" darf nicht "VersionToReport" treffen).
+        if !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let rest = rest.trim_start();
+        let value = rest
+            .strip_prefix("REG_EXPAND_SZ")
+            .or_else(|| rest.strip_prefix("REG_SZ"))?
+            .trim();
+        // %Variablen% (REG_EXPAND_SZ) nicht auflösen – unsicher und hier unüblich.
+        (!value.is_empty() && !value.contains('%')).then(|| value.to_string())
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Prozesse mit Zeitlimit
 // ---------------------------------------------------------------------------
 

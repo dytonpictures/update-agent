@@ -29,6 +29,9 @@ pub struct Config {
     /// Chocolatey ignorieren, auch wenn es installiert ist.
     #[serde(default)]
     pub disable_chocolatey: bool,
+    /// Office (Click-to-Run) ignorieren, auch wenn es installiert ist.
+    #[serde(default)]
+    pub disable_office: bool,
     /// Keine Windows-Benachrichtigungen anzeigen.
     #[serde(default)]
     pub disable_notifications: bool,

@@ -16,6 +16,16 @@ pub fn toast(title: &str, body: &str) {
     let _ = ps::run(&script(title, body));
 }
 
+/// Testbenachrichtigung – wird auch angezeigt, wenn Benachrichtigungen abgeschaltet sind,
+/// und meldet Fehler (anders als `toast`).
+pub fn test() -> anyhow::Result<()> {
+    ps::run(&script(
+        "Update-Agent: Test",
+        "So sehen Benachrichtigungen aus, z. B. „3 Updates verfügbar“.",
+    ))
+    .map(|_| ())
+}
+
 fn script(title: &str, body: &str) -> String {
     let xml = format!(
         r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,

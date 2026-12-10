@@ -3,6 +3,7 @@ mod autostart;
 mod choco;
 mod gui;
 mod notify;
+mod office;
 mod ps;
 mod schedule;
 mod store;
@@ -51,7 +52,7 @@ enum Cmd {
     },
     /// Bestimmte Version eines Programms installieren (auch ältere = Downgrade)
     Install {
-        /// winget-ID (z. B. Mozilla.Firefox) oder mit --choco ein Chocolatey-Paketname
+        /// winget-ID (z. B. Mozilla.Firefox), mit --choco ein Chocolatey-Paketname, oder "office"
         id: String,
         /// Gewünschte Version
         #[arg(long)]
@@ -60,7 +61,7 @@ enum Cmd {
         #[arg(long)]
         choco: bool,
     },
-    /// Verfügbare Versionen eines Programms anzeigen
+    /// Verfügbare Versionen eines Programms anzeigen ("office" für Microsoft 365/Office)
     Versions {
         id: String,
         #[arg(long)]
@@ -88,6 +89,8 @@ enum Cmd {
     },
     /// Agent nach C:\Program Files\UpdateAgent kopieren (Admin) – nötig für den geplanten Task
     Setup,
+    /// Testbenachrichtigung anzeigen
+    TestNotification,
     /// Zeigt die letzten Log-Einträge
     Log {
         #[arg(short, long, default_value_t = 30)]
@@ -194,6 +197,11 @@ fn run(cli: Cli) -> Result<bool> {
             Ok(true)
         }
         Cmd::Setup => setup(),
+        Cmd::TestNotification => {
+            notify::test()?;
+            println!("Testbenachrichtigung gesendet.");
+            Ok(true)
+        }
         Cmd::Log { lines } => {
             let path = store::log_path();
             match std::fs::read_to_string(&path) {
@@ -217,6 +225,9 @@ fn check(scope: Scope) -> Result<bool> {
         let found = apps::find(&cfg);
         for e in &found.errors {
             eprintln!("  Fehler: {e}");
+        }
+        if found.office_available {
+            println!("  (Microsoft 365/Office erkannt)");
         }
         if found.choco_available {
             println!("  (Chocolatey erkannt – Updates brauchen Administratorrechte)");
@@ -432,12 +443,20 @@ fn setup() -> Result<bool> {
 
 /// Paket-Beschreibung für gezielte Befehle (installierte Version ist hier egal).
 fn package(id: &str, choco: bool) -> apps::Upgrade {
+    let is_office = id.eq_ignore_ascii_case("office") || id.eq_ignore_ascii_case(office::ID);
+    let source = if is_office {
+        apps::Source::Office
+    } else if choco {
+        apps::Source::Choco
+    } else {
+        apps::Source::Winget
+    };
     apps::Upgrade {
         name: id.to_string(),
-        id: id.to_string(),
+        id: if is_office { office::ID.to_string() } else { id.to_string() },
         version: String::new(),
         available: String::new(),
-        source: if choco { apps::Source::Choco } else { apps::Source::Winget },
+        source,
     }
 }
 

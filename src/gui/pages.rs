@@ -279,6 +279,9 @@ impl App {
                             if g.choco {
                                 ui.label(RichText::new("· Chocolatey erkannt").weak().small());
                             }
+                            if g.office {
+                                ui.label(RichText::new("· Office erkannt").weak().small());
+                            }
                         });
                         ui.add_space(2.0);
                         egui::Grid::new("apps")
@@ -381,6 +384,11 @@ impl App {
                 }
             }
             hint(ui, "Meldet neue Updates und das Ergebnis von Installationen – nur, wenn das Fenster geschlossen ist.");
+            if ui.small_button("Testbenachrichtigung senden").clicked() {
+                if let Err(e) = crate::notify::test() {
+                    g.log(format!("Testbenachrichtigung fehlgeschlagen: {e:#}"));
+                }
+            }
         });
 
         section(ui, "Paketquellen", |ui| {
@@ -400,6 +408,26 @@ impl App {
                 }
             }
             hint(ui, "Chocolatey-Updates brauchen Administratorrechte.");
+
+            ui.add_space(4.0);
+            let mut office = !self.cfg.disable_office;
+            if ui
+                .add_enabled(!busy, egui::Checkbox::new(&mut office, "Microsoft 365 / Office (Click-to-Run)"))
+                .changed()
+            {
+                match Config::modify(|c| c.disable_office = !office) {
+                    Ok(c) => {
+                        self.cfg = c;
+                        g.log(if office { "Office-Updates aktiviert" } else { "Office-Updates deaktiviert" });
+                        acts.search = true;
+                    }
+                    Err(e) => g.log(format!("Einstellung nicht gespeichert: {e:#}")),
+                }
+            }
+            hint(
+                ui,
+                "Nutzt Microsofts eigenes Office-Update. Sind Word, Excel & Co. geöffnet, fragt Office selbst nach.",
+            );
         });
     }
 
@@ -570,7 +598,14 @@ impl App {
             ui.end_row();
 
             ui.label(RichText::new("Paketquellen").weak());
-            ui.label(if g.choco { "winget, Chocolatey" } else { "winget" });
+            let mut sources = vec!["winget"];
+            if g.choco {
+                sources.push("Chocolatey");
+            }
+            if g.office {
+                sources.push("Microsoft 365/Office");
+            }
+            ui.label(sources.join(", "));
             ui.end_row();
 
             ui.label(RichText::new("Konfiguration").weak());

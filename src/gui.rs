@@ -71,6 +71,7 @@ pub(crate) struct Shared {
     pub log: Vec<String>,
     pub reboot_pending: bool,
     pub choco: bool,
+    pub office: bool,
     /// Fenster-Handle, um zu prüfen, ob das Fenster sichtbar ist (für Benachrichtigungen).
     pub hwnd: isize,
     /// Anzahl offener Updates bei der letzten Benachrichtigung (keine Wiederholungen).
@@ -294,6 +295,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, admin: bool) {
             g.log(format!("Fehler: {e}"));
         }
         g.choco = found.choco_available;
+        g.office = found.office_available;
         let old = std::mem::take(&mut g.apps);
         g.apps = found
             .upgrades

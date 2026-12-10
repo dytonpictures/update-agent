@@ -28,31 +28,11 @@ pub fn exe() -> Option<PathBuf> {
 
 /// Liest eine systemweite Umgebungsvariable direkt aus der Registry (HKLM).
 fn machine_env(name: &str) -> Option<String> {
-    let mut cmd = Command::new(sys::system_tool("reg.exe"));
-    cmd.args([
-        "query",
-        r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
-        "/v",
-        name,
-    ])
-    .creation_flags(CREATE_NO_WINDOW);
-    let out = sys::output(&mut cmd, sys::MINUTE, "reg").ok()?;
-    parse_reg_value(&String::from_utf8_lossy(&out.stdout), name)
+    sys::reg_value(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment", name)
 }
 
-/// Zeile aus `reg query`: `    Name    REG_SZ    Wert`
-pub fn parse_reg_value(text: &str, name: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let line = line.trim();
-        let rest = line.strip_prefix(name)?.trim_start();
-        let value = rest
-            .strip_prefix("REG_EXPAND_SZ")
-            .or_else(|| rest.strip_prefix("REG_SZ"))?
-            .trim();
-        // %Variablen% (REG_EXPAND_SZ) nicht auflösen – unsicher und hier unüblich.
-        (!value.is_empty() && !value.contains('%')).then(|| value.to_string())
-    })
-}
+#[cfg(test)]
+use crate::sys::parse_reg_value;
 
 fn run(exe: &Path, args: &[&str], quiet: bool, timeout: Duration) -> Result<Option<i32>> {
     let mut cmd = Command::new(exe);
