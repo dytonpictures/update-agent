@@ -9,7 +9,7 @@ description = "Einfacher Update-Agent für Windows- und Programm-Updates"
 anyhow = "1"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
-eframe = { version = "0.31", features = ["persistence"] }
+eframe = { version = "0.38", features = ["persistence"] }
 raw-window-handle = "0.6"
 tray-icon = "0.21"
 serde = { version = "1", features = ["derive"] }
