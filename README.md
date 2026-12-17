@@ -43,7 +43,7 @@ Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlu
 | Neustart-Erkennung | Erkennt, wenn Windows auf einen Neustart wartet; optional automatischer Neustart mit 5 Minuten Vorwarnung. |
 | Wiederherstellungspunkt | Vor Windows-, Chocolatey-Updates und dem geplanten Task wird ein Systemwiederherstellungspunkt angelegt (höchstens einer pro 24 Stunden, abschaltbar). Schlägt das fehl, laufen die Updates trotzdem. |
 | Klare Fehlergründe | Schlägt ein Update fehl, steht der Grund im Tooltip, im Verlauf und im Log – bei winget die offizielle Beschreibung des Fehlercodes (z. B. „Die Anwendung wird zurzeit ausgeführt …“). Updates, die nur noch einen Neustart brauchen, zählen als erfolgreich. |
-| Agent-Update | Prüft bei jeder Suche, ob es eine neue Version des Agenten gibt (über die GitHub CLI), und zeigt sie im Fenster, im Tray-Menü, am Tray-Symbol und als Benachrichtigung. Installiert wird nur auf Klick; danach meldet der Agent „wurde von A auf B aktualisiert“ samt „Was ist neu“. |
+| Agent-Update | Prüft bei jeder Suche, ob es eine neue Version des Agenten gibt, und zeigt sie im Fenster, im Tray-Menü, am Tray-Symbol und als Benachrichtigung. Mit eingerichteten automatischen Updates installiert der geplante Task sie selbst (abschaltbar); sonst auf Klick. Jede neue Version ist signiert und wird vor der Installation geprüft. Danach meldet der Agent „wurde von A auf B aktualisiert“ samt „Was ist neu“. |
 | Ausschlussliste | Einzelne Programme dauerhaft von Updates ausnehmen. |
 | Infobereich (Tray) | Läuft nach dem Schließen im Tray weiter, sucht alle 6 Stunden nach Updates; optional mit Windows starten. |
 | Automatik | Täglicher oder wöchentlicher Lauf über die Windows-Aufgabenplanung. |
@@ -86,41 +86,44 @@ Die Installation legt an:
 
 ## Auf andere PCs verteilen
 
-Verteilt wird über **GitHub-Releases** dieses (privaten) Repositories. Jedes Release enthält `update-agent.exe` und `update-agent.exe.sha256`.
+Verteilt wird über **GitHub-Releases** dieses öffentlichen Repositories. Jedes Release enthält `update-agent.exe` (x64), `update-agent-arm64.exe` (ARM64), je eine `.sha256`-Datei sowie `manifest.json` und `manifest.sig` für das Selbst-Update.
 
 ### Neue Version veröffentlichen
 
-1. Version in `Cargo.toml` erhöhen (z. B. `0.3.0`) und committen.
-2. Tag setzen und pushen – die Pipeline baut, testet und erstellt das Release:
+1. Version in `Cargo.toml` erhöhen (z. B. `0.5.1`), Abschnitt `## 0.5.1` in `CHANGELOG.md` schreiben, committen.
+2. Tag setzen und pushen – die Pipeline baut (x64 und ARM64), testet, signiert das Manifest und erstellt das Release:
 
    ```powershell
-   git tag v0.3.0
-   git push origin v0.3.0
+   git tag v0.5.1
+   git push origin v0.5.1
    ```
 
-   Passt der Tag nicht zur Version in `Cargo.toml`, bricht die Pipeline ab.
+   Die Pipeline bricht ab, wenn der Tag nicht zur Version in `Cargo.toml` passt, der CHANGELOG-Abschnitt fehlt oder der Signaturschlüssel fehlt bzw. nicht zum eingebauten öffentlichen Schlüssel passt. Einmalige Einrichtung des Schlüssels: [docs/ota-einrichten.md](docs/ota-einrichten.md).
 
 ### Auf einem anderen PC installieren
 
-Einmalig auf dem Ziel-PC (das Repository ist privat, daher ist eine Anmeldung nötig):
+Neueste Version holen, Prüfsumme kontrollieren und installieren – ohne Anmeldung (auf ARM64-PCs `update-agent-arm64.exe` statt `update-agent.exe` laden):
 
 ```powershell
-winget install --id GitHub.cli -e
-gh auth login
-```
-
-Dann die neueste Version holen, Prüfsumme kontrollieren und installieren:
-
-```powershell
-$d = "$env:TEMP\update-agent"
-gh release download --repo dytonpictures/update-agent --pattern "update-agent.exe*" --dir $d --clobber
+$d = "$env:TEMP\update-agent"; New-Item -ItemType Directory -Force $d | Out-Null
+$u = "https://github.com/dytonpictures/update-agent/releases/latest/download"
+Invoke-WebRequest "$u/update-agent.exe" -OutFile "$d\update-agent.exe"
+Invoke-WebRequest "$u/update-agent.exe.sha256" -OutFile "$d\update-agent.exe.sha256"
 $expected = (Get-Content "$d\update-agent.exe.sha256").Split(' ')[0]
 $actual   = (Get-FileHash "$d\update-agent.exe" -Algorithm SHA256).Hash.ToLower()
 if ($actual -ne $expected) { throw "Prüfsumme stimmt nicht – Datei NICHT ausführen!" }
 & "$d\update-agent.exe" install-self --autostart --launch
 ```
 
-Für ein Update auf eine neue Version dieselben Befehle erneut ausführen – oder bequemer: Ist die GitHub CLI installiert und angemeldet, meldet der Agent neue Versionen selbst (Fenster, Tray-Menü, Benachrichtigung) und aktualisiert sich auf Klick bzw. mit `update-agent self-update`.
+Danach hält sich der Agent selbst aktuell (siehe [Selbst-Update](#selbst-update)); die Befehle oben braucht es nur für die Erstinstallation.
+
+### Selbst-Update
+
+- Bei jeder Suche lädt der Agent `manifest.json` und `manifest.sig` des neuesten Releases (über `curl.exe` aus System32, nur HTTPS, ohne Anmeldung). Das Manifest nennt Version, Notizen und je Architektur Datei, Größe und SHA256.
+- Die **Ed25519-Signatur** wird mit dem in die EXE eingebauten öffentlichen Schlüssel geprüft. Nur ein signiertes Manifest mit **höherer** Version gilt; die EXE muss Größe und SHA256 aus dem Manifest haben. Es wird automatisch die passende Datei für x64 oder ARM64 gewählt.
+- **Mit automatischen Updates** (geplanter Task) installiert der nächste Lauf die neue Version selbst, ohne Rückfrage – abschaltbar unter *Einstellungen → Update-Agent selbst* (`disable_agent_auto_update`). Die Oberfläche startet sich danach von allein neu, sobald nichts mehr läuft.
+- **Ohne Task:** Hinweis „Update-Agent X ist bereit“ mit „Jetzt installieren“ (Windows fragt nach Administratorrechten) oder `update-agent self-update`.
+- Ein Build ohne eingebauten Schlüssel meldet „Agent-Updates sind in diesem Build nicht eingerichtet“ und installiert nie etwas.
 
 > Hinweis: Auf PCs mit aktivem **Smart App Control** wird die (noch unsignierte) EXE blockiert – siehe [Smart App Control & Signierung](#smart-app-control--signierung).
 
@@ -218,7 +221,7 @@ update-agent log -l 100
 update-agent gui --tray             # unsichtbar im Infobereich starten
 update-agent test-notification      # Testbenachrichtigung anzeigen
 update-agent self-update --check     # neue Agent-Version vorhanden?
-update-agent self-update             # Agent auf die neueste Version aktualisieren (GitHub CLI nötig)
+update-agent self-update             # Agent auf die neueste Version aktualisieren (fragt nach Adminrechten)
 update-agent install-self --autostart   # auf diesem PC installieren (fragt nach Adminrechten)
 update-agent uninstall              # wieder entfernen (--purge: auch Konfiguration und Log)
 
@@ -261,6 +264,7 @@ Datei: `%APPDATA%\update-agent\config.json` – wird bei Bedarf automatisch ange
 | `disable_office` | `true` = Microsoft 365/Office nicht prüfen. |
 | `disable_notifications` | `true` = keine Windows-Benachrichtigungen. |
 | `disable_restore_point` | `true` = keinen Wiederherstellungspunkt vor Updates mit Adminrechten anlegen. |
+| `disable_agent_auto_update` | `true` = der geplante Task installiert neue Agent-Versionen nicht selbst (Hinweis kommt trotzdem). |
 
 ## Log
 
@@ -283,6 +287,7 @@ Der Agent läuft oft mit Administratorrechten. Deshalb gilt:
 | **Feste Pfade** für `powershell`, `schtasks`, `reg`, `shutdown` (System32), winget (über die Windows-API ermittelter App-Ordner) und Chocolatey (systemweite Variable in HKLM bzw. `ProgramData`) | Verhindert, dass ein untergeschobenes Programm gleichen Namens – z. B. neben der EXE oder über eine vom Benutzer geänderte Umgebungsvariable – mit Adminrechten gestartet wird. |
 | **Geplanter Task nur aus `C:\Program Files\UpdateAgent\`** ([Installation](#installation)) | Der Task läuft mit höchsten Rechten. Läge die EXE in einem Benutzerordner, könnte jedes Programm sie austauschen und bekäme beim nächsten Lauf Adminrechte. |
 | **Keine Ausführung beliebiger Befehle** | Der Agent startet nur winget, Chocolatey und die Windows-Update-API mit festen Argumenten; Paket-IDs werden nie über eine Shell interpretiert. |
+| **Selbst-Update nur signiert** (Ed25519 über das Manifest, SHA256 und Größe der EXE, nur höhere Versionen, nur HTTPS) | Wer die Download-Adresse oder das Release manipuliert, kann ohne den privaten Schlüssel keine EXE unterschieben und keine ältere Version zurückspielen. Geladen wird nie mit Adminrechten in einen Benutzerordner und dann ausgeführt: Die geprüfte Datei wird im geschützten Programmordner erneut geprüft. |
 | **Konfiguration wird atomar geschrieben** und bei Beschädigung **nicht überschrieben** | Die Ausschlussliste kann nicht verloren gehen; bei beschädigter Datei wird nichts vorausgewählt. |
 
 **Stabilität:**
@@ -297,6 +302,7 @@ Der Agent läuft oft mit Administratorrechten. Deshalb gilt:
 
 - winget ist ein App-Alias im Benutzerprofil. Ein Programm, das bereits als dein Benutzer läuft, könnte diesen Alias manipulieren. Das ist eine Eigenschaft von winget selbst.
 - Die EXE ist noch **nicht signiert** (siehe unten).
+- **Signaturschlüssel des Selbst-Updates:** Wer den privaten Schlüssel (GitHub-Secret `UPDATE_SIGNING_KEY`) hat, kann Updates für alle installierten Agenten ausliefern. Gerät er in falsche Hände: neuen Schlüssel erzeugen, Secret ersetzen, neuen öffentlichen Schlüssel in `update-signing-key.pub` committen, neue Version veröffentlichen und **auf allen PCs einmal von Hand installieren** – ältere Versionen vertrauen weiter dem alten Schlüssel ([docs/ota-einrichten.md](docs/ota-einrichten.md)).
 
 ## Smart App Control & Signierung
 
@@ -343,7 +349,8 @@ src/
 ├── tray.rs       Tray-Symbol mit Schnellmenü (Status, installieren, einzeln aktualisieren)
 ├── elevated.rs   Admin-Teil der Oberfläche (eine UAC-Abfrage für Chocolatey/Windows Update)
 ├── restore.rs    Wiederherstellungspunkt vor Updates mit Adminrechten
-├── selfupdate.rs Agent-Update über die GitHub CLI (Prüfen, Laden, Prüfsumme, Installieren)
+├── selfupdate.rs Agent-Update: Prüfen, Laden, Installieren (Klick, `self-update`, geplanter Task)
+├── ota.rs        Signiertes Manifest (Ed25519), Wahl x64/ARM64, Laden über curl.exe
 ├── autostart.rs  „Mit Windows starten“ über den Run-Schlüssel (HKCU)
 ├── apps.rs       Gemeinsame Paketliste aus winget + Chocolatey, Duplikat-Erkennung
 ├── winget.rs     winget aufrufen und Tabellenausgabe parsen

@@ -1,7 +1,8 @@
 # Baut update-agent.exe in der Cloud (Windows-Runner).
 # Ergebnis jedes Pushs: Download unter "Actions" -> Lauf -> Artifacts.
-# Bei einem Tag (z. B. v0.2.0) wird zusätzlich ein (privates) GitHub-Release erstellt –
-# darüber wird der Agent auf andere PCs verteilt (siehe README, "Auf andere PCs verteilen").
+# Bei einem Tag (z. B. v0.5.0) wird zusätzlich ein GitHub-Release erstellt – mit beiden EXE-Dateien
+# (x64, ARM64) und dem signierten Manifest, über das sich installierte Agenten selbst aktualisieren
+# (siehe docs/ota-einrichten.md und README, "Auf andere PCs verteilen").
 name: Build
 
 on:
@@ -26,8 +27,16 @@ jobs:
       - name: Tests
         run: cargo test --release
 
-      - name: Build
+      - name: Build (x64)
         run: cargo build --release
+
+      - name: Build (ARM64)
+        shell: pwsh
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+          cargo build --release --target aarch64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "ARM64-Build fehlgeschlagen" }
+          Copy-Item target/aarch64-pc-windows-msvc/release/update-agent.exe target/release/update-agent-arm64.exe
 
       - name: Tag passt zur Version in Cargo.toml?
         if: startsWith(github.ref, 'refs/tags/v')
@@ -55,12 +64,15 @@ jobs:
 
       # Platz für späteres Signieren mit eigenem Zertifikat (signtool / Cloud-Signing des Anbieters).
 
-      - name: Prüfsumme
+      # Die .sha256-Dateien braucht auch noch das Selbst-Update der Versionen bis 0.4.x.
+      - name: Prüfsummen
         shell: pwsh
         run: |
-          $hash = (Get-FileHash target/release/update-agent.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  update-agent.exe" | Out-File -Encoding ascii -NoNewline target/release/update-agent.exe.sha256
-          "SHA256: $hash"
+          foreach ($name in "update-agent.exe", "update-agent-arm64.exe") {
+            $hash = (Get-FileHash "target/release/$name" -Algorithm SHA256).Hash.ToLower()
+            "$hash  $name" | Out-File -Encoding ascii -NoNewline "target/release/$name.sha256"
+            "$name SHA256: $hash"
+          }
 
       - name: EXE hochladen
         uses: actions/upload-artifact@v4
@@ -69,9 +81,31 @@ jobs:
           path: |
             target/release/update-agent.exe
             target/release/update-agent.exe.sha256
+            target/release/update-agent-arm64.exe
+            target/release/update-agent-arm64.exe.sha256
+
+      # Signiertes Manifest für das Selbst-Update. Der private Schlüssel liegt nur im Secret;
+      # ohne ihn wird kein Release erstellt. Die Prüfung nutzt den in die EXE eingebauten
+      # öffentlichen Schlüssel – passt er nicht, bricht das Release hier ab statt bei den Nutzern.
+      - name: Manifest erzeugen und signieren
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if (-not $env:UPDATE_SIGNING_KEY) { throw "Secret UPDATE_SIGNING_KEY fehlt – siehe docs/ota-einrichten.md" }
+          $exe = "target/release/update-agent.exe"
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          & $exe make-manifest --exe "x64=target/release/update-agent.exe" --exe "arm64=target/release/update-agent-arm64.exe" --version $version --notes release-notes.md --out manifest.json
+          if ($LASTEXITCODE -ne 0) { throw "make-manifest fehlgeschlagen" }
+          & $exe sign-manifest --in manifest.json --out manifest.sig
+          if ($LASTEXITCODE -ne 0) { throw "sign-manifest fehlgeschlagen" }
+          & $exe verify-manifest --in manifest.json --sig manifest.sig
+          if ($LASTEXITCODE -ne 0) { throw "verify-manifest fehlgeschlagen – passt update-signing-key.pub zum Secret?" }
+          Get-Content manifest.json
 
       - name: Release erstellen
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" target/release/update-agent.exe target/release/update-agent.exe.sha256 --title "Update-Agent ${{ github.ref_name }}" --notes-file release-notes.md
+        run: gh release create "${{ github.ref_name }}" target/release/update-agent.exe target/release/update-agent.exe.sha256 target/release/update-agent-arm64.exe target/release/update-agent-arm64.exe.sha256 manifest.json manifest.sig --title "Update-Agent ${{ github.ref_name }}" --notes-file release-notes.md
