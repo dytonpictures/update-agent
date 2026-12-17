@@ -14,7 +14,10 @@ fn schtasks(args: &[&str]) -> Result<String> {
     let out = sys::output(&mut cmd, sys::MINUTE, "schtasks")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        bail!("schtasks ist fehlgeschlagen (als Administrator ausführen?): {}", err.trim());
+        bail!(
+            "schtasks ist fehlgeschlagen (als Administrator ausführen?): {}",
+            err.trim()
+        );
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -39,7 +42,9 @@ pub fn create_for(exe: &std::path::Path, time: &str, day: Option<&str>) -> Resul
         );
     }
     let action = format!("\"{}\" update --yes", exe.display());
-    let mut args = vec!["/Create", "/TN", TASK_NAME, "/TR", &action, "/ST", time, "/RL", "HIGHEST", "/F"];
+    let mut args = vec![
+        "/Create", "/TN", TASK_NAME, "/TR", &action, "/ST", time, "/RL", "HIGHEST", "/F",
+    ];
     match day {
         Some(d) => args.extend(["/SC", "WEEKLY", "/D", d]),
         None => args.extend(["/SC", "DAILY"]),

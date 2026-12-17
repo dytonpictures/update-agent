@@ -38,6 +38,21 @@ jobs:
             throw "Tag ${{ github.ref_name }} passt nicht zur Version $version in Cargo.toml"
           }
 
+      # Die Release-Notizen zeigt der Agent nach dem Update unter "Was ist neu?" – daher aus
+      # CHANGELOG.md (Abschnitt "## <Version>") statt automatisch erzeugt. Fehlt er: abbrechen.
+      - name: Release-Notizen aus CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          $text = (Get-Content CHANGELOG.md -Raw -Encoding utf8) -replace "`r`n", "`n"
+          $m = [regex]::Match($text, "(?ms)^## \[?$([regex]::Escape($version))\]?[^\n]*\n(.*?)(?=^## |\z)")
+          if (-not $m.Success -or -not $m.Groups[1].Value.Trim()) {
+            throw "CHANGELOG.md hat keinen Abschnitt '## $version'"
+          }
+          $m.Groups[1].Value.Trim() | Out-File -Encoding utf8 release-notes.md
+          Get-Content release-notes.md
+
       # Platz für späteres Signieren mit eigenem Zertifikat (signtool / Cloud-Signing des Anbieters).
 
       - name: Prüfsumme
@@ -59,4 +74,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" target/release/update-agent.exe target/release/update-agent.exe.sha256 --generate-notes
+        run: gh release create "${{ github.ref_name }}" target/release/update-agent.exe target/release/update-agent.exe.sha256 --title "Update-Agent ${{ github.ref_name }}" --notes-file release-notes.md

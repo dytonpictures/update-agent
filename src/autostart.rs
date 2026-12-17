@@ -25,6 +25,10 @@ pub fn set(enabled: bool) -> Result<()> {
 
 /// Wie [`set`], aber für eine bestimmte EXE (z. B. die gerade installierte).
 pub fn set_for(exe: &std::path::Path, enabled: bool) -> Result<()> {
+    // Nichts eingetragen = nichts zu löschen ("reg delete" würde sonst einen Fehler melden).
+    if !enabled && !is_enabled() {
+        return Ok(());
+    }
     let ok = if enabled {
         let cmd = format!("\"{}\" gui --tray", exe.display());
         reg(&["add", KEY, "/v", VALUE, "/t", "REG_SZ", "/d", &cmd, "/f"])?

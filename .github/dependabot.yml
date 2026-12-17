@@ -1,0 +1,20 @@
+# Wöchentliche Pull Requests für Updates der Rust-Abhängigkeiten und der GitHub Actions.
+# Sicherheits-Updates kommen zusätzlich sofort, wenn "Dependabot security updates"
+# in den Repository-Einstellungen aktiviert ist.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      egui:
+        patterns: ["egui*", "eframe", "epaint*", "emath", "ecolor"]
+      sonstige:
+        patterns: ["*"]
+        exclude-patterns: ["egui*", "eframe", "epaint*", "emath", "ecolor"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

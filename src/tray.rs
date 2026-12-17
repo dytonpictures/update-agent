@@ -29,6 +29,7 @@ enum Action {
     InstallAll,
     InstallApps,
     InstallOne(String),
+    UpdateAgent,
     Reboot,
     Quit,
 }
@@ -42,6 +43,7 @@ struct Tray {
     single_items: Vec<MenuItem>,
     search: MenuItem,
     reboot: MenuItem,
+    agent: MenuItem,
     actions: HashMap<MenuId, Action>,
     env: Env,
     last_sig: String,
@@ -50,6 +52,19 @@ struct Tray {
 
 thread_local! {
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
+    /// Angeklickte Menü-Aktionen, die nach dem muda-Ereignis ausgeführt werden.
+    static PENDING: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Führt vorgemerkte Menü-Aktionen aus – außerhalb des muda-Ereignisses.
+fn run_pending() {
+    let actions: Vec<Action> = PENDING.with(|p| p.borrow_mut().drain(..).collect());
+    for action in actions {
+        let env = TRAY.with(|t| t.borrow().as_ref().map(|t| t.env.clone()));
+        if let Some(env) = env {
+            perform(action, &env);
+        }
+    }
 }
 
 /// Ist das Tray-Symbol aktiv?
@@ -70,6 +85,7 @@ pub fn install(env: Env) -> anyhow::Result<()> {
     let single = Submenu::new("Einzeln aktualisieren", true);
     let search = MenuItem::new("Nach Updates suchen", true, None);
     let reboot = MenuItem::new("Neu starten (Updates abschließen)", false, None);
+    let agent = MenuItem::new(format!("Update-Agent {}", crate::installer::VERSION), false, None);
     let open = MenuItem::new("Fenster öffnen", true, None);
     let quit = MenuItem::new("Beenden", true, None);
 
@@ -82,6 +98,7 @@ pub fn install(env: Env) -> anyhow::Result<()> {
         &single,
         &search,
         &PredefinedMenuItem::separator(),
+        &agent,
         &reboot,
         &open,
         &PredefinedMenuItem::separator(),
@@ -93,6 +110,7 @@ pub fn install(env: Env) -> anyhow::Result<()> {
         (apps_only.id().clone(), Action::InstallApps),
         (search.id().clone(), Action::Search),
         (reboot.id().clone(), Action::Reboot),
+        (agent.id().clone(), Action::UpdateAgent),
         (open.id().clone(), Action::Open),
         (quit.id().clone(), Action::Quit),
     ]);
@@ -119,15 +137,15 @@ pub fn install(env: Env) -> anyhow::Result<()> {
         }
     }));
 
-    // Menü-Klicks: Aktion nachschlagen und ausführen.
+    // Menü-Klicks: Aktion nur vormerken und gleich danach ausführen.
+    // muda ruft diesen Handler auf, während der angeklickte Eintrag noch ausgeliehen ist
+    // (`item.borrow_mut()`). Würden wir hier das Menü ändern oder verwerfen (z. B. "Beenden"),
+    // gäbe es "RefCell already borrowed" in einer Funktion ohne Unwind – der Prozess bricht ab.
     MenuEvent::set_event_handler(Some(|e: MenuEvent| {
-        let found = TRAY.with(|t| {
-            t.borrow()
-                .as_ref()
-                .and_then(|t| t.actions.get(&e.id).cloned().map(|a| (a, t.env.clone())))
-        });
-        if let Some((action, env)) = found {
-            perform(action, &env);
+        let action = TRAY.with(|t| t.borrow().as_ref().and_then(|t| t.actions.get(&e.id).cloned()));
+        if let Some(action) = action {
+            PENDING.with(|p| p.borrow_mut().push(action));
+            timer::once(10, run_pending);
         }
     }));
 
@@ -141,6 +159,7 @@ pub fn install(env: Env) -> anyhow::Result<()> {
             single_items: Vec::new(),
             search,
             reboot,
+            agent,
             actions,
             env,
             last_sig: String::new(),
@@ -148,7 +167,11 @@ pub fn install(env: Env) -> anyhow::Result<()> {
         })
     });
 
-    timer::start(1000, refresh);
+    // Sekündlicher Abgleich; holt zur Sicherheit auch Vorgemerktes nach, falls der Einmal-Timer fehlte.
+    timer::start(1000, || {
+        run_pending();
+        refresh();
+    });
     refresh();
     Ok(())
 }
@@ -177,6 +200,9 @@ fn perform(action: Action, env: &Env) {
         Action::InstallOne(id) => {
             gui::start_job(s, ctx, admin, move |s, c, a| gui::install_one(s, c, a, &id));
         }
+        Action::UpdateAgent => {
+            gui::start_job(s, ctx, admin, gui::update_agent);
+        }
         Action::Reboot => {
             let msg = match ps::schedule_reboot(60) {
                 Ok(()) => "Neustart in 1 Minute (abbrechen: shutdown /a)".to_string(),
@@ -185,7 +211,9 @@ fn perform(action: Action, env: &Env) {
             s.lock().unwrap_or_else(PoisonError::into_inner).log(msg);
         }
         Action::Quit if busy => {
-            s.lock().unwrap_or_else(PoisonError::into_inner).log("Bitte warten – es läuft noch eine Aufgabe.");
+            s.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .log("Bitte warten – es läuft noch eine Aufgabe.");
             gui::win::show(env.hwnd);
         }
         Action::Quit => {
@@ -210,7 +238,7 @@ impl Tray {
     fn refresh(&mut self) {
         let admin = self.env.admin;
         // Zustand kurz lesen, dann Sperre wieder freigeben.
-        let (busy, searched, reboot, n_win, pending) = {
+        let (busy, searched, reboot, n_win, pending, agent_update, agent_note) = {
             let g = self.env.s.lock().unwrap_or_else(PoisonError::into_inner);
             let pending: Vec<(String, String, bool)> = g
                 .apps
@@ -231,7 +259,15 @@ impl Tray {
                     )
                 })
                 .collect();
-            (g.busy.clone(), g.searched, g.reboot_pending, g.win.len(), pending)
+            (
+                g.busy.clone(),
+                g.searched,
+                g.reboot_pending,
+                g.win.len(),
+                pending,
+                g.agent_update.as_ref().map(|r| r.version.clone()),
+                g.agent_update_note.clone(),
+            )
         };
 
         let total = pending.len() + n_win;
@@ -247,7 +283,10 @@ impl Tray {
 
         // Labels statt IDs: so fällt auch eine im Fenster geänderte Zielversion auf.
         let labels: Vec<&str> = pending.iter().map(|p| p.1.as_str()).collect();
-        let sig = format!("{status}|{reboot}|{n_win}|{}", labels.join("\u{1f}"));
+        let sig = format!(
+            "{status}|{reboot}|{n_win}|{agent_update:?}|{agent_note:?}|{}",
+            labels.join("\u{1f}")
+        );
         if sig == self.last_sig {
             return;
         }
@@ -264,6 +303,9 @@ impl Tray {
         self.apps_only.set_enabled(idle && installable_apps > 0);
         self.search.set_enabled(idle);
         self.reboot.set_enabled(reboot);
+        let (text, clickable) = agent_menu_text(agent_update.as_deref(), agent_note.as_deref());
+        self.agent.set_text(text);
+        self.agent.set_enabled(idle && clickable);
 
         // Untermenü "Einzeln aktualisieren" neu aufbauen.
         for item in self.single_items.drain(..) {
@@ -276,21 +318,29 @@ impl Tray {
             self.single_items.push(none);
         }
         for (id, label, allowed) in pending.iter() {
-            let label = if *allowed { label.clone() } else { format!("{label}   (Admin nötig)") };
+            let label = if *allowed {
+                label.clone()
+            } else {
+                format!("{label}   (Admin nötig)")
+            };
             let item = MenuItem::new(label, idle && *allowed, None);
             let _ = self.single.append(&item);
             self.actions.insert(item.id().clone(), Action::InstallOne(id.clone()));
             self.single_items.push(item);
         }
-        self.single.set_text(format!("Einzeln aktualisieren ({})", pending.len()));
+        self.single
+            .set_text(format!("Einzeln aktualisieren ({})", pending.len()));
 
         let mut tip = format!("Update-Agent – {status}");
         if reboot {
             tip.push_str(" · Neustart nötig");
         }
+        if let Some(v) = &agent_update {
+            tip.push_str(&format!(" · Agent-Update {v}"));
+        }
         let _ = self.icon.set_tooltip(Some(tip.chars().take(120).collect::<String>()));
 
-        let badge = total > 0 || reboot;
+        let badge = total > 0 || reboot || agent_update.is_some();
         if badge != self.badge {
             self.badge = badge;
             if let Ok(icon) = make_icon(badge) {
@@ -300,8 +350,23 @@ impl Tray {
     }
 }
 
+/// Text und Klickbarkeit des Agent-Update-Eintrags – immer sagen, woran man ist.
+fn agent_menu_text(update: Option<&str>, note: Option<&str>) -> (String, bool) {
+    match (update, note) {
+        (Some(v), _) => (format!("Agent auf Version {v} aktualisieren"), true),
+        (None, Some(n)) if n == crate::selfupdate::GH_HINT => {
+            ("Agent-Updates: GitHub CLI fehlt oder nicht angemeldet".into(), false)
+        }
+        (None, Some(_)) => ("Agent-Update-Prüfung fehlgeschlagen (Details im Fenster)".into(), false),
+        (None, None) => (
+            format!("Update-Agent ist aktuell ({})", crate::installer::VERSION),
+            false,
+        ),
+    }
+}
+
 fn make_icon(badge: bool) -> anyhow::Result<tray_icon::Icon> {
-    Ok(tray_icon::Icon::from_rgba(gui::icon_rgba(32, badge), 32, 32)?)
+    Ok(tray_icon::Icon::from_rgba(crate::icon::rgba(32, badge), 32, 32)?)
 }
 
 /// Thread-Timer auf dem Haupt-Thread (wird von dessen Nachrichtenschleife ausgeführt).
@@ -317,6 +382,12 @@ mod timer {
 
     thread_local! {
         static CALLBACK: Cell<Option<fn()>> = const { Cell::new(None) };
+        static ONCE: Cell<Option<fn()>> = const { Cell::new(None) };
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn KillTimer(hwnd: isize, id: usize) -> i32;
     }
 
     unsafe extern "system" fn on_timer(_: isize, _: u32, _: usize, _: u32) {
@@ -325,10 +396,60 @@ mod timer {
         }
     }
 
+    unsafe extern "system" fn on_once(_: isize, _: u32, id: usize, _: u32) {
+        KillTimer(0, id);
+        if let Some(f) = ONCE.with(Cell::get) {
+            f();
+        }
+    }
+
+    /// Wiederholender Timer.
     pub fn start(ms: u32, f: fn()) {
         CALLBACK.with(|c| c.set(Some(f)));
         unsafe {
             SetTimer(0, 0, ms, Some(on_timer));
         }
+    }
+
+    /// Einmaliger Timer: `f` läuft aus der Nachrichtenschleife, also NACH dem aktuellen Ereignis.
+    pub fn once(ms: u32, f: fn()) {
+        ONCE.with(|c| c.set(Some(f)));
+        unsafe {
+            SetTimer(0, 0, ms, Some(on_once));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::selfupdate::GH_HINT;
+
+    #[test]
+    fn agent_menu_text_tells_what_is_going_on() {
+        let v = crate::installer::VERSION;
+        assert_eq!(
+            agent_menu_text(Some("9.9.9"), None),
+            ("Agent auf Version 9.9.9 aktualisieren".to_string(), true)
+        );
+        assert_eq!(
+            agent_menu_text(None, None),
+            (format!("Update-Agent ist aktuell ({v})"), false)
+        );
+        assert_eq!(
+            agent_menu_text(None, Some(GH_HINT)),
+            (
+                "Agent-Updates: GitHub CLI fehlt oder nicht angemeldet".to_string(),
+                false
+            )
+        );
+        // Offline, kein Repo-Zugriff, Admin – NICHT als "gh fehlt" ausgeben.
+        assert_eq!(
+            agent_menu_text(None, Some("Agent-Update konnte nicht geprüft werden: offline")),
+            (
+                "Agent-Update-Prüfung fehlgeschlagen (Details im Fenster)".to_string(),
+                false
+            )
+        );
     }
 }

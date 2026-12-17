@@ -3,11 +3,14 @@ mod autostart;
 mod choco;
 mod elevated;
 mod gui;
+mod icon;
 mod installer;
 mod notify;
 mod office;
 mod ps;
+mod restore;
 mod schedule;
+mod selfupdate;
 mod store;
 mod sys;
 mod tray;
@@ -21,7 +24,11 @@ use std::process::ExitCode;
 use store::{log, Config};
 
 #[derive(Parser)]
-#[command(name = "update-agent", version, about = "Einfacher Update-Agent für Windows- und Programm-Updates")]
+#[command(
+    name = "update-agent",
+    version,
+    about = "Einfacher Update-Agent für Windows- und Programm-Updates"
+)]
 struct Cli {
     /// Ohne Befehl startet die grafische Oberfläche.
     #[command(subcommand)]
@@ -98,6 +105,9 @@ enum Cmd {
         /// Keine Startmenü-Verknüpfung anlegen
         #[arg(long)]
         no_start_menu: bool,
+        /// Keine Verknüpfung auf dem Desktop anlegen
+        #[arg(long)]
+        no_desktop: bool,
         /// Updates automatisch installieren um diese Uhrzeit (HH:MM)
         #[arg(long, value_name = "HH:MM")]
         schedule: Option<String>,
@@ -107,6 +117,12 @@ enum Cmd {
         /// Danach die Oberfläche starten
         #[arg(long)]
         launch: bool,
+        /// (intern) Diesen Prozess nicht beenden – der Aufrufer eines Selbst-Updates
+        #[arg(long, hide = true)]
+        keep_pid: Option<u32>,
+        /// (intern) Autostart (HKCU) dem Aufrufer überlassen
+        #[arg(long, hide = true)]
+        skip_user: bool,
     },
     /// Vom PC entfernen (Konfiguration und Log bleiben, außer mit --purge)
     Uninstall {
@@ -119,9 +135,36 @@ enum Cmd {
         /// (intern) Diesen Prozess nicht beenden – das Fenster, das die Deinstallation auslöst
         #[arg(long, hide = true)]
         keep_pid: Option<u32>,
+        /// (intern) Autostart, Benachrichtigungs-ID und Profilordner dem Aufrufer überlassen
+        #[arg(long, hide = true)]
+        skip_user: bool,
     },
     /// Testbenachrichtigung anzeigen
     TestNotification,
+    /// (intern) Geprüfte neue Version installieren – läuft in der installierten Kopie mit Adminrechten
+    #[command(hide = true)]
+    InstallVerified {
+        #[arg(long)]
+        from: std::path::PathBuf,
+        #[arg(long)]
+        sha256: String,
+        #[arg(long)]
+        autostart: bool,
+        #[arg(long)]
+        no_start_menu: bool,
+        #[arg(long)]
+        no_desktop: bool,
+        #[arg(long)]
+        keep_pid: Option<u32>,
+        #[arg(long)]
+        skip_user: bool,
+    },
+    /// Update-Agent selbst aktualisieren (über die GitHub CLI)
+    SelfUpdate {
+        /// Nur prüfen, nichts installieren
+        #[arg(long)]
+        check: bool,
+    },
     /// (intern) Admin-Teile einer Installation aus der Oberfläche ausführen
     #[command(hide = true)]
     ElevatedInstall {
@@ -200,19 +243,27 @@ fn run(cli: Cli) -> Result<bool> {
             let _lock = sys::WorkLock::try_acquire().context(sys::BUSY_ELSEWHERE)?;
             let up = package(&id, choco);
             println!(">> Installiere {id} {version} über {} ...", up.source.label());
-            let ok = apps::install_version(&up, &version, false)?;
-            log(&format!(
-                "{} [{}] {id} -> {version} (gezielt)",
-                if ok { "OK     " } else { "FEHLER " },
-                up.source.label()
-            ));
-            if ok {
-                println!("Fertig. Tipp: Bei einem Downgrade mit 'update-agent exclude add {id}' verhindern,");
-                println!("dass das nächste Update wieder auf die neueste Version geht.");
-            } else {
-                eprintln!("Installation fehlgeschlagen.");
+            let line = format!("[{}] {id} -> {version} (gezielt)", up.source.label());
+            match apps::install_version(&up, &version, false) {
+                Ok(done) => {
+                    let reboot = done == apps::Installed::RebootRequired;
+                    log(&format!(
+                        "OK      {line}{}",
+                        if reboot { " (Neustart nötig)" } else { "" }
+                    ));
+                    if reboot {
+                        println!("Neustart nötig, um abzuschließen.");
+                    }
+                    println!("Fertig. Tipp: Bei einem Downgrade mit 'update-agent exclude add {id}' verhindern,");
+                    println!("dass das nächste Update wieder auf die neueste Version geht.");
+                    Ok(true)
+                }
+                Err(e) => {
+                    log(&format!("FEHLER  {line} – {e:#}"));
+                    eprintln!("Installation fehlgeschlagen: {e:#}");
+                    Ok(false)
+                }
             }
-            Ok(ok)
         }
         Cmd::Versions { id, choco } => {
             let vs = apps::list_versions(&package(&id, choco))?;
@@ -225,7 +276,12 @@ fn run(cli: Cli) -> Result<bool> {
             Ok(true)
         }
         Cmd::Exclude { action } => exclude(action),
-        Cmd::Schedule { time, day, remove, show } => {
+        Cmd::Schedule {
+            time,
+            day,
+            remove,
+            show,
+        } => {
             if remove {
                 schedule::remove()?;
                 println!("Geplanter Task '{}' entfernt.", schedule::TASK_NAME);
@@ -236,23 +292,71 @@ fn run(cli: Cli) -> Result<bool> {
                 schedule::create(&time, day.as_deref())?;
                 let when = day.map(|d| format!("jeden {d}")).unwrap_or_else(|| "täglich".into());
                 println!("Automatische Updates eingerichtet: {when} um {time}.");
-                println!("Hinweis: Der Task läuft, wenn du angemeldet bist; das Log findest du mit 'update-agent log'.");
+                println!(
+                    "Hinweis: Der Task läuft, wenn du angemeldet bist; das Log findest du mit 'update-agent log'."
+                );
             }
             Ok(true)
         }
-        Cmd::InstallSelf { autostart, no_start_menu, schedule, day, launch } => {
+        Cmd::InstallSelf {
+            autostart,
+            no_start_menu,
+            no_desktop,
+            schedule,
+            day,
+            launch,
+            keep_pid,
+            skip_user,
+        } => {
             let opts = installer::Options {
                 autostart,
                 start_menu: !no_start_menu,
+                desktop: !no_desktop,
                 schedule: schedule.map(|t| (t, day)),
+                keep_pid,
+                skip_user,
             };
             install_self(&opts, launch)
         }
-        Cmd::Uninstall { quiet, purge, keep_pid } => uninstall(quiet, purge, keep_pid),
+        Cmd::Uninstall {
+            quiet,
+            purge,
+            keep_pid,
+            skip_user,
+        } => uninstall(quiet, purge, keep_pid, skip_user),
         Cmd::ElevatedInstall { choco, windows, result } => {
             elevated::run(&choco, windows, &result)?;
             Ok(true)
         }
+        Cmd::InstallVerified {
+            from,
+            sha256,
+            autostart,
+            no_start_menu,
+            no_desktop,
+            keep_pid,
+            skip_user,
+        } => {
+            let opts = installer::Options {
+                autostart,
+                start_menu: !no_start_menu,
+                desktop: !no_desktop,
+                schedule: None,
+                keep_pid,
+                skip_user,
+            };
+            let result = selfupdate::install_verified(&from, &sha256, &opts);
+            match &result {
+                // VERSION wäre hier die alte, prüfende Kopie – die neue meldet sich beim ersten Start selbst.
+                Ok(()) => log(&format!(
+                    "Agent-Update geprüft und installiert (bisher Version {}).",
+                    installer::VERSION
+                )),
+                Err(e) => log(&format!("Agent-Update abgebrochen: {e:#}")),
+            }
+            result.map(|_| true)
+        }
+        Cmd::SelfUpdate { check } => self_update(check),
         Cmd::TestNotification => {
             notify::test()?;
             println!("Testbenachrichtigung gesendet.");
@@ -292,9 +396,19 @@ fn check(scope: Scope) -> Result<bool> {
             println!("  Alles aktuell.");
         }
         for u in &found.upgrades {
-            let mark = if cfg.is_excluded(&u.id) { "  [ausgeschlossen]" } else { "" };
+            let mark = if cfg.is_excluded(&u.id) {
+                "  [ausgeschlossen]"
+            } else {
+                ""
+            };
             let arrow = apps::arrow(&u.version, &u.available);
-            println!("  {:<40} {} {arrow} {}{}", trunc(&u.name, 40), u.version, u.available, mark);
+            println!(
+                "  {:<40} {} {arrow} {}{}",
+                trunc(&u.name, 40),
+                u.version,
+                u.available,
+                mark
+            );
             println!("  {:<40} ({}: {})", "", u.source.label(), u.id);
         }
         println!();
@@ -329,7 +443,10 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
         do_windows = false;
     }
     let mut all_ok = true;
-    log(&format!("Update gestartet (apps={}, windows={do_windows})", scope.apps()));
+    log(&format!(
+        "Update gestartet (apps={}, windows={do_windows})",
+        scope.apps()
+    ));
 
     // --- Programme ---
     let apps: Vec<apps::Upgrade> = if scope.apps() {
@@ -362,7 +479,13 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
         }
         for u in &apps {
             let arrow = apps::arrow(&u.version, &u.available);
-            println!("  {} ({} {arrow} {}) [{}]", u.name, u.version, u.available, u.source.label());
+            println!(
+                "  {} ({} {arrow} {}) [{}]",
+                u.name,
+                u.version,
+                u.available,
+                u.source.label()
+            );
         }
         println!();
     }
@@ -397,21 +520,32 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
         log(sys::BUSY_ELSEWHERE);
         bail!(sys::BUSY_ELSEWHERE);
     };
-
-    for u in &apps {
-        println!("\n>> Aktualisiere {} ...", u.name);
-        let src = u.source.label();
-        match apps::upgrade(u, false) {
-            Ok(true) => log(&format!("OK      [{src}] {} {} -> {}", u.id, u.version, u.available)),
-            Ok(false) | Err(_) => {
-                all_ok = false;
-                eprintln!("   Update von {} fehlgeschlagen.", u.id);
-                log(&format!("FEHLER  [{src}] {} {} -> {}", u.id, u.version, u.available));
-            }
+    if admin {
+        if let Some(msg) = restore::before_updates(&cfg) {
+            println!("{msg}");
+            log(&msg);
         }
     }
 
     let mut needs_reboot = false;
+    for u in &apps {
+        println!("\n>> Aktualisiere {} ...", u.name);
+        let line = format!("[{}] {} {} -> {}", u.source.label(), u.id, u.version, u.available);
+        match apps::upgrade(u, false) {
+            Ok(apps::Installed::Done) => log(&format!("OK      {line}")),
+            Ok(apps::Installed::RebootRequired) => {
+                needs_reboot = true;
+                println!("   Neustart nötig, um abzuschließen.");
+                log(&format!("OK      {line} (Neustart nötig)"));
+            }
+            Err(e) => {
+                all_ok = false;
+                eprintln!("   Update von {} fehlgeschlagen: {e:#}", u.id);
+                log(&format!("FEHLER  {line} – {e:#}"));
+            }
+        }
+    }
+
     if win_count > 0 {
         println!("\n>> Windows-Updates werden heruntergeladen und installiert (kann lange dauern)...");
         let summary = winupdate::install_all()?;
@@ -422,13 +556,22 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
                 all_ok = false;
             }
         }
-        needs_reboot = summary.reboot_required;
+        needs_reboot |= summary.reboot_required;
     }
     needs_reboot |= ps::reboot_pending();
 
     println!();
-    println!("{}", if all_ok { "Fertig – alle Updates erfolgreich." } else { "Fertig – einige Updates sind fehlgeschlagen (siehe 'update-agent log')." });
-    log(&format!("Update beendet (erfolgreich={all_ok}, neustart_noetig={needs_reboot})"));
+    println!(
+        "{}",
+        if all_ok {
+            "Fertig – alle Updates erfolgreich."
+        } else {
+            "Fertig – einige Updates sind fehlgeschlagen (siehe 'update-agent log')."
+        }
+    );
+    log(&format!(
+        "Update beendet (erfolgreich={all_ok}, neustart_noetig={needs_reboot})"
+    ));
 
     if needs_reboot {
         if reboot {
@@ -477,17 +620,31 @@ fn install_self(opts: &installer::Options, launch: bool) -> Result<bool> {
         println!("Installiert: {} (Version {})", dst.display(), installer::VERSION);
     } else {
         println!("Administratorrechte werden angefordert …");
-        let code = installer::run_elevated(&opts.to_args())?;
+        // Admin-Teil ohne Benutzerbezogenes – den Autostart setzen wir hier als der eigentliche Benutzer.
+        let elevated = installer::Options {
+            skip_user: true,
+            ..opts.clone()
+        };
+        let code = installer::run_elevated(&elevated.to_args())?;
         if code != 0 {
             bail!("Installation fehlgeschlagen (Code {code}) – Details mit 'update-agent log'.");
         }
-        println!("Installiert: {} (Version {})", sys::installed_exe().display(), installer::VERSION);
+        opts.apply_user_parts()
+            .context("Autostart konnte nicht eingerichtet werden")?;
+        println!(
+            "Installiert: {} (Version {})",
+            sys::installed_exe().display(),
+            installer::VERSION
+        );
     }
     if opts.autostart {
         println!("  • startet mit Windows im Infobereich");
     }
     if let Some((t, d)) = &opts.schedule {
-        println!("  • installiert Updates automatisch {} um {t}", d.as_deref().unwrap_or("täglich"));
+        println!(
+            "  • installiert Updates automatisch {} um {t}",
+            d.as_deref().unwrap_or("täglich")
+        );
     }
     if launch {
         installer::launch_installed()?;
@@ -496,7 +653,7 @@ fn install_self(opts: &installer::Options, launch: bool) -> Result<bool> {
 }
 
 /// Entfernt den Agenten von diesem PC.
-fn uninstall(quiet: bool, purge: bool, keep_pid: Option<u32>) -> Result<bool> {
+fn uninstall(quiet: bool, purge: bool, keep_pid: Option<u32>, skip_user: bool) -> Result<bool> {
     if installer::installed_version().is_none() && !quiet {
         println!("Update-Agent ist auf diesem PC nicht installiert.");
         return Ok(true);
@@ -506,19 +663,31 @@ fn uninstall(quiet: bool, purge: bool, keep_pid: Option<u32>) -> Result<bool> {
         return Ok(true);
     }
     if ps::is_admin() {
-        installer::uninstall(purge, keep_pid)?;
+        installer::uninstall(purge, keep_pid, !skip_user)?;
     } else {
         println!("Administratorrechte werden angefordert …");
-        let mut args = vec!["uninstall".to_string(), "--quiet".to_string()];
+        // Admin-Teil nur für das Rechnerweite; Benutzerbezogenes danach hier als eigentlicher Benutzer.
+        let mut args = vec![
+            "uninstall".to_string(),
+            "--quiet".to_string(),
+            "--skip-user".to_string(),
+        ];
         if purge {
             args.push("--purge".into());
         }
         let code = installer::run_elevated(&args)?;
+        let user_errors = installer::remove_user_parts(purge);
         if code != 0 {
-            bail!("Deinstallation fehlgeschlagen (Code {code}).");
+            bail!("Deinstallation unvollständig (Code {code}) – Details mit 'update-agent log'.");
+        }
+        if !user_errors.is_empty() {
+            bail!("Deinstallation unvollständig – {}", user_errors.join("; "));
         }
     }
-    println!("Update-Agent wurde entfernt{}.", if purge { " (inkl. Konfiguration und Log)" } else { "" });
+    println!(
+        "Update-Agent wurde entfernt{}.",
+        if purge { " (inkl. Konfiguration und Log)" } else { "" }
+    );
     Ok(true)
 }
 
@@ -534,7 +703,11 @@ fn package(id: &str, choco: bool) -> apps::Upgrade {
     };
     apps::Upgrade {
         name: id.to_string(),
-        id: if is_office { office::ID.to_string() } else { id.to_string() },
+        id: if is_office {
+            office::ID.to_string()
+        } else {
+            id.to_string()
+        },
         version: String::new(),
         available: String::new(),
         source,
@@ -566,4 +739,41 @@ fn trunc(s: &str, max: usize) -> String {
     } else {
         s.chars().take(max - 1).collect::<String>() + "…"
     }
+}
+
+/// Agent-Update prüfen und (ohne `check_only`) installieren.
+fn self_update(check_only: bool) -> Result<bool> {
+    use selfupdate::Check;
+    if !sys::running_installed() {
+        println!(
+            "Selbst-Update nur für die installierte Version ({}).",
+            sys::installed_exe().display()
+        );
+        return Ok(true);
+    }
+    match selfupdate::check() {
+        Check::UpToDate => println!("Aktuell (Version {}).", installer::VERSION),
+        Check::GhMissing | Check::NotLoggedIn => println!("{}", selfupdate::GH_HINT),
+        Check::Failed(e) => bail!("Agent-Update konnte nicht geprüft werden: {e}"),
+        Check::Available(r) if check_only => {
+            println!(
+                "Neue Version {} verfügbar (installiert: {}) – installieren mit: update-agent self-update",
+                r.version,
+                installer::VERSION
+            );
+        }
+        Check::Available(r) => {
+            // Die Neuinstallation beendet andere Agent-Prozesse – nie während einer laufenden Installation.
+            let Some(_lock) = sys::WorkLock::try_acquire() else {
+                bail!(sys::BUSY_ELSEWHERE);
+            };
+            println!("Lade Version {} …", r.version);
+            let exe = selfupdate::download(&r)?;
+            println!("Prüfsumme stimmt. Administratorrechte werden angefordert …");
+            selfupdate::install(&exe)?;
+            log(&format!("Agent aktualisiert: {} -> {}", installer::VERSION, r.version));
+            println!("Update-Agent wurde auf Version {} aktualisiert.", r.version);
+        }
+    }
+    Ok(true)
 }

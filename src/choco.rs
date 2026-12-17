@@ -1,9 +1,9 @@
 //! Programm-Updates über Chocolatey (nur wenn installiert).
 
-use crate::apps::{Source, Upgrade};
+use crate::apps::{Installed, Source, Upgrade};
 use crate::ps::CREATE_NO_WINDOW;
 use crate::sys;
-use anyhow::Result;
+use anyhow::{bail, Result};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,26 +28,46 @@ pub fn exe() -> Option<PathBuf> {
 
 /// Liest eine systemweite Umgebungsvariable direkt aus der Registry (HKLM).
 fn machine_env(name: &str) -> Option<String> {
-    sys::reg_value(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment", name)
+    sys::reg_value(
+        r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        name,
+    )
 }
 
 #[cfg(test)]
 use crate::sys::parse_reg_value;
 
-fn run(exe: &Path, args: &[&str], quiet: bool, timeout: Duration) -> Result<Option<i32>> {
+/// Führt choco aus; gibt Exit-Code und (nur im stillen Modus) die Ausgabe zurück.
+fn run(exe: &Path, args: &[&str], quiet: bool, timeout: Duration) -> Result<(Option<i32>, String)> {
     let mut cmd = Command::new(exe);
     cmd.args(args);
     if quiet {
         cmd.creation_flags(CREATE_NO_WINDOW);
-        Ok(sys::output(&mut cmd, timeout, "choco")?.status.code())
+        let out = sys::output(&mut cmd, timeout, "choco")?;
+        Ok((out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()))
     } else {
-        Ok(sys::status(&mut cmd, timeout, "choco")?.code())
+        Ok((sys::status(&mut cmd, timeout, "choco")?.code(), String::new()))
     }
 }
 
-/// Exit-Codes 1641/3010 bedeuten "erfolgreich, Neustart nötig".
-fn succeeded(code: Option<i32>) -> bool {
-    matches!(code, Some(0 | 1641 | 3010))
+/// Letzte Zeile, die mit `ERROR:` beginnt (ohne Präfix) – Chocolateys eigener Fehlergrund.
+pub fn last_error_line(text: &str) -> Option<String> {
+    text.lines()
+        .rev()
+        .filter_map(|l| l.trim().strip_prefix("ERROR:"))
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(String::from)
+}
+
+/// Exit-Code einordnen. 1641/3010 bedeuten "erfolgreich, Neustart nötig".
+pub fn outcome(code: Option<i32>, output: &str) -> Result<Installed> {
+    match code {
+        Some(0) => Ok(Installed::Done),
+        Some(1641 | 3010) => Ok(Installed::RebootRequired),
+        Some(c) => bail!(last_error_line(output).unwrap_or_else(|| format!("Chocolatey-Fehlercode {c}"))),
+        None => bail!("Chocolatey wurde abgebrochen (kein Exit-Code)"),
+    }
 }
 
 /// Listet veraltete Pakete (ohne gesperrte/"gepinnte").
@@ -61,29 +81,44 @@ pub fn list_upgrades(exe: &Path) -> Result<Vec<Upgrade>> {
 }
 
 /// Aktualisiert ein Paket auf die neueste Version.
-pub fn upgrade(exe: &Path, id: &str, quiet: bool) -> Result<bool> {
-    let code = run(exe, &["upgrade", id, "-y", "--no-progress"], quiet, INSTALL_TIMEOUT)?;
-    Ok(succeeded(code))
+pub fn upgrade(exe: &Path, id: &str, quiet: bool) -> Result<Installed> {
+    let (code, out) = run(exe, &["upgrade", id, "-y", "--no-progress"], quiet, INSTALL_TIMEOUT)?;
+    outcome(code, &out)
 }
 
 /// Alle Versionen eines Pakets aus den Chocolatey-Quellen.
 pub fn list_versions(exe: &Path, id: &str) -> Result<Vec<String>> {
     let mut cmd = Command::new(exe);
-    cmd.args(["search", id, "--exact", "--all-versions", "--limit-output", "--no-color"])
-        .creation_flags(CREATE_NO_WINDOW);
+    cmd.args([
+        "search",
+        id,
+        "--exact",
+        "--all-versions",
+        "--limit-output",
+        "--no-color",
+    ])
+    .creation_flags(CREATE_NO_WINDOW);
     let out = sys::output(&mut cmd, QUERY_TIMEOUT, "choco")?;
     Ok(parse_versions(&String::from_utf8_lossy(&out.stdout), id))
 }
 
 /// Installiert eine bestimmte Version, auch ältere (`--allow-downgrade`).
-pub fn install_version(exe: &Path, id: &str, version: &str, quiet: bool) -> Result<bool> {
-    let code = run(
+pub fn install_version(exe: &Path, id: &str, version: &str, quiet: bool) -> Result<Installed> {
+    let (code, out) = run(
         exe,
-        &["upgrade", id, "--version", version, "--allow-downgrade", "-y", "--no-progress"],
+        &[
+            "upgrade",
+            id,
+            "--version",
+            version,
+            "--allow-downgrade",
+            "-y",
+            "--no-progress",
+        ],
         quiet,
         INSTALL_TIMEOUT,
     )?;
-    Ok(succeeded(code))
+    outcome(code, &out)
 }
 
 /// Format von `choco search -r --all-versions`: `name|version`
@@ -144,5 +179,26 @@ mod tests {
         assert_eq!(ups[0].id, "firefox");
         assert_eq!(ups[1].available, "3.0.21");
         assert_eq!(ups[1].source, Source::Choco);
+    }
+
+    #[test]
+    fn choco_outcomes() {
+        assert_eq!(outcome(Some(0), "").unwrap(), Installed::Done);
+        assert_eq!(outcome(Some(3010), "").unwrap(), Installed::RebootRequired);
+        assert_eq!(outcome(Some(1641), "").unwrap(), Installed::RebootRequired);
+        let e = outcome(
+            Some(1),
+            "Upgrading vlc\nERROR: Running [\"vlc.exe\"] was not successful. Exit code was '1603'.\nChocolatey upgraded 0/1 packages.\n",
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Running [\"vlc.exe\"] was not successful. Exit code was '1603'."
+        );
+        assert_eq!(outcome(Some(1), "").unwrap_err().to_string(), "Chocolatey-Fehlercode 1");
+        assert_eq!(
+            outcome(None, "").unwrap_err().to_string(),
+            "Chocolatey wurde abgebrochen (kein Exit-Code)"
+        );
     }
 }

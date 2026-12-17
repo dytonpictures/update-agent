@@ -21,7 +21,7 @@ fn ensure_registered() {
         if let Some(dir) = store::log_path().parent() {
             let icon = dir.join("icon.png");
             let _ = std::fs::create_dir_all(dir);
-            let png = png_rgba(64, 64, &crate::gui::icon_rgba(64, false));
+            let png = crate::icon::png_rgba(64, 64, &crate::icon::rgba(64, false));
             if std::fs::write(&icon, png).is_ok() {
                 let _ = crate::sys::reg_set_sz(APP_ID_KEY, "IconUri", &icon.display().to_string());
             }
@@ -50,7 +50,24 @@ pub fn test() -> anyhow::Result<()> {
     .map(|_| ())
 }
 
+/// Absender-ID von Windows PowerShell – immer vorhanden, braucht keine eigene Registrierung.
+pub const POWERSHELL_APP_ID: &str = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe";
+
 fn script(title: &str, body: &str) -> String {
+    script_for(APP_ID, title, body)
+}
+
+/// Skript für die Meldung nach der Deinstallation: ohne eigene App-ID, damit nichts neu registriert wird.
+fn farewell_script(title: &str, body: &str) -> String {
+    script_for(POWERSHELL_APP_ID, title, body)
+}
+
+/// Meldung nach der Deinstallation – registriert NICHTS (sonst blieben Registry-Eintrag und Symbol zurück).
+pub fn farewell(title: &str, body: &str) {
+    let _ = ps::run(&farewell_script(title, body));
+}
+
+fn script_for(app_id: &str, title: &str, body: &str) -> String {
     let xml = format!(
         r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,
         xml_escape(title),
@@ -64,7 +81,7 @@ fn script(title: &str, body: &str) -> String {
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
 $xml.LoadXml('{xml}')
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{APP_ID}').Show([Windows.UI.Notifications.ToastNotification]::new($xml))
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{app_id}').Show([Windows.UI.Notifications.ToastNotification]::new($xml))
 "#
     )
 }
@@ -75,70 +92,6 @@ fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
-}
-
-// ---------------------------------------------------------------------------
-// Minimaler PNG-Encoder (RGBA, unkomprimiert) – für das Benachrichtigungs-Symbol.
-// ---------------------------------------------------------------------------
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
-        }
-    }
-    !crc
-}
-
-fn adler32(data: &[u8]) -> u32 {
-    let (mut a, mut b) = (1u32, 0u32);
-    for &x in data {
-        a = (a + u32::from(x)) % 65521;
-        b = (b + a) % 65521;
-    }
-    (b << 16) | a
-}
-
-fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let mut c = kind.to_vec();
-    c.extend_from_slice(data);
-    out.extend_from_slice(&c);
-    out.extend_from_slice(&crc32(&c).to_be_bytes());
-}
-
-/// RGBA-Pixel (Zeile für Zeile) als PNG-Datei.
-pub fn png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
-    // Rohdaten: pro Zeile ein Filter-Byte (0 = keiner) + Pixel
-    let mut raw = Vec::with_capacity((height * (width * 4 + 1)) as usize);
-    for row in rgba.chunks((width * 4) as usize).take(height as usize) {
-        raw.push(0);
-        raw.extend_from_slice(row);
-    }
-    // zlib mit "stored"-Blöcken (keine Kompression nötig)
-    let mut z = vec![0x78, 0x01];
-    let mut blocks = raw.chunks(65_535).peekable();
-    while let Some(block) = blocks.next() {
-        z.push(u8::from(blocks.peek().is_none()));
-        let len = block.len() as u16;
-        z.extend_from_slice(&len.to_le_bytes());
-        z.extend_from_slice(&(!len).to_le_bytes());
-        z.extend_from_slice(block);
-    }
-    z.extend_from_slice(&adler32(&raw).to_be_bytes());
-
-    let mut ihdr = Vec::new();
-    ihdr.extend_from_slice(&width.to_be_bytes());
-    ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8 Bit, RGBA, Standard-Kompression/Filter, kein Interlace
-
-    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    chunk(&mut png, b"IHDR", &ihdr);
-    chunk(&mut png, b"IDAT", &z);
-    chunk(&mut png, b"IEND", &[]);
-    png
 }
 
 #[cfg(test)]
@@ -157,16 +110,10 @@ mod tests {
     }
 
     #[test]
-    fn checksums_match_reference_values() {
-        assert_eq!(crc32(b"IEND"), 0xAE42_6082);
-        assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
-    }
-
-    #[test]
-    fn png_has_valid_structure() {
-        let png = png_rgba(2, 2, &[255; 16]);
-        assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
-        assert_eq!(&png[12..16], b"IHDR");
-        assert!(png.ends_with(&[0xAE, 0x42, 0x60, 0x82])); // CRC von IEND
+    fn farewell_toast_uses_no_own_registration() {
+        // Nach der Deinstallation darf keine App-ID mehr registriert werden – Absender ist PowerShell.
+        let s = farewell_script("Update-Agent deinstalliert", "Konfiguration und Log wurden behalten.");
+        assert!(s.contains(&format!("CreateToastNotifier('{POWERSHELL_APP_ID}')")));
+        assert!(!s.contains("CreateToastNotifier('UpdateAgent')"));
     }
 }

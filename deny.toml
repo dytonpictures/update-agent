@@ -1,0 +1,49 @@
+# Konfiguration für cargo-deny (läuft in .github/workflows/ci.yml).
+# Lokal: cargo install cargo-deny --locked && cargo deny check
+
+[graph]
+# Der Agent läuft nur unter Windows – Abhängigkeiten anderer Plattformen ignorieren.
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+version = 2
+# Sicherheitslücken (RustSec-Datenbank) führen immer zu einem Fehler.
+# "Nicht mehr gepflegt"-Meldungen nur für direkte Abhängigkeiten – transitive aus egui/eframe
+# können wir nicht selbst austauschen.
+unmaintained = "workspace"
+yanked = "deny"
+ignore = [
+    # Ausnahme nur mit Begründung eintragen, z. B.:
+    # { id = "RUSTSEC-0000-0000", reason = "betrifft nur Funktion X, die wir nicht nutzen" },
+]
+
+[licenses]
+version = 2
+# Eigenes Paket ist nicht veröffentlicht (publish = false) und braucht keine Lizenz.
+private = { ignore = true }
+confidence-threshold = 0.9
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "Zlib",
+    "CC0-1.0",
+    "Unicode-3.0",
+    # Schriften, die egui mitbringt (epaint_default_fonts)
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+
+[bans]
+# egui/wgpu ziehen einige Crates in mehreren Versionen – nur Hinweis, kein Fehler.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+# Nur crates.io – keine Crates aus fremden Registries oder Git-Repositories.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

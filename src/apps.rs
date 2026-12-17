@@ -27,6 +27,14 @@ impl Source {
     }
 }
 
+/// Ergebnis einer erfolgreichen Installation. Ein Fehlschlag ist ein `Err` mit lesbarem Grund.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Installed {
+    Done,
+    /// Installiert, wird aber erst nach einem Neustart wirksam.
+    RebootRequired,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Upgrade {
     pub name: String,
@@ -91,7 +99,7 @@ pub fn find(cfg: &Config) -> Found {
 }
 
 /// Aktualisiert ein Paket über seine Quelle. `quiet` unterdrückt die Konsolenausgabe (GUI).
-pub fn upgrade(u: &Upgrade, quiet: bool) -> Result<bool> {
+pub fn upgrade(u: &Upgrade, quiet: bool) -> Result<Installed> {
     match u.source {
         Source::Winget => winget::upgrade(&u.id, quiet),
         Source::Choco => {
@@ -118,7 +126,7 @@ pub fn list_versions(u: &Upgrade) -> Result<Vec<String>> {
 }
 
 /// Installiert eine bestimmte Version (auch älter = Downgrade).
-pub fn install_version(u: &Upgrade, version: &str, quiet: bool) -> Result<bool> {
+pub fn install_version(u: &Upgrade, version: &str, quiet: bool) -> Result<Installed> {
     match u.source {
         Source::Winget => winget::install_version(&u.id, version, quiet),
         Source::Choco => {
@@ -171,10 +179,7 @@ fn norm(s: &str) -> String {
 /// Heuristik: Ist der winget-Eintrag dasselbe Programm wie das Chocolatey-Paket?
 /// (z. B. winget "Mozilla.Firefox" ~ choco "firefox", "7zip.7zip" ~ "7zip.install")
 pub fn same_package(w: &Upgrade, c: &Upgrade) -> bool {
-    let cid = norm(
-        c.id.trim_end_matches(".install")
-            .trim_end_matches(".portable"),
-    );
+    let cid = norm(c.id.trim_end_matches(".install").trim_end_matches(".portable"));
     if cid.len() < 3 {
         return false;
     }

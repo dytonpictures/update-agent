@@ -21,8 +21,16 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct Options {
     pub autostart: bool,
     pub start_menu: bool,
+    /// Verknüpfung auf dem öffentlichen Desktop (für alle Benutzer)
+    pub desktop: bool,
     /// Geplanter Task: (Uhrzeit HH:MM, Wochentag oder täglich)
     pub schedule: Option<(String, Option<String>)>,
+    /// Diesen Prozess beim Ersetzen nicht beenden (der Aufrufer eines Selbst-Updates).
+    pub keep_pid: Option<u32>,
+    /// Benutzerbezogenes (Autostart in HKCU) NICHT anfassen – das erledigt der Aufrufer ohne
+    /// Adminrechte. Bestätigt jemand die UAC-Abfrage mit einem anderen Admin-Konto, liefe der
+    /// Admin-Teil sonst in dessen Profil.
+    pub skip_user: bool,
 }
 
 impl Default for Options {
@@ -30,12 +38,31 @@ impl Default for Options {
         Self {
             autostart: true,
             start_menu: true,
+            desktop: true,
             schedule: None,
+            keep_pid: None,
+            skip_user: false,
         }
     }
 }
 
 impl Options {
+    /// Optionen, die dem aktuellen Zustand entsprechen (für eine Neuinstallation beim Selbst-Update).
+    /// Der geplante Task bleibt unangetastet – er zeigt auf denselben Pfad.
+    pub fn current() -> Self {
+        Self {
+            autostart: autostart::is_enabled(),
+            start_menu: start_menu_link().exists(),
+            desktop: desktop_link().is_some_and(|l| l.exists()),
+            ..Self::default()
+        }
+    }
+
+    /// Benutzerbezogener Teil der Installation – im Prozess des eigentlichen Benutzers ausführen.
+    pub fn apply_user_parts(&self) -> Result<()> {
+        autostart::set_for(&sys::installed_exe(), self.autostart)
+    }
+
     /// Als Befehlszeilen-Argumente für `install-self` (für die Ausführung mit Adminrechten).
     pub fn to_args(&self) -> Vec<String> {
         let mut a = vec!["install-self".to_string()];
@@ -45,6 +72,9 @@ impl Options {
         if !self.start_menu {
             a.push("--no-start-menu".into());
         }
+        if !self.desktop {
+            a.push("--no-desktop".into());
+        }
         if let Some((time, day)) = &self.schedule {
             a.push("--schedule".into());
             a.push(time.clone());
@@ -53,12 +83,27 @@ impl Options {
                 a.push(d.clone());
             }
         }
+        if let Some(pid) = self.keep_pid {
+            a.push("--keep-pid".into());
+            a.push(pid.to_string());
+        }
+        if self.skip_user {
+            a.push("--skip-user".into());
+        }
         a
     }
 }
 
 fn start_menu_link() -> PathBuf {
     sys::program_data().join(r"Microsoft\Windows\Start Menu\Programs\Update-Agent.lnk")
+}
+
+/// Verknüpfung auf dem öffentlichen Desktop. Den Ordner fragt Windows selbst ab (Known Folder) –
+/// nicht über %PUBLIC%, das jeder Benutzer umbiegen könnte (wir schreiben dort mit Adminrechten).
+fn desktop_link() -> Option<PathBuf> {
+    let dir = ps::run("[Environment]::GetFolderPath('CommonDesktopDirectory')").ok()?;
+    let dir = dir.trim();
+    (!dir.is_empty()).then(|| PathBuf::from(dir).join("Update-Agent.lnk"))
 }
 
 /// Ist der Agent installiert? Dann die installierte Version.
@@ -83,7 +128,17 @@ fn reg_sz(name: &str, value: &str) -> Result<()> {
 }
 
 fn reg_dword(name: &str, value: u32) -> Result<()> {
-    reg(&["add", UNINSTALL_KEY, "/v", name, "/t", "REG_DWORD", "/d", &value.to_string(), "/f"])
+    reg(&[
+        "add",
+        UNINSTALL_KEY,
+        "/v",
+        name,
+        "/t",
+        "REG_DWORD",
+        "/d",
+        &value.to_string(),
+        "/f",
+    ])
 }
 
 /// Beendet andere laufende Instanzen der installierten EXE (z. B. im Tray), außer uns selbst
@@ -100,16 +155,21 @@ fn stop_installed_instances(keep: Option<u32>) {
 
 /// Installiert die laufende EXE. Muss mit Adminrechten laufen.
 pub fn install(opts: &Options) -> Result<PathBuf> {
+    install_from(&std::env::current_exe()?, opts)
+}
+
+/// Installiert `src` (z. B. eine geprüfte neue Version). Muss mit Adminrechten laufen.
+pub fn install_from(src: &Path, opts: &Options) -> Result<PathBuf> {
     if !ps::is_admin() {
         bail!("Installieren braucht Administratorrechte.");
     }
-    let src = std::env::current_exe()?;
+    let src = src.to_path_buf();
     let dir = sys::install_dir();
     let dst = sys::installed_exe();
     std::fs::create_dir_all(&dir).context("Installationsordner konnte nicht angelegt werden")?;
 
     if !sys::same_path(&src, &dst) {
-        stop_installed_instances(None);
+        stop_installed_instances(opts.keep_pid);
         // Eine laufende EXE darf man nicht überschreiben, aber umbenennen.
         let old = dir.join("update-agent.old.exe");
         let _ = std::fs::remove_file(&old);
@@ -141,8 +201,24 @@ pub fn install(opts: &Options) -> Result<PathBuf> {
         let _ = std::fs::remove_file(start_menu_link());
     }
 
+    // Desktop – ein fehlendes Desktop-Symbol ist kein Grund, die Installation abzubrechen.
+    match (desktop_link(), opts.desktop) {
+        (Some(link), true) => {
+            if let Err(e) = create_shortcut(&link, &dst) {
+                store::log(&format!("Desktop-Verknüpfung nicht angelegt: {e:#}"));
+            }
+        }
+        (Some(link), false) => {
+            let _ = std::fs::remove_file(link);
+        }
+        (None, true) => store::log("Desktop-Verknüpfung nicht angelegt: Desktop-Ordner nicht ermittelbar."),
+        (None, false) => {}
+    }
+
     // Autostart (zeigt auf die installierte EXE)
-    autostart::set_for(&dst, opts.autostart)?;
+    if !opts.skip_user {
+        autostart::set_for(&dst, opts.autostart)?;
+    }
 
     // Geplanter Task
     if let Some((time, day)) = &opts.schedule {
@@ -167,47 +243,153 @@ fn create_shortcut(link: &Path, target: &Path) -> Result<()> {
     .context("Startmenü-Verknüpfung konnte nicht angelegt werden")
 }
 
-/// Entfernt den Agenten. Muss mit Adminrechten laufen.
-pub fn uninstall(purge: bool, keep_pid: Option<u32>) -> Result<()> {
+/// Ein Schritt der Deinstallation.
+pub type Step<'a> = Box<dyn FnOnce() -> Result<()> + 'a>;
+
+/// Führt ALLE Schritte aus – ein Fehler hält die übrigen nicht auf. Gibt die Fehler zurück.
+pub fn run_all_steps<'a>(steps: Vec<(&str, Step<'a>)>, mut on_step: impl FnMut(&str)) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (name, step) in steps {
+        on_step(name);
+        if let Err(e) = step() {
+            errors.push(format!("{name}: {e:#}"));
+        }
+    }
+    errors
+}
+
+/// Hintergrundbefehl, der den Programmordner löscht, sobald keine EXE daraus mehr läuft:
+/// bis zu 30 Versuche im Abstand von ~2 Sekunden (ein Fenster, das sich gerade beendet, hält ihn kurz fest).
+pub fn deferred_delete_cmd(dir: &Path) -> String {
+    let d = dir.display();
+    // Wichtig: In cmd gehört bei `if … a & b` auch `b` zum if-Zweig – daher klammern und else nutzen.
+    format!(
+        "for /l %i in (1,1,30) do (rmdir /s /q \"{d}\" 2>nul & if exist \"{d}\" (ping 127.0.0.1 -n 3 >nul) else (exit 0))"
+    )
+}
+
+/// `cmd /c <Löschbefehl>` – mit `raw_arg`, denn Rust würde die Anführungszeichen sonst als `\"`
+/// übergeben, was cmd nicht versteht (der Pfad wäre kaputt und nichts würde gelöscht).
+pub fn deferred_delete_command(dir: &Path) -> Command {
+    let mut cmd = Command::new(sys::system_tool("cmd.exe"));
+    cmd.arg("/c").raw_arg(deferred_delete_cmd(dir));
+    cmd
+}
+
+/// Benutzerbezogener Teil der Deinstallation (HKCU, Profilordner) – im Prozess des eigentlichen
+/// Benutzers ausführen, nicht im Admin-Teil (der könnte zu einem anderen Konto gehören).
+pub fn remove_user_parts(purge: bool) -> Vec<String> {
+    run_all_steps(
+        vec![
+            ("Autostart", Box::new(|| autostart::set(false)) as Step),
+            (
+                "Benachrichtigungs-ID",
+                Box::new(|| {
+                    sys::reg_delete_key(crate::notify::APP_ID_KEY);
+                    Ok(())
+                }),
+            ),
+            (
+                "Konfiguration und Log",
+                Box::new(move || {
+                    if purge {
+                        for d in [store::config_path(), store::log_path()]
+                            .iter()
+                            .filter_map(|p| p.parent())
+                        {
+                            if d.exists() {
+                                std::fs::remove_dir_all(d)
+                                    .with_context(|| format!("{} konnte nicht gelöscht werden", d.display()))?;
+                            }
+                        }
+                    } else {
+                        store::log("Deinstalliert (Konfiguration und Log behalten).");
+                    }
+                    Ok(())
+                }),
+            ),
+        ],
+        |_| {},
+    )
+}
+
+/// Entfernt den Agenten. Muss mit Adminrechten laufen. Mit `user_parts = false` bleiben
+/// Autostart, Benachrichtigungs-ID und Profilordner dem Aufrufer überlassen ([`remove_user_parts`]).
+pub fn uninstall(purge: bool, keep_pid: Option<u32>, user_parts: bool) -> Result<()> {
     if !ps::is_admin() {
         bail!("Deinstallieren braucht Administratorrechte.");
     }
-    if schedule::exists() {
-        schedule::remove()?;
-    }
-    let _ = autostart::set(false);
-    let _ = std::fs::remove_file(start_menu_link());
-    let _ = reg(&["delete", UNINSTALL_KEY, "/f"]);
-    sys::reg_delete_key(crate::notify::APP_ID_KEY);
-    stop_installed_instances(keep_pid);
-
-    if purge {
-        if let Some(d) = store::config_path().parent() {
-            let _ = std::fs::remove_dir_all(d);
-        }
-        if let Some(d) = store::log_path().parent() {
-            let _ = std::fs::remove_dir_all(d);
-        }
-    } else {
-        store::log("Deinstalliert (Konfiguration und Log behalten).");
-    }
-
-    // Programmordner löschen. Läuft die installierte EXE gerade selbst (z. B. aus
-    // "Apps & Features" gestartet), kann sie sich nicht selbst löschen – dann erledigt
-    // das ein kurzer Hintergrundbefehl, nachdem wir beendet sind.
     let dir = sys::install_dir();
-    if sys::running_installed() {
-        let cmd = format!(
-            "ping 127.0.0.1 -n 6 > nul & rmdir /s /q \"{}\"",
-            dir.display()
-        );
-        Command::new(sys::system_tool("cmd.exe"))
-            .args(["/c", &cmd])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .context("Programmordner konnte nicht zum Löschen vorgemerkt werden")?;
-    } else if dir.exists() {
-        std::fs::remove_dir_all(&dir).with_context(|| format!("{} konnte nicht gelöscht werden", dir.display()))?;
+    let mut steps: Vec<(&str, Step)> = vec![
+        (
+            "Geplanter Task",
+            Box::new(|| if schedule::exists() { schedule::remove() } else { Ok(()) }),
+        ),
+        (
+            "Startmenü-Verknüpfung",
+            Box::new(|| {
+                let link = start_menu_link();
+                if link.exists() {
+                    std::fs::remove_file(&link).context("Verknüpfung konnte nicht gelöscht werden")?;
+                }
+                Ok(())
+            }),
+        ),
+        (
+            "Desktop-Verknüpfung",
+            Box::new(|| {
+                if let Some(link) = desktop_link().filter(|l| l.exists()) {
+                    std::fs::remove_file(&link).context("Verknüpfung konnte nicht gelöscht werden")?;
+                }
+                Ok(())
+            }),
+        ),
+        (
+            "Eintrag in Apps & Features",
+            Box::new(|| {
+                if sys::reg_value(UNINSTALL_KEY, "DisplayName").is_some() {
+                    reg(&["delete", UNINSTALL_KEY, "/f"])?;
+                }
+                Ok(())
+            }),
+        ),
+        (
+            "Laufende Instanzen",
+            Box::new(move || {
+                stop_installed_instances(keep_pid);
+                Ok(())
+            }),
+        ),
+    ];
+    let mut user_errors = Vec::new();
+    if user_parts {
+        user_errors = remove_user_parts(purge);
+    }
+    // Programmordner zuletzt. Läuft die installierte EXE gerade selbst (z. B. aus "Apps & Features"
+    // oder dem Fenster), kann sie sich nicht selbst löschen – dann erledigt das ein Hintergrundbefehl,
+    // sobald sie beendet ist.
+    let dir2 = dir.clone();
+    steps.push((
+        "Programmordner",
+        Box::new(move || {
+            if sys::running_installed() {
+                deferred_delete_command(&dir2)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .context("Programmordner konnte nicht zum Löschen vorgemerkt werden")?;
+            } else if dir2.exists() {
+                std::fs::remove_dir_all(&dir2)
+                    .with_context(|| format!("{} konnte nicht gelöscht werden", dir2.display()))?;
+            }
+            Ok(())
+        }),
+    ));
+    let mut errors = run_all_steps(steps, |_| {});
+    errors.extend(user_errors);
+    if !errors.is_empty() {
+        let msg = format!("Deinstallation unvollständig – {}", errors.join("; "));
+        store::log(&msg);
+        bail!(msg);
     }
     Ok(())
 }
@@ -215,13 +397,22 @@ pub fn uninstall(purge: bool, keep_pid: Option<u32>) -> Result<()> {
 /// Startet diese EXE mit den Argumenten neu – mit Adminrechten (UAC-Abfrage) – und wartet.
 /// Gibt den Exit-Code zurück. Fehler, wenn die UAC-Abfrage abgebrochen wurde.
 pub fn run_elevated(args: &[String]) -> Result<i32> {
-    let exe = std::env::current_exe()?.display().to_string().replace('\'', "''");
+    run_elevated_exe(&std::env::current_exe()?, args)
+}
+
+/// Wie [`run_elevated`], aber für eine andere EXE (z. B. eine heruntergeladene neue Version).
+pub fn run_elevated_exe(exe: &Path, args: &[String]) -> Result<i32> {
+    let exe = exe.display().to_string().replace('\'', "''");
     // Start-Process fügt die Argumente nur mit Leerzeichen zusammen – Werte mit
     // Leerzeichen (z. B. Pfade) daher selbst in Anführungszeichen setzen.
     let list = args
         .iter()
         .map(|a| {
-            let a = if a.is_empty() || a.contains(' ') { format!("\"{a}\"") } else { a.clone() };
+            let a = if a.is_empty() || a.contains(' ') {
+                format!("\"{a}\"")
+            } else {
+                a.clone()
+            };
             format!("'{}'", a.replace('\'', "''"))
         })
         .collect::<Vec<_>>()
@@ -260,15 +451,115 @@ mod tests {
         let o = Options {
             autostart: true,
             start_menu: false,
+            desktop: true,
             schedule: Some(("03:00".into(), Some("SUN".into()))),
+            keep_pid: None,
+            skip_user: false,
         };
         assert_eq!(
             o.to_args(),
-            vec!["install-self", "--autostart", "--no-start-menu", "--schedule", "03:00", "--day", "SUN"]
+            vec![
+                "install-self",
+                "--autostart",
+                "--no-start-menu",
+                "--schedule",
+                "03:00",
+                "--day",
+                "SUN"
+            ]
         );
         assert_eq!(
-            Options { autostart: false, ..Default::default() }.to_args(),
+            Options {
+                autostart: false,
+                ..Default::default()
+            }
+            .to_args(),
             vec!["install-self"]
         );
+    }
+
+    #[test]
+    fn keeps_calling_process_alive_on_self_update() {
+        let o = Options {
+            autostart: true,
+            keep_pid: Some(4711),
+            ..Default::default()
+        };
+        assert_eq!(o.to_args(), vec!["install-self", "--autostart", "--keep-pid", "4711"]);
+    }
+
+    #[test]
+    fn uninstall_continues_after_a_failed_step() {
+        let mut done = Vec::new();
+        let errors = run_all_steps(
+            vec![
+                (
+                    "Geplanter Task",
+                    Box::new(|| anyhow::bail!("Zugriff verweigert")) as Step,
+                ),
+                ("Startmenü", Box::new(|| Ok(()))),
+                ("Programmordner", Box::new(|| Ok(()))),
+            ],
+            |name| done.push(name.to_string()),
+        );
+        assert_eq!(done, vec!["Geplanter Task", "Startmenü", "Programmordner"]);
+        assert_eq!(errors, vec!["Geplanter Task: Zugriff verweigert".to_string()]);
+    }
+
+    #[test]
+    fn elevated_part_can_leave_user_settings_to_the_caller() {
+        let o = Options {
+            autostart: true,
+            skip_user: true,
+            ..Default::default()
+        };
+        // Autostart wird trotzdem mitgegeben (für Aufrufe ohne Aufteilung), der Admin-Teil überspringt ihn.
+        assert_eq!(o.to_args(), vec!["install-self", "--autostart", "--skip-user"]);
+    }
+
+    /// Echter Lauf: Eine Datei ist 3 s gesperrt (wie eine noch laufende EXE). Der Befehl muss
+    /// warten und den Ordner danach löschen. Nur ein Temp-Ordner, nichts im Programmordner.
+    #[test]
+    fn deferred_delete_waits_for_locked_file_and_removes_folder() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("update-agent-test-loeschen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let file = dir.join(r"sub\gesperrt.exe");
+        std::fs::write(&file, b"x").unwrap();
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            drop(locked);
+        });
+
+        let start = std::time::Instant::now();
+        // Genau der Befehl, den die Deinstallation startet.
+        let status = deferred_delete_command(&dir).status().unwrap();
+        release.join().unwrap();
+
+        assert!(status.success());
+        assert!(!dir.exists(), "Ordner wurde nicht gelöscht");
+        assert!(
+            start.elapsed() >= std::time::Duration::from_secs(2),
+            "hat nicht gewartet"
+        );
+    }
+
+    #[test]
+    fn desktop_shortcut_can_be_switched_off() {
+        assert!(
+            !Options::default().to_args().contains(&"--no-desktop".to_string()),
+            "Standard: Desktop-Symbol an"
+        );
+        let o = Options {
+            desktop: false,
+            ..Default::default()
+        };
+        assert!(o.to_args().contains(&"--no-desktop".to_string()));
     }
 }

@@ -21,12 +21,24 @@ pub const MINUTE: Duration = Duration::from_secs(60);
 #[repr(C)]
 struct Guid(u32, u16, u16, [u8; 8]);
 
-const FOLDERID_PROGRAM_DATA: Guid =
-    Guid(0x62AB5D82, 0xFDC1, 0x4DC3, [0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97]);
-const FOLDERID_LOCAL_APP_DATA: Guid =
-    Guid(0xF1B32785, 0x6FBA, 0x4FCF, [0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91]);
-const FOLDERID_PROGRAM_FILES: Guid =
-    Guid(0x905E63B6, 0xC1BF, 0x494E, [0xB2, 0x9C, 0x65, 0xB7, 0x32, 0xD3, 0xD2, 0x1A]);
+const FOLDERID_PROGRAM_DATA: Guid = Guid(
+    0x62AB5D82,
+    0xFDC1,
+    0x4DC3,
+    [0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97],
+);
+const FOLDERID_LOCAL_APP_DATA: Guid = Guid(
+    0xF1B32785,
+    0x6FBA,
+    0x4FCF,
+    [0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91],
+);
+const FOLDERID_PROGRAM_FILES: Guid = Guid(
+    0x905E63B6,
+    0xC1BF,
+    0x494E,
+    [0xB2, 0x9C, 0x65, 0xB7, 0x32, 0xD3, 0xD2, 0x1A],
+);
 
 #[link(name = "shell32")]
 extern "system" {
@@ -153,7 +165,8 @@ pub fn reg_set_sz(key: &str, name: &str, value: &str) -> Result<()> {
 pub fn reg_delete_key(key: &str) {
     use std::os::windows::process::CommandExt;
     let mut cmd = Command::new(system_tool("reg.exe"));
-    cmd.args(["delete", key, "/f"]).creation_flags(crate::ps::CREATE_NO_WINDOW);
+    cmd.args(["delete", key, "/f"])
+        .creation_flags(crate::ps::CREATE_NO_WINDOW);
     let _ = output(&mut cmd, MINUTE, "reg");
 }
 
@@ -189,7 +202,10 @@ fn wait_with_deadline(child: &mut std::process::Child, timeout: Duration, what: 
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("{what}: Zeitüberschreitung nach {} Minuten – abgebrochen", timeout.as_secs() / 60);
+            bail!(
+                "{what}: Zeitüberschreitung nach {} Minuten – abgebrochen",
+                timeout.as_secs() / 60
+            );
         }
         thread::sleep(Duration::from_millis(200));
     }
@@ -198,7 +214,9 @@ fn wait_with_deadline(child: &mut std::process::Child, timeout: Duration, what: 
 /// Wie `Command::output`, aber mit Zeitlimit. Hängt der Prozess, wird er beendet.
 pub fn output(cmd: &mut Command, timeout: Duration, what: &str) -> Result<Output> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().with_context(|| format!("{what} konnte nicht gestartet werden"))?;
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("{what} konnte nicht gestartet werden"))?;
 
     let mut out = child.stdout.take().expect("stdout ist gepiped");
     let mut err = child.stderr.take().expect("stderr ist gepiped");
@@ -223,7 +241,9 @@ pub fn output(cmd: &mut Command, timeout: Duration, what: &str) -> Result<Output
 
 /// Wie `Command::status` (Ausgabe sichtbar im Terminal), aber mit Zeitlimit.
 pub fn status(cmd: &mut Command, timeout: Duration, what: &str) -> Result<ExitStatus> {
-    let mut child = cmd.spawn().with_context(|| format!("{what} konnte nicht gestartet werden"))?;
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("{what} konnte nicht gestartet werden"))?;
     wait_with_deadline(&mut child, timeout, what)
 }
 
@@ -236,7 +256,12 @@ pub struct WorkLock(isize, PhantomData<*const ()>);
 
 impl WorkLock {
     pub fn try_acquire() -> Option<WorkLock> {
-        let name: Vec<u16> = "Local\\UpdateAgentWork".encode_utf16().chain(Some(0)).collect();
+        // Tests nutzen eine eigene Sperre: sonst störten sie einen laufenden echten Agenten (und umgekehrt).
+        #[cfg(not(test))]
+        let name = "Local\\UpdateAgentWork".to_string();
+        #[cfg(test)]
+        let name = format!("Local\\UpdateAgentWorkTest-{}", std::process::id());
+        let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
         unsafe {
             let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
             if h == 0 {

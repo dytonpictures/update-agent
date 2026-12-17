@@ -1,6 +1,6 @@
 //! Programm-Updates über winget.
 
-use crate::apps::{Source, Upgrade};
+use crate::apps::{Installed, Source, Upgrade};
 use crate::ps::CREATE_NO_WINDOW;
 use crate::sys;
 use anyhow::{Context, Result};
@@ -40,14 +40,65 @@ fn captured(args: &[&str], timeout: Duration) -> Result<std::process::Output> {
     sys::output(&mut cmd, timeout, "winget")
 }
 
-/// Installation ausführen; `quiet = false` zeigt die winget-Ausgabe im Terminal.
-fn install_run(args: &[&str], quiet: bool) -> Result<bool> {
-    if quiet {
-        return Ok(captured(args, INSTALL_TIMEOUT)?.status.success());
+/// Neustart nötig, um die Installation abzuschließen (APPINSTALLER_CLI_ERROR_INSTALL_REBOOT_REQUIRED_TO_FINISH).
+const REBOOT_REQUIRED_TO_FINISH: u32 = 0x8A15_0109;
+/// Neustart wurde vom Installer bereits eingeleitet (APPINSTALLER_CLI_ERROR_INSTALL_REBOOT_INITIATED).
+const REBOOT_INITIATED: u32 = 0x8A15_010B;
+
+/// winget meldet Fehler als HRESULT; der Prozess-Exit-Code ist dessen vorzeichenbehaftete Form.
+pub fn hresult(code: i32) -> u32 {
+    code as u32
+}
+
+/// Exit-Code einordnen: Erfolg (ggf. mit Neustart) oder der HRESULT des Fehlers (`0` = kein Exit-Code).
+pub fn classify(code: Option<i32>) -> std::result::Result<Installed, u32> {
+    match code.map(hresult) {
+        Some(0) => Ok(Installed::Done),
+        Some(REBOOT_REQUIRED_TO_FINISH | REBOOT_INITIATED) => Ok(Installed::RebootRequired),
+        Some(c) => Err(c),
+        None => Err(0),
     }
-    let mut cmd = Command::new(exe()?);
-    cmd.args(args);
-    Ok(sys::status(&mut cmd, INSTALL_TIMEOUT, "winget")?.success())
+}
+
+/// Beschreibung aus `winget error --input <code>`: erste Zeile ist Code/Symbol, die zweite der Text.
+/// Nur gültig, wenn die erste Zeile genau diesen Code nennt – sonst (z. B. älteres winget ohne
+/// `error`-Befehl, das Kopfzeilen ausgibt) `None`.
+pub fn parse_error_text(text: &str, code: u32) -> Option<String> {
+    let mut lines = text
+        .lines()
+        .map(|l| l.rsplit('\r').next().unwrap_or(l).trim())
+        .filter(|l| !l.is_empty());
+    let first = lines.next()?.to_ascii_lowercase();
+    if !first.starts_with(&format!("0x{code:08x}")) {
+        return None;
+    }
+    lines.next().map(String::from)
+}
+
+/// Lesbarer Grund für einen winget-Fehlercode – winget erklärt seine Codes selbst (lokalisiert).
+fn describe(code: u32) -> String {
+    if code == 0 {
+        return "winget wurde abgebrochen (kein Exit-Code)".into();
+    }
+    let hex = format!("0x{code:08X}");
+    captured(&["error", "--input", &hex], QUERY_TIMEOUT)
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| parse_error_text(&String::from_utf8_lossy(&out.stdout), code))
+        .map(|text| format!("{text} ({hex})"))
+        .unwrap_or_else(|| format!("winget-Fehlercode {hex}"))
+}
+
+/// Installation ausführen; `quiet = false` zeigt die winget-Ausgabe im Terminal.
+fn install_run(args: &[&str], quiet: bool) -> Result<Installed> {
+    let code = if quiet {
+        captured(args, INSTALL_TIMEOUT)?.status.code()
+    } else {
+        let mut cmd = Command::new(exe()?);
+        cmd.args(args);
+        sys::status(&mut cmd, INSTALL_TIMEOUT, "winget")?.code()
+    };
+    classify(code).map_err(|c| anyhow::anyhow!(describe(c)))
 }
 
 /// Listet alle Programme auf, für die winget ein Update kennt.
@@ -61,7 +112,7 @@ pub fn list_upgrades() -> Result<Vec<Upgrade>> {
 }
 
 /// Aktualisiert ein Paket still. `quiet` unterdrückt die Ausgabe (Oberfläche).
-pub fn upgrade(id: &str, quiet: bool) -> Result<bool> {
+pub fn upgrade(id: &str, quiet: bool) -> Result<Installed> {
     let mut args = vec!["upgrade", "--id", id];
     args.extend(UPGRADE_ARGS);
     install_run(&args, quiet)
@@ -85,7 +136,7 @@ pub fn list_versions(id: &str) -> Result<Vec<String>> {
 }
 
 /// Installiert eine bestimmte Version (`--force` erlaubt auch ältere Versionen).
-pub fn install_version(id: &str, version: &str, quiet: bool) -> Result<bool> {
+pub fn install_version(id: &str, version: &str, quiet: bool) -> Result<Installed> {
     let mut args = vec!["install", "--id", id, "--version", version, "--force"];
     args.extend(UPGRADE_ARGS);
     install_run(&args, quiet)
@@ -93,10 +144,7 @@ pub fn install_version(id: &str, version: &str, quiet: bool) -> Result<bool> {
 
 /// Parst `winget show --versions`: Überschrift, Strichlinie, dann eine Version pro Zeile.
 pub fn parse_versions(text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(|l| l.rsplit('\r').next().unwrap_or(l))
-        .collect();
+    let lines: Vec<&str> = text.lines().map(|l| l.rsplit('\r').next().unwrap_or(l)).collect();
     let Some(sep) = lines
         .iter()
         .position(|l| l.trim().len() >= 3 && l.trim().chars().all(|c| c == '-'))
@@ -114,10 +162,7 @@ pub fn parse_versions(text: &str) -> Vec<String> {
 /// Parst die Tabellen-Ausgabe von `winget upgrade` (sprachunabhängig über die Spaltenpositionen).
 pub fn parse_table(text: &str) -> Vec<Upgrade> {
     // Fortschrittsanzeigen werden mit '\r' überschrieben – nur das letzte Segment zählt.
-    let lines: Vec<&str> = text
-        .lines()
-        .map(|l| l.rsplit('\r').next().unwrap_or(l))
-        .collect();
+    let lines: Vec<&str> = text.lines().map(|l| l.rsplit('\r').next().unwrap_or(l)).collect();
 
     let Some(sep) = lines
         .iter()
@@ -198,5 +243,46 @@ Mozilla Firefox (x64) Mozilla.Firefox      120.0     121.0     winget\n\
     #[test]
     fn empty_when_no_table() {
         assert!(parse_table("Es wurde kein installiertes Paket gefunden.").is_empty());
+    }
+
+    #[test]
+    fn hresult_from_negative_exit_code() {
+        assert_eq!(hresult(-1978335189), 0x8A15002B);
+    }
+
+    #[test]
+    fn classifies_reboot_as_success() {
+        assert_eq!(classify(Some(0)), Ok(Installed::Done));
+        assert_eq!(classify(Some(0x8A150109u32 as i32)), Ok(Installed::RebootRequired));
+        assert_eq!(classify(Some(0x8A15010Bu32 as i32)), Ok(Installed::RebootRequired));
+        assert_eq!(classify(Some(0x8A150101u32 as i32)), Err(0x8A150101));
+        assert_eq!(classify(None), Err(0));
+    }
+
+    #[test]
+    fn parses_winget_error_output() {
+        let t = "0x8a150101 : APPINSTALLER_CLI_ERROR_INSTALL_PACKAGE_IN_USE\r\nDie Anwendung wird zurzeit ausgeführt. Beenden Sie die Anwendung, und versuchen Sie es noch mal.\r\n";
+        assert_eq!(
+            parse_error_text(t, 0x8A150101).as_deref(),
+            Some("Die Anwendung wird zurzeit ausgeführt. Beenden Sie die Anwendung, und versuchen Sie es noch mal.")
+        );
+        assert_eq!(
+            parse_error_text("0x00000643\nSchwerwiegender Fehler bei der Installation.\n", 0x643).as_deref(),
+            Some("Schwerwiegender Fehler bei der Installation.")
+        );
+        assert_eq!(parse_error_text("", 1), None);
+        assert_eq!(parse_error_text("0x8a150101 : SYMBOL\n", 0x8A150101), None);
+    }
+
+    #[test]
+    fn ignores_output_without_matching_code() {
+        // Älteres winget ohne "error"-Befehl: Kopfzeilen statt einer Erklärung.
+        let old = "Windows-Paket-Manager v1.4.10173\n© 2023 Microsoft. Alle Rechte vorbehalten.\n\nNicht erkannter Befehl: 'error'\n";
+        assert_eq!(parse_error_text(old, 0x8A150101), None);
+        // Erklärung für einen anderen Code gehört nicht zu diesem Fehler.
+        assert_eq!(
+            parse_error_text("0x8a150102 : SYMBOL\nAndere Installation läuft.\n", 0x8A150101),
+            None
+        );
     }
 }

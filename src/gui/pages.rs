@@ -1,8 +1,8 @@
 //! Fensteraufbau: Navigationsbaum links, Seiten rechts.
 
 use super::{
-    banner, draw_row, install, load_versions, lock, open_path, search, start_job, win, App, InstallForm,
-    Page, RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_YES, TITLE,
+    banner, draw_row, install, load_versions, lock, open_path, search, start_job, win, App, InstallForm, Page,
+    RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_YES, TITLE,
 };
 use crate::store::{self, Config};
 use crate::{autostart, installer, ps, schedule, sys, tray};
@@ -31,6 +31,8 @@ struct Actions {
     /// Installieren mit diesen Optionen
     install_self: Option<installer::Options>,
     uninstall: bool,
+    /// Neue Agent-Version laden und installieren
+    update_agent: bool,
 }
 
 impl eframe::App for App {
@@ -41,7 +43,8 @@ impl eframe::App for App {
             win::hide(self.hwnd);
             if !self.tray_hint_shown {
                 self.tray_hint_shown = true;
-                lock(&self.s).log("Läuft im Infobereich (Tray) weiter – Rechtsklick auf das Symbol für das Schnellmenü.");
+                lock(&self.s)
+                    .log("Läuft im Infobereich (Tray) weiter – Rechtsklick auf das Symbol für das Schnellmenü.");
             }
         }
 
@@ -52,11 +55,15 @@ impl eframe::App for App {
 
         // Nach Installation: installierte Version starten, diese Kopie beenden.
         if g.relaunch_installed {
+            // Nur einmal versuchen – sonst bei jedem Neuzeichnen erneut (Log-Flut).
+            g.relaunch_installed = false;
             drop(g);
             win::release_instance();
             tray::remove();
             if let Err(e) = installer::launch_installed() {
-                lock(&self.s).log(format!("{e:#}"));
+                lock(&self.s).log(format!(
+                    "{e:#} – bitte dieses Fenster schließen und „Update-Agent“ über das Startmenü öffnen."
+                ));
                 return;
             }
             std::process::exit(0);
@@ -120,7 +127,11 @@ impl App {
         };
         let mut close = false;
         let replacing = self.installed.clone();
-        let title = if replacing.is_some() { "Installierte Version ersetzen" } else { "Auf diesem PC installieren" };
+        let title = if replacing.is_some() {
+            "Installierte Version ersetzen"
+        } else {
+            "Auf diesem PC installieren"
+        };
         egui::Window::new(title)
             .collapsible(false)
             .resizable(false)
@@ -129,13 +140,17 @@ impl App {
                 ui.label(format!("Ziel: {}", sys::installed_exe().display()));
                 if let Some(v) = &replacing {
                     ui.label(
-                        RichText::new(format!("Installiert ist Version {v}; diese Datei ist Version {}.", installer::VERSION))
-                            .weak(),
+                        RichText::new(format!(
+                            "Installiert ist Version {v}; diese Datei ist Version {}.",
+                            installer::VERSION
+                        ))
+                        .weak(),
                     );
                 }
                 ui.add_space(6.0);
                 ui.checkbox(&mut form.autostart, "Mit Windows starten (im Infobereich)");
                 ui.checkbox(&mut form.start_menu, "Verknüpfung im Startmenü");
+                ui.checkbox(&mut form.desktop, "Verknüpfung auf dem Desktop");
                 ui.checkbox(&mut form.schedule, "Updates automatisch installieren");
                 ui.add_enabled_ui(form.schedule, |ui| {
                     ui.indent("install_sched", |ui| {
@@ -156,9 +171,11 @@ impl App {
                 });
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("Dafür fragt Windows nach Administratorrechten. Danach startet die installierte Version.")
-                        .weak()
-                        .small(),
+                    RichText::new(
+                        "Dafür fragt Windows nach Administratorrechten. Danach startet die installierte Version.",
+                    )
+                    .weak()
+                    .small(),
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -173,9 +190,12 @@ impl App {
                         acts.install_self = Some(installer::Options {
                             autostart: form.autostart,
                             start_menu: form.start_menu,
-                            schedule: form
-                                .schedule
-                                .then(|| (form.time.clone(), form.day.map(str::to_string))),
+                            desktop: form.desktop,
+                            schedule: form.schedule.then(|| (form.time.clone(), form.day.map(str::to_string))),
+                            // Eine heruntergeladene Kopie ersetzt die installierte – deren Instanzen sollen enden.
+                            keep_pid: None,
+                            // Autostart setzt dieses Fenster selbst (als der eigentliche Benutzer).
+                            skip_user: true,
                         });
                         close = true;
                     }
@@ -271,7 +291,11 @@ impl App {
 
     fn nav_item(&mut self, ui: &mut egui::Ui, page: Page, label: &str) {
         let selected = self.page == page;
-        let text = if selected { RichText::new(label).strong() } else { RichText::new(label) };
+        let text = if selected {
+            RichText::new(label).strong()
+        } else {
+            RichText::new(label)
+        };
         // Volle Breite, Text linksbündig (wie in einem Baum/Explorer).
         let clicked = ui
             .with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
@@ -295,11 +319,14 @@ impl App {
     fn page_updates(&mut self, ui: &mut egui::Ui, g: &mut Shared, busy: bool, acts: &mut Actions) {
         let admin = self.admin;
         let pending_total = g.pending_total();
-        let selected_count = g.apps.iter().filter(|r| r.selected && r.pending()).count()
-            + if g.win_selected { g.win.len() } else { 0 };
+        let selected_count =
+            g.apps.iter().filter(|r| r.selected && r.pending()).count() + if g.win_selected { g.win.len() } else { 0 };
         // Braucht die Auswahl eine UAC-Abfrage? (Chocolatey/Windows ohne Adminrechte)
         let needs_uac = !admin
-            && (g.apps.iter().any(|r| r.selected && r.pending() && r.needs_elevation(admin))
+            && (g
+                .apps
+                .iter()
+                .any(|r| r.selected && r.pending() && r.needs_elevation(admin))
                 || (g.win_selected && !g.win.is_empty()));
 
         // Statuszeile
@@ -318,6 +345,9 @@ impl App {
             if let Some(t) = &g.last_search {
                 ui.label(RichText::new(format!("· zuletzt gesucht {t}")).weak());
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(format!("Update-Agent {}", installer::VERSION)).weak());
+            });
         });
         if let Some((done, total)) = g.progress {
             if total > 0 {
@@ -349,13 +379,17 @@ impl App {
                 .add_enabled(enabled, button.min_size(egui::vec2(170.0, 26.0)))
                 .on_disabled_hover_text("Nichts ausgewählt");
             let response = if needs_uac {
-                response.on_hover_text("Für Chocolatey-/Windows-Updates fragt Windows einmal nach Administratorrechten.")
+                response
+                    .on_hover_text("Für Chocolatey-/Windows-Updates fragt Windows einmal nach Administratorrechten.")
             } else {
                 response
             };
             acts.install = response.clicked();
             acts.search |= ui
-                .add_enabled(!busy, egui::Button::new("Nach Updates suchen").min_size(egui::vec2(0.0, 26.0)))
+                .add_enabled(
+                    !busy,
+                    egui::Button::new("Nach Updates suchen").min_size(egui::vec2(0.0, 26.0)),
+                )
                 .on_hover_text("Taste F5")
                 .clicked();
         });
@@ -363,14 +397,49 @@ impl App {
         // Hinweise – nur, wenn sie gerade etwas bedeuten
         if g.reboot_pending {
             banner(ui, "Ein Neustart ist nötig, um Updates abzuschließen.", |ui| {
-                acts.reboot = ui.add_enabled(!busy, egui::Button::new("In 1 Minute neu starten")).clicked();
+                acts.reboot = ui
+                    .add_enabled(!busy, egui::Button::new("In 1 Minute neu starten"))
+                    .clicked();
             });
+        }
+        if let Some(r) = &g.agent_update {
+            let text = format!(
+                "Neue Update-Agent-Version {} verfügbar (installiert: {}).",
+                r.version,
+                installer::VERSION
+            );
+            banner(ui, &text, |ui| {
+                acts.update_agent = ui
+                    .add_enabled(!busy, egui::Button::new("Agent aktualisieren"))
+                    .on_hover_text(
+                        "Lädt die neue Version, prüft die Prüfsumme und installiert sie (Administratorrechte).",
+                    )
+                    .clicked();
+            });
+        }
+        if let Some(prev) = g.updated_from.clone() {
+            let text = format!("Update-Agent wurde von {prev} auf {} aktualisiert.", installer::VERSION);
+            let (mut info, mut ok) = (false, false);
+            banner(ui, &text, |ui| {
+                if g.release_notes.is_some() {
+                    info = ui.button("Was ist neu?").clicked();
+                }
+                ok = ui.button("OK").clicked();
+            });
+            if info {
+                self.page = Page::About;
+            }
+            if ok {
+                g.updated_from = None;
+            }
         }
         if needs_uac && !busy {
             ui.label(
-                RichText::new("Für einen Teil der Auswahl fragt Windows beim Installieren einmal nach Administratorrechten.")
-                    .weak()
-                    .small(),
+                RichText::new(
+                    "Für einen Teil der Auswahl fragt Windows beim Installieren einmal nach Administratorrechten.",
+                )
+                .weak()
+                .small(),
             );
         }
         if !self.running_installed {
@@ -381,7 +450,11 @@ impl App {
                     installer::VERSION
                 ),
             };
-            let label = if self.installed.is_some() { "Installierte Version ersetzen …" } else { "Auf diesem PC installieren …" };
+            let label = if self.installed.is_some() {
+                "Installierte Version ersetzen …"
+            } else {
+                "Auf diesem PC installieren …"
+            };
             let mut open = false;
             banner(ui, &text, |ui| {
                 open = ui.add_enabled(!busy, egui::Button::new(label)).clicked();
@@ -488,7 +561,11 @@ impl App {
                             egui::Checkbox::new(&mut g.win_selected, "Windows-Updates mitinstallieren"),
                         );
                         if !admin {
-                            ui.label(RichText::new("Windows fragt beim Installieren nach Administratorrechten.").weak().small());
+                            ui.label(
+                                RichText::new("Windows fragt beim Installieren nach Administratorrechten.")
+                                    .weak()
+                                    .small(),
+                            );
                         }
                         for u in &g.win {
                             ui.label(format!("•  {}   {}", u.title, u.kb));
@@ -532,12 +609,36 @@ impl App {
                     Err(e) => g.log(format!("Einstellung nicht gespeichert: {e:#}")),
                 }
             }
-            hint(ui, "Meldet neue Updates und das Ergebnis von Installationen – nur, wenn das Fenster geschlossen ist.");
+            hint(
+                ui,
+                "Meldet neue Updates und das Ergebnis von Installationen – nur, wenn das Fenster geschlossen ist.",
+            );
             if ui.small_button("Testbenachrichtigung senden").clicked() {
                 if let Err(e) = crate::notify::test() {
                     g.log(format!("Testbenachrichtigung fehlgeschlagen: {e:#}"));
                 }
             }
+        });
+
+        section(ui, "Sicherheit", |ui| {
+            let mut on = !self.cfg.disable_restore_point;
+            if ui
+                .checkbox(
+                    &mut on,
+                    "Vor Updates mit Adminrechten einen Wiederherstellungspunkt anlegen",
+                )
+                .changed()
+            {
+                match Config::modify(|c| c.disable_restore_point = !on) {
+                    Ok(c) => self.cfg = c,
+                    Err(e) => g.log(format!("Einstellung nicht gespeichert: {e:#}")),
+                }
+            }
+            hint(
+                ui,
+                "Gilt für Windows-, Chocolatey-Updates und den geplanten Task. Windows legt höchstens einen \
+                 Punkt pro 24 Stunden an; ist der Computerschutz aus, laufen die Updates trotzdem.",
+            );
         });
 
         section(ui, "Paketquellen", |ui| {
@@ -550,7 +651,11 @@ impl App {
                 match Config::modify(|c| c.disable_chocolatey = !choco) {
                     Ok(c) => {
                         self.cfg = c;
-                        g.log(if choco { "Chocolatey aktiviert" } else { "Chocolatey deaktiviert" });
+                        g.log(if choco {
+                            "Chocolatey aktiviert"
+                        } else {
+                            "Chocolatey deaktiviert"
+                        });
                         acts.search = true; // Liste sofort aktualisieren
                     }
                     Err(e) => g.log(format!("Einstellung nicht gespeichert: {e:#}")),
@@ -561,13 +666,20 @@ impl App {
             ui.add_space(4.0);
             let mut office = !self.cfg.disable_office;
             if ui
-                .add_enabled(!busy, egui::Checkbox::new(&mut office, "Microsoft 365 / Office (Click-to-Run)"))
+                .add_enabled(
+                    !busy,
+                    egui::Checkbox::new(&mut office, "Microsoft 365 / Office (Click-to-Run)"),
+                )
                 .changed()
             {
                 match Config::modify(|c| c.disable_office = !office) {
                     Ok(c) => {
                         self.cfg = c;
-                        g.log(if office { "Office-Updates aktiviert" } else { "Office-Updates deaktiviert" });
+                        g.log(if office {
+                            "Office-Updates aktiviert"
+                        } else {
+                            "Office-Updates deaktiviert"
+                        });
                         acts.search = true;
                     }
                     Err(e) => g.log(format!("Einstellung nicht gespeichert: {e:#}")),
@@ -612,10 +724,17 @@ impl App {
                 ui,
                 "Aus Sicherheitsgründen nur möglich, wenn der Agent installiert ist (C:\\Program Files\\UpdateAgent). \
                  Beim Installieren lässt sich der Zeitplan direkt mit einrichten.",
-                |ui| open = ui.add_enabled(!busy, egui::Button::new("Auf diesem PC installieren …")).clicked(),
+                |ui| {
+                    open = ui
+                        .add_enabled(!busy, egui::Button::new("Auf diesem PC installieren …"))
+                        .clicked()
+                },
             );
             if open {
-                self.install_form = Some(InstallForm { schedule: true, ..Default::default() });
+                self.install_form = Some(InstallForm {
+                    schedule: true,
+                    ..Default::default()
+                });
             }
             ui.add_space(6.0);
         }
@@ -645,9 +764,13 @@ impl App {
                         let msg = match crate::validate_time(&self.sched_time)
                             .and_then(|_| schedule::create(&self.sched_time, self.sched_day))
                         {
-                            Ok(()) => format!("Automatische Updates eingerichtet ({} um {})",
-                                DAYS.iter().find(|(_, d)| *d == self.sched_day).map_or("täglich", |(n, _)| n),
-                                self.sched_time),
+                            Ok(()) => format!(
+                                "Automatische Updates eingerichtet ({} um {})",
+                                DAYS.iter()
+                                    .find(|(_, d)| *d == self.sched_day)
+                                    .map_or("täglich", |(n, _)| n),
+                                self.sched_time
+                            ),
                             Err(e) => format!("Einrichten fehlgeschlagen: {e:#}"),
                         };
                         g.log(msg);
@@ -687,15 +810,18 @@ impl App {
             if self.cfg.exclude.is_empty() {
                 ui.label(RichText::new("Keine.").weak());
             }
-            egui::Grid::new("exclusions").striped(true).num_columns(2).show(ui, |ui| {
-                for id in &self.cfg.exclude {
-                    ui.label(id);
-                    if ui.add_enabled(!busy, egui::Button::new("Entfernen").small()).clicked() {
-                        acts.row.toggle_exclude = Some((id.clone(), false));
+            egui::Grid::new("exclusions")
+                .striped(true)
+                .num_columns(2)
+                .show(ui, |ui| {
+                    for id in &self.cfg.exclude {
+                        ui.label(id);
+                        if ui.add_enabled(!busy, egui::Button::new("Entfernen").small()).clicked() {
+                            acts.row.toggle_exclude = Some((id.clone(), false));
+                        }
+                        ui.end_row();
                     }
-                    ui.end_row();
-                }
-            });
+                });
         });
 
         section(ui, "Hinzufügen", |ui| {
@@ -707,13 +833,18 @@ impl App {
                 );
                 let id = self.new_exclude.trim().to_string();
                 let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let clicked = ui.add_enabled(!busy && !id.is_empty(), egui::Button::new("Hinzufügen")).clicked();
+                let clicked = ui
+                    .add_enabled(!busy && !id.is_empty(), egui::Button::new("Hinzufügen"))
+                    .clicked();
                 if (clicked || enter) && !id.is_empty() && !busy {
                     acts.row.toggle_exclude = Some((id, true));
                     self.new_exclude.clear();
                 }
             });
-            hint(ui, "winget-ID (exakt, z. B. Mozilla.Firefox) oder Chocolatey-Paketname.");
+            hint(
+                ui,
+                "winget-ID (exakt, z. B. Mozilla.Firefox) oder Chocolatey-Paketname.",
+            );
         });
     }
 
@@ -726,96 +857,140 @@ impl App {
         let exe = std::env::current_exe().unwrap_or_default();
         let protected = sys::exe_is_protected(&exe);
 
-        egui::Grid::new("about").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-            ui.label(RichText::new("Version").weak());
-            ui.label(installer::VERSION);
-            ui.end_row();
+        egui::Grid::new("about")
+            .num_columns(2)
+            .spacing([16.0, 8.0])
+            .show(ui, |ui| {
+                ui.label(RichText::new("Version").weak());
+                ui.label(installer::VERSION);
+                ui.end_row();
 
-            ui.label(RichText::new("Installation").weak());
-            ui.horizontal(|ui| {
-                match (&self.installed, self.running_installed) {
+                ui.label(RichText::new("Agent-Update").weak());
+                ui.horizontal_wrapped(|ui| {
+                    if !self.running_installed {
+                        ui.label(RichText::new("nur für die installierte Version").weak());
+                    } else if let Some(r) = &g.agent_update {
+                        ui.label(RichText::new(format!("Version {} verfügbar", r.version)).color(ORANGE));
+                        acts.update_agent = ui
+                            .add_enabled(!busy, egui::Button::new("Jetzt aktualisieren").small())
+                            .clicked();
+                    } else if let Some(note) = &g.agent_update_note {
+                        ui.label(RichText::new(note).color(ORANGE));
+                    } else if g.searched {
+                        ui.label(RichText::new("✓ aktuell").color(GREEN));
+                    } else {
+                        ui.label(RichText::new("wird bei der nächsten Suche geprüft").weak());
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Installation").weak());
+                ui.horizontal(|ui| match (&self.installed, self.running_installed) {
                     (Some(_), true) => {
                         ui.label(RichText::new("✓ installiert").color(GREEN));
-                        if ui.add_enabled(!busy, egui::Button::new("Deinstallieren …").small()).clicked() {
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("Deinstallieren …").small())
+                            .clicked()
+                        {
                             self.confirm_uninstall = true;
                         }
                     }
                     (Some(v), false) => {
-                        ui.label(RichText::new(format!("Version {v} installiert; diese Datei ist eine andere Kopie")).color(ORANGE));
+                        ui.label(
+                            RichText::new(format!("Version {v} installiert; diese Datei ist eine andere Kopie"))
+                                .color(ORANGE),
+                        );
                         if ui.add_enabled(!busy, egui::Button::new("Ersetzen …").small()).clicked() {
                             self.install_form = Some(InstallForm::default());
                         }
                     }
                     (None, _) => {
                         ui.label(RichText::new("nicht installiert").color(ORANGE));
-                        if ui.add_enabled(!busy, egui::Button::new("Installieren …").small()).clicked() {
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("Installieren …").small())
+                            .clicked()
+                        {
                             self.install_form = Some(InstallForm::default());
                         }
                     }
-                }
-            });
-            ui.end_row();
+                });
+                ui.end_row();
 
-            ui.label(RichText::new("Rechte").weak());
-            ui.horizontal(|ui| {
-                ui.label(if self.admin { "Administrator" } else { "Standardbenutzer" });
-                if !self.admin
-                    && ui
-                        .add_enabled(!busy, egui::Button::new("Als Administrator neu starten").small())
-                        .on_hover_text("Nicht nötig – Admin-Teile fragen beim Installieren selbst nach.")
-                        .clicked()
-                {
-                    acts.elevate = true;
-                }
-            });
-            ui.end_row();
-
-            ui.label(RichText::new("Programm").weak());
-            ui.vertical(|ui| {
-                ui.label(exe.display().to_string());
-                if protected {
-                    ui.label(RichText::new("✓ geschützter Ort").color(GREEN).small());
-                } else {
-                    ui.label(
-                        RichText::new("Benutzerordner – für den geplanten Task bitte installieren")
-                            .color(ORANGE)
-                            .small(),
-                    );
-                }
-            });
-            ui.end_row();
-
-            ui.label(RichText::new("Paketquellen").weak());
-            let mut sources = vec!["winget"];
-            if g.choco {
-                sources.push("Chocolatey");
-            }
-            if g.office {
-                sources.push("Microsoft 365/Office");
-            }
-            ui.label(sources.join(", "));
-            ui.end_row();
-
-            ui.label(RichText::new("Konfiguration").weak());
-            ui.horizontal(|ui| {
-                ui.label(store::config_path().display().to_string());
-                if ui.small_button("Öffnen").clicked() {
-                    if let Some(dir) = store::config_path().parent() {
-                        open_path(dir);
+                ui.label(RichText::new("Rechte").weak());
+                ui.horizontal(|ui| {
+                    ui.label(if self.admin {
+                        "Administrator"
+                    } else {
+                        "Standardbenutzer"
+                    });
+                    if !self.admin
+                        && ui
+                            .add_enabled(!busy, egui::Button::new("Als Administrator neu starten").small())
+                            .on_hover_text("Nicht nötig – Admin-Teile fragen beim Installieren selbst nach.")
+                            .clicked()
+                    {
+                        acts.elevate = true;
                     }
-                }
-            });
-            ui.end_row();
+                });
+                ui.end_row();
 
-            ui.label(RichText::new("Log").weak());
-            ui.horizontal(|ui| {
-                ui.label(store::log_path().display().to_string());
-                if ui.small_button("Öffnen").clicked() {
-                    open_path(&store::log_path());
+                ui.label(RichText::new("Programm").weak());
+                ui.vertical(|ui| {
+                    ui.label(exe.display().to_string());
+                    if protected {
+                        ui.label(RichText::new("✓ geschützter Ort").color(GREEN).small());
+                    } else {
+                        ui.label(
+                            RichText::new("Benutzerordner – für den geplanten Task bitte installieren")
+                                .color(ORANGE)
+                                .small(),
+                        );
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Paketquellen").weak());
+                let mut sources = vec!["winget"];
+                if g.choco {
+                    sources.push("Chocolatey");
                 }
+                if g.office {
+                    sources.push("Microsoft 365/Office");
+                }
+                ui.label(sources.join(", "));
+                ui.end_row();
+
+                ui.label(RichText::new("Konfiguration").weak());
+                ui.horizontal(|ui| {
+                    ui.label(store::config_path().display().to_string());
+                    if ui.small_button("Öffnen").clicked() {
+                        if let Some(dir) = store::config_path().parent() {
+                            open_path(dir);
+                        }
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Log").weak());
+                ui.horizontal(|ui| {
+                    ui.label(store::log_path().display().to_string());
+                    if ui.small_button("Öffnen").clicked() {
+                        open_path(&store::log_path());
+                    }
+                });
+                ui.end_row();
             });
-            ui.end_row();
-        });
+
+        if let Some(notes) = &g.release_notes {
+            ui.add_space(12.0);
+            ui.label(RichText::new(format!("Was ist neu in Version {}", installer::VERSION)).strong());
+            egui::ScrollArea::vertical()
+                .id_salt("release_notes")
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    ui.label(notes);
+                });
+        }
     }
 
     // ------------------------------------------------------------------
@@ -855,17 +1030,33 @@ impl App {
                 } else {
                     installer::run_elevated(&opts.to_args())
                 };
+                // Benutzerbezogenes (Autostart) hier, im Prozess des eigentlichen Benutzers.
+                let user = match result {
+                    Ok(0) => opts.apply_user_parts().err(),
+                    _ => None,
+                };
                 let mut g = lock(s);
                 match result {
                     Ok(0) => {
-                        g.log(format!("Installiert nach {} – starte installierte Version …", sys::installed_exe().display()));
+                        if let Some(e) = user {
+                            g.log(format!("Autostart konnte nicht eingerichtet werden: {e:#}"));
+                        }
+                        g.log(format!(
+                            "Installiert nach {} – starte installierte Version …",
+                            sys::installed_exe().display()
+                        ));
                         g.relaunch_installed = true;
                     }
-                    Ok(code) => g.log(format!("Installation fehlgeschlagen (Code {code}) – Details in der Logdatei.")),
+                    Ok(code) => g.log(format!(
+                        "Installation fehlgeschlagen (Code {code}) – Details in der Logdatei."
+                    )),
                     Err(e) => g.log(format!("Installation abgebrochen: {e:#}")),
                 }
                 ctx.request_repaint();
             });
+        }
+        if acts.update_agent {
+            start_job(&self.s, ctx, admin, crate::gui::update_agent);
         }
         if acts.uninstall {
             start_job(&self.s, ctx, admin, move |s, ctx, admin| {
@@ -873,24 +1064,46 @@ impl App {
                 ctx.request_repaint();
                 let me = std::process::id();
                 let result = if admin {
-                    installer::uninstall(false, Some(me)).map(|_| 0)
+                    installer::uninstall(false, Some(me), true).map(|_| 0)
                 } else {
+                    // Admin-Teil nur für das Rechnerweite; Benutzerbezogenes danach hier (richtiges Konto).
                     installer::run_elevated(&[
                         "uninstall".into(),
                         "--quiet".into(),
                         "--keep-pid".into(),
                         me.to_string(),
+                        "--skip-user".into(),
                     ])
                 };
+                // Auch nach einem unvollständigen Admin-Teil die eigenen Einträge entfernen – nur bei Abbruch nicht.
+                let user_errors = match (&result, admin) {
+                    (Ok(_), false) => installer::remove_user_parts(false),
+                    _ => Vec::new(),
+                };
                 let mut g = lock(s);
-                match result {
-                    Ok(0) => {
+                let farewell = match result {
+                    Ok(0) if user_errors.is_empty() => {
                         g.log("Deinstalliert.");
-                        crate::notify::toast("Update-Agent deinstalliert", "Konfiguration und Log wurden behalten.");
                         g.exit_requested = true;
+                        true
                     }
-                    Ok(code) => g.log(format!("Deinstallation fehlgeschlagen (Code {code}).")),
-                    Err(e) => g.log(format!("Deinstallation abgebrochen: {e:#}")),
+                    Ok(code) => {
+                        let mut parts = user_errors;
+                        if code != 0 {
+                            parts.insert(0, format!("Admin-Teil meldet Code {code} (Details in der Logdatei)"));
+                        }
+                        g.log(format!("Deinstallation unvollständig – {}", parts.join("; ")));
+                        false
+                    }
+                    Err(e) => {
+                        g.log(format!("Deinstallation abgebrochen: {e:#}"));
+                        false
+                    }
+                };
+                drop(g);
+                if farewell {
+                    // Ohne eigene App-ID: sonst stünden Registry-Eintrag und Symbol gleich wieder da.
+                    crate::notify::farewell("Update-Agent deinstalliert", "Konfiguration und Log wurden behalten.");
                 }
                 ctx.request_repaint();
             });
@@ -908,7 +1121,11 @@ fn page_history(ui: &mut egui::Ui, g: &mut Shared) {
         if ui.button("Logdatei öffnen").clicked() {
             open_path(&store::log_path());
         }
-        if ui.button("Anzeige leeren").on_hover_text("Die Logdatei bleibt erhalten.").clicked() {
+        if ui
+            .button("Anzeige leeren")
+            .on_hover_text("Die Logdatei bleibt erhalten.")
+            .clicked()
+        {
             g.log.clear();
         }
     });

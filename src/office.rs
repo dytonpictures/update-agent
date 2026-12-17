@@ -6,7 +6,7 @@
 //!   nur an; der Click-to-Run-Dienst lädt und installiert im Hintergrund. Deshalb wartet
 //!   der Agent danach, bis die neue Version wirklich installiert ist.
 
-use crate::apps::{compare_versions, Source, Upgrade};
+use crate::apps::{self, compare_versions, Source, Upgrade};
 use crate::{ps, sys};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -32,8 +32,8 @@ pub struct Installed {
 /// Ist Office Click-to-Run installiert? Dann Version und Kanal.
 pub fn installed() -> Option<Installed> {
     let version = sys::reg_value(CONFIG_KEY, "VersionToReport")?;
-    let channel_url = sys::reg_value(CONFIG_KEY, "UpdateChannel")
-        .or_else(|| sys::reg_value(CONFIG_KEY, "CDNBaseUrl"))?;
+    let channel_url =
+        sys::reg_value(CONFIG_KEY, "UpdateChannel").or_else(|| sys::reg_value(CONFIG_KEY, "CDNBaseUrl"))?;
     Some(Installed { version, channel_url })
 }
 
@@ -125,7 +125,7 @@ pub fn list_versions() -> Result<Vec<String>> {
 
 /// Aktualisiert Office auf `to`. Mit `exact = true` genau diese Version (auch Downgrade),
 /// sonst die neueste des Kanals. Wartet, bis die Version installiert ist.
-pub fn update(to: &str, exact: bool, quiet: bool) -> Result<bool> {
+pub fn update(to: &str, exact: bool, quiet: bool) -> Result<apps::Installed> {
     let exe = client_exe().context("OfficeC2RClient.exe nicht gefunden")?;
 
     // Office fragt selbst nach, falls Programme geöffnet sind – nichts wird hart geschlossen.
@@ -145,7 +145,10 @@ pub fn update(to: &str, exact: bool, quiet: bool) -> Result<bool> {
     // daher dasselbe großzügige Zeitlimit wie für das Warten danach.
     let out = sys::output(&mut cmd, WAIT_TIMEOUT, "OfficeC2RClient")?;
     if !out.status.success() {
-        bail!("Office-Update konnte nicht gestartet werden (Code {:?})", out.status.code());
+        bail!(
+            "Office-Update konnte nicht gestartet werden (Code {:?})",
+            out.status.code()
+        );
     }
     if !quiet {
         println!("   Office-Update gestartet – warte auf Abschluss (bis zu 90 Minuten) …");
@@ -153,14 +156,18 @@ pub fn update(to: &str, exact: bool, quiet: bool) -> Result<bool> {
 
     let reached = |current: &str| {
         let ord = compare_versions(current, to);
-        if exact { ord == Ordering::Equal } else { ord != Ordering::Less }
+        if exact {
+            ord == Ordering::Equal
+        } else {
+            ord != Ordering::Less
+        }
     };
     let deadline = Instant::now() + WAIT_TIMEOUT;
     loop {
         std::thread::sleep(POLL_INTERVAL);
         if let Some(inst) = installed() {
             if reached(&inst.version) {
-                return Ok(true);
+                return Ok(apps::Installed::Done);
             }
         }
         if Instant::now() >= deadline {
@@ -189,7 +196,11 @@ mod tests {
     #[test]
     fn finds_channel_by_cdn_guid() {
         let feed: Vec<Channel> = serde_json::from_str(FEED).unwrap();
-        let ch = channel_for(&feed, "http://officecdn.microsoft.com/pr/492350F6-3A01-4F97-B9C0-C7C6DDF67D60").unwrap();
+        let ch = channel_for(
+            &feed,
+            "http://officecdn.microsoft.com/pr/492350F6-3A01-4F97-B9C0-C7C6DDF67D60",
+        )
+        .unwrap();
         assert_eq!(ch.channel, "Monthly");
         assert_eq!(ch.latest_version, "16.0.20625.20206");
         assert_eq!(channel_name(&ch.channel), "Current Channel");

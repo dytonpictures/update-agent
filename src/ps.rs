@@ -39,20 +39,19 @@ pub fn run_timeout(script: &str, timeout: Duration) -> Result<String> {
     let out = sys::output(&mut cmd, timeout, "PowerShell")?;
 
     if !out.status.success() {
-        bail!(
-            "PowerShell-Fehler: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        bail!("PowerShell-Fehler: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// Läuft der Prozess mit Administratorrechten?
 pub fn is_admin() -> bool {
-    run("([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent())\
-         .IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)")
-        .map(|s| s.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+    run(
+        "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent())\
+         .IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)",
+    )
+    .map(|s| s.eq_ignore_ascii_case("true"))
+    .unwrap_or(false)
 }
 
 /// Wartet Windows auf einen Neustart?

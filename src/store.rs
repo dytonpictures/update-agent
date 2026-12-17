@@ -35,6 +35,9 @@ pub struct Config {
     /// Keine Windows-Benachrichtigungen anzeigen.
     #[serde(default)]
     pub disable_notifications: bool,
+    /// Keinen Wiederherstellungspunkt vor Updates mit Adminrechten anlegen.
+    #[serde(default)]
+    pub disable_restore_point: bool,
 }
 
 impl Config {
@@ -72,6 +75,32 @@ impl Config {
     pub fn is_excluded(&self, id: &str) -> bool {
         self.exclude.iter().any(|e| e.eq_ignore_ascii_case(id))
     }
+}
+
+/// Zuletzt gestartete Agent-Version (für die Meldung "wurde aktualisiert").
+pub fn last_version_path() -> PathBuf {
+    dir("LOCALAPPDATA").join("last-version.txt")
+}
+
+/// Vorherige Version, wenn seitdem auf eine neuere aktualisiert wurde – sonst `None`
+/// (Erstinstallation, gleiche Version oder Downgrade).
+pub fn version_change(previous: Option<&str>, current: &str) -> Option<String> {
+    let prev = previous?.trim();
+    (!prev.is_empty() && crate::apps::compare_versions(current, prev) == std::cmp::Ordering::Greater)
+        .then(|| prev.to_string())
+}
+
+/// Liest die zuletzt gestartete Version, merkt sich die aktuelle und meldet einen Wechsel.
+pub fn note_running_version(current: &str) -> Option<String> {
+    let path = last_version_path();
+    let previous = fs::read_to_string(&path).ok();
+    if previous.as_deref().map(str::trim) != Some(current) {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(&path, current);
+    }
+    version_change(previous.as_deref(), current)
 }
 
 fn failures_path() -> PathBuf {
@@ -126,5 +155,18 @@ pub fn log(msg: &str) {
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
         let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
         let _ = writeln!(f, "[{ts}] {msg}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_version_change() {
+        assert_eq!(version_change(None, "0.4.0"), None);
+        assert_eq!(version_change(Some("0.4.0"), "0.4.0"), None);
+        assert_eq!(version_change(Some("0.3.0\r\n"), "0.4.0").as_deref(), Some("0.3.0"));
+        assert_eq!(version_change(Some("0.5.0"), "0.4.0"), None); // Downgrade: keine Erfolgsmeldung
     }
 }

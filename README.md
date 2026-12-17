@@ -41,6 +41,9 @@ Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlu
 | Microsoft 365 / Office | Erkennt Click-to-Run-Office, vergleicht mit Microsofts offiziellem Release-Feed des installierten Kanals und aktualisiert über `OfficeC2RClient.exe`. Sind Office-Programme geöffnet, fragt Office selbst nach. Auch eine bestimmte/ältere Version ist wählbar. |
 | Windows Update | Sucht, lädt und installiert Software-Updates (keine Treiber). |
 | Neustart-Erkennung | Erkennt, wenn Windows auf einen Neustart wartet; optional automatischer Neustart mit 5 Minuten Vorwarnung. |
+| Wiederherstellungspunkt | Vor Windows-, Chocolatey-Updates und dem geplanten Task wird ein Systemwiederherstellungspunkt angelegt (höchstens einer pro 24 Stunden, abschaltbar). Schlägt das fehl, laufen die Updates trotzdem. |
+| Klare Fehlergründe | Schlägt ein Update fehl, steht der Grund im Tooltip, im Verlauf und im Log – bei winget die offizielle Beschreibung des Fehlercodes (z. B. „Die Anwendung wird zurzeit ausgeführt …“). Updates, die nur noch einen Neustart brauchen, zählen als erfolgreich. |
+| Agent-Update | Prüft bei jeder Suche, ob es eine neue Version des Agenten gibt (über die GitHub CLI), und zeigt sie im Fenster, im Tray-Menü, am Tray-Symbol und als Benachrichtigung. Installiert wird nur auf Klick; danach meldet der Agent „wurde von A auf B aktualisiert“ samt „Was ist neu“. |
 | Ausschlussliste | Einzelne Programme dauerhaft von Updates ausnehmen. |
 | Infobereich (Tray) | Läuft nach dem Schließen im Tray weiter, sucht alle 6 Stunden nach Updates; optional mit Windows starten. |
 | Automatik | Täglicher oder wöchentlicher Lauf über die Windows-Aufgabenplanung. |
@@ -73,6 +76,7 @@ Die Installation legt an:
 | Programm | `C:\Program Files\UpdateAgent\update-agent.exe` (nur Admins dürfen ändern) |
 | Eintrag in **Apps & Features** | Name, Version, *Deinstallieren* |
 | Startmenü-Verknüpfung | „Update-Agent“ (abschaltbar: `--no-start-menu`) |
+| Desktop-Verknüpfung | „Update-Agent“ auf dem öffentlichen Desktop – zum Starten von Hand, falls der Agent nicht läuft (abschaltbar: `--no-desktop` bzw. im Installations-Dialog) |
 | Autostart im Tray | nur mit `--autostart` |
 | Geplanter Task | nur mit `--schedule HH:MM` (optional `--day MON…SUN`) |
 
@@ -116,7 +120,7 @@ if ($actual -ne $expected) { throw "Prüfsumme stimmt nicht – Datei NICHT ausf
 & "$d\update-agent.exe" install-self --autostart --launch
 ```
 
-Für ein Update auf eine neue Version dieselben Befehle erneut ausführen.
+Für ein Update auf eine neue Version dieselben Befehle erneut ausführen – oder bequemer: Ist die GitHub CLI installiert und angemeldet, meldet der Agent neue Versionen selbst (Fenster, Tray-Menü, Benachrichtigung) und aktualisiert sich auf Klick bzw. mit `update-agent self-update`.
 
 > Hinweis: Auf PCs mit aktivem **Smart App Control** wird die (noch unsignierte) EXE blockiert – siehe [Smart App Control & Signierung](#smart-app-control--signierung).
 
@@ -212,6 +216,8 @@ update-agent log -l 100
 
 update-agent gui --tray             # unsichtbar im Infobereich starten
 update-agent test-notification      # Testbenachrichtigung anzeigen
+update-agent self-update --check     # neue Agent-Version vorhanden?
+update-agent self-update             # Agent auf die neueste Version aktualisieren (GitHub CLI nötig)
 update-agent install-self --autostart   # auf diesem PC installieren (fragt nach Adminrechten)
 update-agent uninstall              # wieder entfernen (--purge: auch Konfiguration und Log)
 
@@ -253,6 +259,7 @@ Datei: `%APPDATA%\update-agent\config.json` – wird bei Bedarf automatisch ange
 | `disable_chocolatey` | `true` = Chocolatey ignorieren, auch wenn es installiert ist. |
 | `disable_office` | `true` = Microsoft 365/Office nicht prüfen. |
 | `disable_notifications` | `true` = keine Windows-Benachrichtigungen. |
+| `disable_restore_point` | `true` = keinen Wiederherstellungspunkt vor Updates mit Adminrechten anlegen. |
 
 ## Log
 
@@ -331,7 +338,11 @@ src/
 ├── gui.rs        Oberfläche (egui/eframe): Zustand, Aufgaben, Einzelinstanz
 ├── gui/pages.rs  Navigation (Baum) und Seiten, Installations-Dialog
 ├── installer.rs  Selbstinstallation, Apps & Features, Deinstallation
+├── icon.rs       Programmsymbol (Schild), PNG-Encoder, Windows-Ressource fürs EXE-Symbol (auch von build.rs genutzt)
 ├── tray.rs       Tray-Symbol mit Schnellmenü (Status, installieren, einzeln aktualisieren)
+├── elevated.rs   Admin-Teil der Oberfläche (eine UAC-Abfrage für Chocolatey/Windows Update)
+├── restore.rs    Wiederherstellungspunkt vor Updates mit Adminrechten
+├── selfupdate.rs Agent-Update über die GitHub CLI (Prüfen, Laden, Prüfsumme, Installieren)
 ├── autostart.rs  „Mit Windows starten“ über den Run-Schlüssel (HKCU)
 ├── apps.rs       Gemeinsame Paketliste aus winget + Chocolatey, Duplikat-Erkennung
 ├── winget.rs     winget aufrufen und Tabellenausgabe parsen

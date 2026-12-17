@@ -1,6 +1,6 @@
 //! Kleine grafische Oberfläche (egui/eframe). Das Tray-Schnellmenü liegt in `tray.rs`.
 
-use crate::apps::{self, Upgrade};
+use crate::apps::{self, Installed, Upgrade};
 use crate::store::{self, Config};
 use crate::winupdate::{self, WinUpdate};
 use crate::{autostart, notify, ps, sys, tray};
@@ -72,6 +72,8 @@ pub(crate) struct Shared {
     pub win_selected: bool,
     pub log: Vec<String>,
     pub reboot_pending: bool,
+    /// Ein Installer hat in dieser Sitzung einen Neustart verlangt (steht nicht immer in der Registry).
+    reboot_from_install: bool,
     pub choco: bool,
     pub office: bool,
     /// Fenster-Handle, um zu prüfen, ob das Fenster sichtbar ist (für Benachrichtigungen).
@@ -82,17 +84,91 @@ pub(crate) struct Shared {
     pub relaunch_installed: bool,
     /// Deinstallation fertig: Programm beenden.
     pub exit_requested: bool,
+    /// Neuere Agent-Version (Selbst-Update), falls gefunden.
+    pub agent_update: Option<crate::selfupdate::Release>,
+    /// Warum nicht nach Agent-Updates gesucht werden kann (gh fehlt / nicht angemeldet).
+    pub agent_update_note: Option<String>,
+    /// Version, für die schon eine Benachrichtigung kam (nur einmal pro Version).
+    notified_agent_version: Option<String>,
+    /// Nach einem Selbst-Update: vorherige Version – für den Hinweisbalken, bis er geschlossen wird.
+    pub updated_from: Option<String>,
+    /// "Was ist neu" in der laufenden Version (Release-Notizen, falls gh verfügbar).
+    pub release_notes: Option<String>,
+    /// Läuft gerade eine Agent-Update-Prüfung (eigener Thread, blockiert keine Installation)?
+    agent_checking: bool,
 }
 
 impl Shared {
     pub fn log(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
+        #[cfg(not(test))] // Tests schreiben nicht in die echte Logdatei.
         store::log(&msg);
         let ts = chrono::Local::now().format("%H:%M:%S");
         self.log.push(format!("{ts}  {msg}"));
         // Im Dauerbetrieb (Tray) nicht endlos wachsen; die Logdatei behält alles.
         if self.log.len() > 500 {
             self.log.drain(..100);
+        }
+    }
+
+    /// Ein Installer meldet "Neustart nötig" – bleibt bis zum Programmende (also bis zum Neustart) bestehen.
+    pub fn note_install_reboot(&mut self) {
+        self.reboot_from_install = true;
+        self.reboot_pending = true;
+    }
+
+    /// Neustart-Status aus der Registry übernehmen, ohne einen vom Installer verlangten zu verlieren.
+    pub fn refresh_reboot(&mut self, registry_pending: bool) {
+        self.reboot_pending = registry_pending || self.reboot_from_install;
+    }
+
+    /// Agent-Prüfung beginnen – `false`, wenn schon eine läuft.
+    pub fn try_begin_agent_check(&mut self) -> bool {
+        !std::mem::replace(&mut self.agent_checking, true)
+    }
+
+    pub fn end_agent_check(&mut self) {
+        self.agent_checking = false;
+    }
+
+    /// Ergebnis der Agent-Update-Prüfung übernehmen. Gibt die Version zurück, wenn dafür
+    /// eine Benachrichtigung fällig ist (einmal pro Version).
+    pub fn apply_agent_check(&mut self, check: crate::selfupdate::Check) -> Option<String> {
+        use crate::selfupdate::{Check, GH_HINT};
+        match check {
+            Check::Available(r) => {
+                self.agent_update_note = None;
+                let version = r.version.clone();
+                if self.agent_update.as_ref() != Some(&r) {
+                    self.log(format!("Neue Update-Agent-Version {version} verfügbar."));
+                }
+                self.agent_update = Some(r);
+                if self.notified_agent_version.as_deref() == Some(version.as_str()) {
+                    return None;
+                }
+                self.notified_agent_version = Some(version.clone());
+                Some(version)
+            }
+            Check::UpToDate => {
+                self.agent_update = None;
+                self.agent_update_note = None;
+                None
+            }
+            Check::GhMissing | Check::NotLoggedIn => {
+                if self.agent_update_note.is_none() {
+                    self.log(format!("Agent-Updates: {GH_HINT}"));
+                }
+                self.agent_update_note = Some(GH_HINT.to_string());
+                None
+            }
+            Check::Failed(e) => {
+                let note = format!("Agent-Update konnte nicht geprüft werden: {e}");
+                if self.agent_update_note.as_deref() != Some(note.as_str()) {
+                    self.log(note.clone());
+                }
+                self.agent_update_note = Some(note);
+                None
+            }
         }
     }
 
@@ -162,6 +238,7 @@ pub struct App {
 struct InstallForm {
     autostart: bool,
     start_menu: bool,
+    desktop: bool,
     schedule: bool,
     time: String,
     day: Option<&'static str>,
@@ -172,6 +249,7 @@ impl Default for InstallForm {
         Self {
             autostart: true,
             start_menu: true,
+            desktop: true,
             schedule: false,
             time: "03:00".into(),
             day: None,
@@ -190,7 +268,7 @@ pub fn run(start_in_tray: bool) -> anyhow::Result<()> {
     win::detach_console();
 
     let icon = egui::IconData {
-        rgba: icon_rgba(32, false),
+        rgba: crate::icon::rgba(32, false),
         width: 32,
         height: 32,
     };
@@ -242,6 +320,30 @@ impl App {
             };
             if let Err(e) = tray::install(env) {
                 lock(&app.s).log(format!("Tray-Symbol nicht verfügbar: {e:#}"));
+            }
+        }
+
+        // Erster Start nach einem Selbst-Update: deutlich melden, was passiert ist.
+        if app.running_installed {
+            if let Some(prev) = store::note_running_version(crate::installer::VERSION) {
+                let now = crate::installer::VERSION;
+                {
+                    let mut g = lock(&app.s);
+                    g.log(format!("Update-Agent wurde von {prev} auf {now} aktualisiert."));
+                    g.updated_from = Some(prev.clone());
+                }
+                // Benachrichtigung und Release-Notizen im Hintergrund – beides startet externe Programme
+                // und darf den Start des Fensters und des Tray-Symbols nicht aufhalten.
+                let show_toast = !win::is_visible(app.hwnd);
+                let (s, ctx2) = (app.s.clone(), ctx.clone());
+                thread::spawn(move || {
+                    if show_toast {
+                        notify::toast("Update-Agent aktualisiert", &format!("Version {prev} → {now}"));
+                    }
+                    let notes = crate::selfupdate::release_notes(now);
+                    lock(&s).release_notes = notes;
+                    ctx2.request_repaint();
+                });
             }
         }
 
@@ -391,7 +493,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
         Err(e) => g.log(format!("Fehler bei Windows Update: {e:#}")),
     }
     g.searching_win = false;
-    g.reboot_pending = reboot;
+    g.refresh_reboot(reboot);
     g.searched = true;
     g.last_search = Some(chrono::Local::now().format("%H:%M").to_string());
 
@@ -406,6 +508,72 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
             "Rechtsklick auf das Update-Agent-Symbol zum Installieren.",
         );
     }
+
+    // Neue Version des Agenten selbst? (nur für die installierte Version)
+    // Eigener Thread: Hängt gh (bis zu 2 Minuten), bleibt das Installieren trotzdem möglich.
+    if sys::running_installed() && lock(s).try_begin_agent_check() {
+        let (s, ctx) = (s.clone(), ctx.clone());
+        thread::spawn(move || {
+            let check = crate::selfupdate::check();
+            let (due, visible) = {
+                let mut g = lock(&s);
+                g.end_agent_check();
+                (g.apply_agent_check(check), win::is_visible(g.hwnd))
+            };
+            ctx.request_repaint();
+            if let (Some(v), false) = (due, visible) {
+                notify::toast(
+                    "Neue Update-Agent-Version",
+                    &format!("Version {v} ist verfügbar – Rechtsklick auf das Symbol oder im Fenster aktualisieren."),
+                );
+            }
+        });
+    }
+}
+
+/// Lädt die neue Agent-Version, prüft sie und installiert sie (UAC); danach startet die neue Version.
+pub(crate) fn update_agent(s: &State, ctx: &egui::Context, _admin: bool) {
+    let Some(r) = lock(s).agent_update.clone() else {
+        return;
+    };
+    // Die Neuinstallation beendet andere Agent-Prozesse – nie während einer laufenden Installation
+    // (Fenster, Terminal, geplanter Task). Sperre bis nach der Installation halten.
+    let Some(_work) = acquire_work_lock(s) else {
+        ctx.request_repaint();
+        return;
+    };
+    set_busy(s, ctx, &format!("Lade Update-Agent {} …", r.version));
+    let result = crate::selfupdate::download(&r).and_then(|exe| {
+        set_busy(
+            s,
+            ctx,
+            "Administratorrechte bestätigen – neue Version wird installiert …",
+        );
+        crate::selfupdate::install(&exe)
+    });
+    let mut g = lock(s);
+    let show = match result {
+        Ok(()) => {
+            g.log(format!(
+                "Update-Agent {} installiert – starte neue Version …",
+                r.version
+            ));
+            g.relaunch_installed = true;
+            Some(g.hwnd)
+        }
+        Err(e) => {
+            g.log(format!("Agent-Update fehlgeschlagen: {e:#}"));
+            None
+        }
+    };
+    // Erst den Zustand freigeben: ShowWindow schickt synchrone Nachrichten an den Haupt-Thread,
+    // der seinerseits auf diesen Zustand wartet (Tray-Abgleich) – sonst Verklemmung.
+    drop(g);
+    if let Some(hwnd) = show {
+        // Fenster zeigen: Der Neustart läuft im Zeichen-Durchlauf, der bei verstecktem Fenster ruht.
+        win::show(hwnd);
+    }
+    ctx.request_repaint();
 }
 
 /// Wählt alle Programme aus (für "Alle installieren" aus dem Tray).
@@ -438,7 +606,13 @@ fn begin_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade) {
 
 /// Ergebnis einer Zeile eintragen, protokollieren, Fehlschläge zählen.
 /// Nach einem Downgrade wird das Programm ausgeschlossen, damit es nicht sofort wieder hochgezogen wird.
-fn finish_row(g: &mut Shared, i: usize, up: &Upgrade, to: &str, ok: bool, error: Option<String>) {
+fn finish_row(g: &mut Shared, i: usize, up: &Upgrade, to: &str, result: Result<Installed, String>) {
+    let ok = result.is_ok();
+    let reboot = result == Ok(Installed::RebootRequired);
+    let error = result.err();
+    if reboot {
+        g.note_install_reboot();
+    }
     let arrow = apps::arrow(&up.version, to);
     let fails = store::record_result(&up.id, ok);
     if let Some(row) = g.apps.get_mut(i) {
@@ -449,7 +623,11 @@ fn finish_row(g: &mut Shared, i: usize, up: &Upgrade, to: &str, ok: bool, error:
     if let Some((done, total)) = g.progress {
         g.progress = Some((done + 1, total));
     }
-    let detail = error.map(|e| format!(" – {e}")).unwrap_or_default();
+    let detail = match error {
+        Some(e) => format!(" – {e}"),
+        None if reboot => " – Neustart nötig".to_string(),
+        None => String::new(),
+    };
     g.log(format!(
         "{} [{}] {} {} {arrow} {to}{detail}",
         if ok { "OK     " } else { "FEHLER " },
@@ -498,12 +676,9 @@ fn upgrade_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade, target: O
         Some(v) if *v != up.available => apps::install_version(up, v, true),
         _ => apps::upgrade(up, true),
     };
-    let (ok, error) = match result {
-        Ok(true) => (true, None),
-        Ok(false) => (false, Some("Der Installer hat einen Fehler gemeldet.".to_string())),
-        Err(e) => (false, Some(format!("{e:#}"))),
-    };
-    finish_row(&mut lock(s), i, up, &to, ok, error);
+    let result = result.map_err(|e| format!("{e:#}"));
+    let ok = result.is_ok();
+    finish_row(&mut lock(s), i, up, &to, result);
     ok
 }
 
@@ -552,8 +727,12 @@ fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: bo
     }
     ctx.request_repaint();
 
-    let result_file = std::env::temp_dir().join(format!("update-agent-{}.json", std::process::id()));
-    let _ = std::fs::remove_file(&result_file);
+    // Nicht vorhersagbarer Name; der Admin-Teil legt die Datei selbst neu an (create_new).
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let result_file = std::env::temp_dir().join(format!("update-agent-{}-{nonce}.json", std::process::id()));
     let specs: Vec<String> = items
         .iter()
         .map(|(_, up, target)| match target {
@@ -585,7 +764,7 @@ fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: bo
         (Ok(_), None) => {
             for (i, up, target) in items {
                 let to = target.clone().unwrap_or_else(|| up.available.clone());
-                finish_row(&mut g, *i, up, &to, false, Some("Keine Rückmeldung vom Admin-Teil".into()));
+                finish_row(&mut g, *i, up, &to, Err("Keine Rückmeldung vom Admin-Teil".into()));
                 failed += 1;
             }
             if windows {
@@ -593,14 +772,18 @@ fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: bo
             }
         }
         (Ok(_), Some(report)) => {
+            if let Some(msg) = &report.restore {
+                g.log(msg.clone());
+            }
             for (i, up, target) in items {
                 let to = target.clone().unwrap_or_else(|| up.available.clone());
                 let r = report.items.iter().find(|r| r.id.eq_ignore_ascii_case(&up.id));
-                let (item_ok, error) = match r {
-                    Some(r) => (r.ok, r.error.clone()),
-                    None => (false, Some("Nicht ausgeführt".into())),
+                let result = match r {
+                    Some(r) => r.outcome(),
+                    None => Err("Nicht ausgeführt".into()),
                 };
-                finish_row(&mut g, *i, up, &to, item_ok, error);
+                let item_ok = result.is_ok();
+                finish_row(&mut g, *i, up, &to, result);
                 if item_ok {
                     ok += 1;
                 } else {
@@ -678,8 +861,17 @@ fn notify_finished(s: &State, ok: usize, failed: usize) {
 /// Führt eine Liste von Zeilen aus: Benutzer-Teile direkt, Admin-Teile gesammelt
 /// mit einer UAC-Abfrage. Gibt (erfolgreich, fehlgeschlagen) zurück.
 fn run_items(s: &State, ctx: &egui::Context, admin: bool, todo: Vec<Item>, want_windows: bool) -> (usize, usize) {
-    let (elevated, direct): (Vec<Item>, Vec<Item>) =
-        todo.into_iter().partition(|(_, up, _)| !admin && up.source.needs_admin());
+    let (elevated, direct): (Vec<Item>, Vec<Item>) = todo
+        .into_iter()
+        .partition(|(_, up, _)| !admin && up.source.needs_admin());
+
+    // Läuft die Oberfläche selbst als Admin, gibt es keinen Admin-Teil – Wiederherstellungspunkt hier anlegen.
+    if admin && (want_windows || direct.iter().any(|(_, up, _)| up.source.needs_admin())) {
+        set_busy(s, ctx, "Wiederherstellungspunkt wird angelegt …");
+        if let Some(msg) = crate::restore::before_updates(&Config::load().unwrap_or_default()) {
+            lock(s).log(msg);
+        }
+    }
 
     let (mut ok, mut failed) = (0, 0);
     for (i, up, target) in direct {
@@ -708,7 +900,7 @@ fn finish_install(s: &State, ok: usize, failed: usize) {
     let reboot = ps::reboot_pending();
     {
         let mut g = lock(s);
-        g.reboot_pending = reboot;
+        g.refresh_reboot(reboot);
         g.notified_total = g.pending_total();
         g.log(format!("Fertig: {ok} erfolgreich, {failed} fehlgeschlagen."));
     }
@@ -971,34 +1163,6 @@ fn arrow_text(from: &str, to: &str) -> RichText {
     RichText::new(a).color(color).strong()
 }
 
-/// Symbol: blauer Kreis mit weißem Pfeil nach unten, optional mit orangem Punkt (RGBA).
-pub(crate) fn icon_rgba(size: u32, badge: bool) -> Vec<u8> {
-    let s = size as f32;
-    let mut v = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            // auf ein 32er-Raster normieren
-            let fx = (x as f32 + 0.5) / s * 32.0;
-            let fy = (y as f32 + 0.5) / s * 32.0;
-            let dist = |cx: f32, cy: f32| ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
-            let in_circle = dist(16.0, 16.0) <= 15.0;
-            let shaft = (fx - 16.0).abs() < 2.5 && fy > 7.0 && fy < 18.0;
-            let head = (16.0..=25.0).contains(&fy) && (fx - 16.0).abs() < 25.0 - fy;
-            let px = if badge && dist(25.0, 25.0) <= 6.5 {
-                if dist(25.0, 25.0) <= 5.0 { [255, 140, 0, 255] } else { [255, 255, 255, 255] }
-            } else if !in_circle {
-                [0, 0, 0, 0]
-            } else if shaft || head {
-                [255, 255, 255, 255]
-            } else {
-                [30, 136, 229, 255]
-            };
-            v.extend_from_slice(&px);
-        }
-    }
-    v
-}
-
 /// Kleine Win32-Hilfen (Fenster zeigen/verstecken, Einzelinstanz, Konsole).
 pub(crate) mod win {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -1020,7 +1184,12 @@ pub(crate) mod win {
         fn GetLastError() -> u32;
         fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
         fn FreeConsole() -> i32;
+        fn SetStdHandle(id: u32, handle: isize) -> i32;
     }
+
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
 
     const SW_HIDE: i32 = 0;
     const SW_SHOW: i32 = 5;
@@ -1096,9 +1265,109 @@ pub(crate) mod win {
     pub fn detach_console() {
         unsafe {
             let mut pids = [0u32; 4];
-            if GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) == 1 {
-                FreeConsole();
+            if GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) == 1 && FreeConsole() != 0 {
+                // Die Standard-Handles zeigen jetzt ins Leere bzw. – sobald die Nummern
+                // wiederverwendet werden – auf fremde Objekte. `Command::spawn` würde sie an
+                // Kindprozesse vererben und mit os error 6/50 scheitern (z. B. Start der
+                // installierten Version, winget/choco-Updates). NULL = "kein Handle".
+                for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                    SetStdHandle(id, 0);
+                }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reboot_from_install_survives_registry_refresh() {
+        let mut g = Shared::default();
+        g.note_install_reboot();
+        assert!(g.reboot_pending);
+        g.refresh_reboot(false); // Registry meldet nichts – der Installer hat es aber verlangt
+        assert!(g.reboot_pending);
+    }
+
+    #[test]
+    fn registry_reboot_is_taken_over() {
+        let mut g = Shared::default();
+        g.refresh_reboot(true);
+        assert!(g.reboot_pending);
+        g.refresh_reboot(false);
+        assert!(!g.reboot_pending);
+    }
+
+    fn release(v: &str) -> crate::selfupdate::Release {
+        crate::selfupdate::Release {
+            tag: format!("v{v}"),
+            version: v.into(),
+        }
+    }
+
+    #[test]
+    fn agent_update_notifies_once_per_version() {
+        use crate::selfupdate::Check;
+        let mut g = Shared::default();
+        assert_eq!(
+            g.apply_agent_check(Check::Available(release("0.4.0"))),
+            Some("0.4.0".into())
+        );
+        assert_eq!(g.agent_update.as_ref().map(|r| r.version.as_str()), Some("0.4.0"));
+        assert_eq!(g.apply_agent_check(Check::Available(release("0.4.0"))), None); // schon gemeldet
+        assert_eq!(
+            g.apply_agent_check(Check::Available(release("0.5.0"))),
+            Some("0.5.0".into())
+        );
+        assert_eq!(g.apply_agent_check(Check::UpToDate), None);
+        assert!(g.agent_update.is_none());
+    }
+
+    #[test]
+    fn missing_gh_is_noted_once_not_spammed() {
+        use crate::selfupdate::Check;
+        let mut g = Shared::default();
+        g.apply_agent_check(Check::GhMissing);
+        g.apply_agent_check(Check::GhMissing);
+        assert_eq!(g.agent_update_note.as_deref(), Some(crate::selfupdate::GH_HINT));
+        assert_eq!(g.log.iter().filter(|l| l.contains("GitHub CLI")).count(), 1);
+    }
+
+    #[test]
+    fn agent_update_waits_for_running_installation() {
+        // Die Sperre hält ein ANDERER Thread (wie ein anderer Prozess) – derselbe Thread dürfte den
+        // Mutex erneut belegen, dann wäre der Test aussagelos.
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let holder = thread::spawn(move || {
+            let _lock = sys::WorkLock::try_acquire().expect("Sperre im Test frei");
+            held_tx.send(()).unwrap();
+            let _ = done_rx.recv();
+        });
+        held_rx.recv().unwrap();
+        let s = State::default();
+        lock(&s).agent_update = Some(release("9.9.9"));
+        update_agent(&s, &egui::Context::default(), false);
+        let g = lock(&s);
+        assert!(
+            g.log.iter().any(|l| l.contains(sys::BUSY_ELSEWHERE)),
+            "Verlauf: {:?}",
+            g.log
+        );
+        assert!(!g.relaunch_installed);
+        drop(g);
+        done_tx.send(()).unwrap();
+        holder.join().unwrap();
+    }
+
+    #[test]
+    fn agent_checks_do_not_pile_up() {
+        let mut g = Shared::default();
+        assert!(g.try_begin_agent_check());
+        assert!(!g.try_begin_agent_check()); // zweite Suche (F5) startet keine zweite Prüfung
+        g.end_agent_check();
+        assert!(g.try_begin_agent_check());
     }
 }
