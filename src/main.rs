@@ -7,6 +7,7 @@ mod icon;
 mod installer;
 mod notify;
 mod office;
+mod ota;
 mod ps;
 mod restore;
 mod schedule;
