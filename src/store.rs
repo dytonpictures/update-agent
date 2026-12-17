@@ -153,7 +153,7 @@ pub fn log(msg: &str) {
         let _ = fs::rename(&path, path.with_extension("log.1"));
     }
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
-        let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let ts = crate::sys::local_now().stamp();
         let _ = writeln!(f, "[{ts}] {msg}");
     }
 }

@@ -288,5 +288,96 @@ impl Drop for WorkLock {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Ortszeit direkt von Windows (ersetzt chrono – nur für Zeitstempel in Log und Verlauf)
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Default)]
+struct SystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetLocalTime(t: *mut SystemTime);
+}
+
+/// Ortszeit (Datum und Uhrzeit, sekundengenau).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: u16,
+    pub month: u16,
+    pub day: u16,
+    pub hour: u16,
+    pub minute: u16,
+    pub second: u16,
+}
+
+impl LocalTime {
+    /// `2026-12-07 03:04:05` (Log)
+    pub fn stamp(&self) -> String {
+        format!("{:04}-{:02}-{:02} {}", self.year, self.month, self.day, self.hms())
+    }
+
+    /// `03:04:05` (Verlauf)
+    pub fn hms(&self) -> String {
+        format!("{:02}:{:02}:{:02}", self.hour, self.minute, self.second)
+    }
+
+    /// `03:04` ("zuletzt gesucht")
+    pub fn hm(&self) -> String {
+        format!("{:02}:{:02}", self.hour, self.minute)
+    }
+}
+
+/// Aktuelle Ortszeit laut Windows.
+pub fn local_now() -> LocalTime {
+    let mut t = SystemTime::default();
+    unsafe { GetLocalTime(&mut t) };
+    LocalTime {
+        year: t.year,
+        month: t.month,
+        day: t.day,
+        hour: t.hour,
+        minute: t.minute,
+        second: t.second,
+    }
+}
+
 pub const BUSY_ELSEWHERE: &str =
     "Es läuft bereits eine Installation (anderes Fenster, Terminal oder geplanter Task) – bitte später erneut versuchen.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_local_time_with_leading_zeros() {
+        let t = LocalTime {
+            year: 2026,
+            month: 12,
+            day: 7,
+            hour: 3,
+            minute: 4,
+            second: 5,
+        };
+        assert_eq!(t.stamp(), "2026-12-07 03:04:05");
+        assert_eq!(t.hms(), "03:04:05");
+        assert_eq!(t.hm(), "03:04");
+    }
+
+    #[test]
+    fn reads_plausible_local_time_from_windows() {
+        let t = local_now();
+        assert!(t.year >= 2024 && (1..=12).contains(&t.month) && (1..=31).contains(&t.day));
+        assert!(t.hour < 24 && t.minute < 60 && t.second < 61);
+    }
+}

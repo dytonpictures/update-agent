@@ -31,3 +31,4 @@ Fehlt der Abschnitt, bricht das Release ab.
 - Der Admin-Teil schreibt sein Ergebnis nur noch in eine neu angelegte Datei mit zufälligem Namen (vorher hätte ein untergeschobener Verweis eine fremde Datei mit Adminrechten überschreiben können).
 - Selbst-Update: Die neue Version wird von der installierten, geschützten Kopie im Programmordner erneut geprüft, bevor sie installiert wird; die GitHub CLI läuft nie mit Adminrechten.
 - Vorabversionen (z. B. `0.5.0-beta`) werden nicht als Update angeboten, wenn die fertige Version schon da ist.
+- Nicht mehr gepflegte Bibliothek (`chrono`) entfernt – die Uhrzeit kommt jetzt direkt von Windows; eine vom Autor zurückgezogene Schrift-Bibliothek (`owned_ttf_parser`) aktualisiert. Die Abhängigkeiten werden bei jedem Push automatisch auf Sicherheitslücken geprüft.

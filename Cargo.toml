@@ -8,7 +8,6 @@ description = "Einfacher Update-Agent für Windows- und Programm-Updates"
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 eframe = { version = "0.31", features = ["persistence"] }
 raw-window-handle = "0.6"

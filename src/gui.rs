@@ -103,7 +103,7 @@ impl Shared {
         let msg = msg.into();
         #[cfg(not(test))] // Tests schreiben nicht in die echte Logdatei.
         store::log(&msg);
-        let ts = chrono::Local::now().format("%H:%M:%S");
+        let ts = sys::local_now().hms();
         self.log.push(format!("{ts}  {msg}"));
         // Im Dauerbetrieb (Tray) nicht endlos wachsen; die Logdatei behält alles.
         if self.log.len() > 500 {
@@ -495,7 +495,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
     g.searching_win = false;
     g.refresh_reboot(reboot);
     g.searched = true;
-    g.last_search = Some(chrono::Local::now().format("%H:%M").to_string());
+    g.last_search = Some(sys::local_now().hm());
 
     // Benachrichtigen, wenn neue Updates da sind und das Fenster nicht offen ist.
     let total = g.pending_total();
