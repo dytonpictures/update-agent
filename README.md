@@ -124,26 +124,24 @@ Für ein Update auf eine neue Version dieselben Befehle erneut ausführen – od
 
 > Hinweis: Auf PCs mit aktivem **Smart App Control** wird die (noch unsignierte) EXE blockiert – siehe [Smart App Control & Signierung](#smart-app-control--signierung).
 
-Eine Installation im eigentlichen Sinn gibt es nicht – es ist eine einzelne EXE.
+Ohne Installation läuft die EXE auch direkt (z. B. aus „Downloads“); automatische Updates und das Selbst-Update gibt es aber nur für die installierte Version in `C:\Program Files\UpdateAgent\`.
 
 ## Oberfläche
 
 Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das Fenster:
 
 ```
-┌─ Update-Agent ─────────────────────────────────── Administrator ┐
-│ [Nach Updates suchen] [Ausgewählte installieren]  ⟳ Suche …    │
-├─────────────────────────────────────────────────────────────────┤
-│ ▼ Programme (3)                                                 │
-│   ☑ winget  Mozilla Firefox   120.0 → 121.0  aktualisiert       │
-│   ☑ choco   python            3.15.0 → 3.15.3                   │
-│   ☐ winget  Discord           1.0.1 → 1.0.2  [wieder einschließen]│
-│ ▼ Windows Update (1)                                            │
-│   ☑ Windows-Updates mitinstallieren                             │
-│ ▶ Automatische Updates                                          │
-├─ Verlauf ───────────────────────────────────────────────────────┤
-│ 14:02:11  3 Programm-Update(s) gefunden                         │
-└─────────────────────────────────────────────────────────────────┘
+┌─ Update-Agent ──────────────────────────────────────────────────────┐
+│ ▼ Übersicht        │ ✓ 3 Update(s) verfügbar · zuletzt gesucht 14:02 │
+│     Updates        │ [Nach Updates suchen] [3 Update(s) installieren]│
+│     Verlauf        │ ▼ Programme (3)                                 │
+│ ▼ Einstellungen    │   ☑ winget  Mozilla Firefox  120.0 ↑ 121.0  …   │
+│     Allgemein      │   ☑ choco   python           3.15.0 ↑ 3.15.3 …  │
+│     Automatisch    │ ▼ Windows Update (1)                            │
+│     installieren   │   ☑ Windows-Updates mitinstallieren             │
+│     Ausschlüsse    ├─ Verlauf ───────────────────────────────────────┤
+│     Info           │ 14:02:11  3 Programm-Update(s) gefunden         │
+└─────────────────────────────────────────────────────────────────────┘
 ```
 
 - **Navigation links als Baum:** *Übersicht* (Updates, Verlauf) und *Einstellungen* (Allgemein, Automatisch installieren, Ausschlüsse, Info).
@@ -157,7 +155,7 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
 - Das **„…“-Menü** jeder Zeile bietet: *Andere Version wählen (auch älter)*, *Wieder neueste Version verwenden*, *Von Updates ausschließen*. Ausgeschlossene Programme stehen eingeklappt unter **„Ausgeschlossen“**. Nach einem erfolgreichen Downgrade wird das Programm automatisch ausgeschlossen.
 - Fehlgeschlagene Updates zeigen den Grund als **Tooltip**; Fehler im Verlauf sind rot markiert, **„Logdatei öffnen“** öffnet das komplette Log.
 - Hinweise (Neustart nötig, Adminrechte nötig) erscheinen nur, wenn sie gerade zutreffen.
-- **Benachrichtigungen:** Läuft der Agent im Tray, meldet eine Windows-Benachrichtigung neue Updates und das Ergebnis einer Installation (abschaltbar unter *Einstellungen*; Absender erscheint als „Windows PowerShell“).
+- **Benachrichtigungen:** Läuft der Agent im Tray, meldet eine Windows-Benachrichtigung neue Updates und das Ergebnis einer Installation (abschaltbar unter *Einstellungen → Allgemein*; Absender erscheint als „Update-Agent“ mit eigenem Symbol).
 - Fenstergröße, -position und aufgeklappte Bereiche werden gemerkt.
 - Ohne Adminrechte bietet das Fenster **„Als Administrator neu starten“** an.
 - Suchen und Installieren laufen im Hintergrund – das Fenster bleibt bedienbar.
@@ -177,6 +175,7 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
                                   7-Zip     23.01 → 24.08
    Nach Updates suchen
    ─────────────────────────────
+   Agent auf Version 0.5.0 aktualisieren
    Neu starten (Updates abschließen)
    Fenster öffnen
    ─────────────────────────────
@@ -185,7 +184,8 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
 
 - Ein **oranger Punkt** am Symbol zeigt verfügbare Updates (oder einen nötigen Neustart); der Tooltip nennt den Status.
 - Im Hintergrund wird **alle 6 Stunden** gesucht (installiert wird nur auf Klick).
-- **„Mit Windows starten“** (Abschnitt *Automatik*) trägt den Agenten in den Autostart ein; er startet dann unsichtbar im Tray (`update-agent gui --tray`).
+- „Neu starten“ ist nur aktiv, wenn Windows oder ein Installer einen Neustart verlangt und gerade nichts installiert wird.
+- **„Mit Windows starten“** (*Einstellungen → Allgemein → Start*) trägt den Agenten in den Autostart ein; er startet dann unsichtbar im Tray (`update-agent gui --tray`).
 - Es läuft immer nur **eine Instanz** – ein zweiter Start holt das vorhandene Fenster nach vorn.
 
 ## Kommandozeile
@@ -200,6 +200,7 @@ update-agent update -y              # ohne Rückfrage
 update-agent update --apps -y       # nur Programme
 update-agent update --windows       # nur Windows Update (Admin)
 update-agent update --reboot        # bei Bedarf neu starten (5 Min. Vorwarnung, abbrechen mit: shutdown /a)
+update-agent update -y --quiet      # ohne Konsolenfenster, Ergebnis als Benachrichtigung (so läuft der Task)
 
 update-agent versions Mozilla.Firefox              # verfügbare Versionen anzeigen
 update-agent install Mozilla.Firefox --version 120.0   # bestimmte Version, auch älter (Downgrade)
@@ -228,7 +229,7 @@ update-agent --help                 # Hilfe zu allen Befehlen
 
 ## Automatische Updates
 
-Richtet einen Task in der Windows-Aufgabenplanung ein, der `update-agent update --yes` mit höchsten Rechten ausführt.
+Richtet einen Task in der Windows-Aufgabenplanung ein, der `update-agent update --yes --quiet` mit höchsten Rechten ausführt: ohne Konsolenfenster (das man sonst versehentlich schließen und damit die Updates abbrechen könnte), danach eine Benachrichtigung wie „3 Update(s) installiert · Neustart nötig“.
 
 **Voraussetzung:** Der Agent ist [installiert](#installation) (`C:\Program Files\UpdateAgent\`, siehe [Sicherheit](#sicherheit)). Am einfachsten gleich beim Installieren mit `--schedule 03:00` bzw. im Installations-Dialog. Nachträglich (Administrator-Terminal, aus dem Installationsordner):
 
@@ -240,7 +241,7 @@ update-agent schedule --show               # Task anzeigen
 update-agent schedule --remove             # Task entfernen
 ```
 
-Der Task heißt `UpdateAgent` und läuft, **während du angemeldet bist** (winget ist an das Benutzerkonto gebunden). Er startet nie automatisch neu.
+Der Task heißt `UpdateAgent` und läuft, **während du angemeldet bist** (winget ist an das Benutzerkonto gebunden). Er startet nie automatisch neu. Er läuft auch im Akkubetrieb, holt einen verpassten Termin nach (PC war aus) und wird spätestens nach 12 Stunden beendet. In der Oberfläche (*Einstellungen → Automatisch installieren*) geht das Einrichten auch ohne Administrator-Terminal – es kommt eine UAC-Abfrage. Ein mit einer älteren Version angelegter Task bekommt diese Einstellungen, sobald man ihn einmal neu einrichtet („Ändern“).
 
 ## Konfiguration
 

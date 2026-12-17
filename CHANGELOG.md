@@ -17,6 +17,14 @@ Fehlt der Abschnitt, bricht das Release ab.
 - Schlug die Windows-Update-Suche fehl, blieb die Liste der vorigen Suche stehen (und wurde mitinstalliert). Eine bewusste Abwahl von „Windows-Updates mitinstallieren“ bleibt jetzt bei der nächsten Suche erhalten, solange keine neuen Updates dazukommen.
 - Pfade mit Leerzeichen und `\` am Ende kommen beim Teil mit Adminrechten jetzt immer richtig an.
 - Tooltip mit großer Lücke im Text.
+- Uhrzeiten wie `+3:00` wurden beim Zeitplan angenommen.
+
+### Automatische Updates (geplanter Task)
+- **Läuft auch im Akkubetrieb** und wird beim Wechsel auf Akku nicht mehr abgebrochen; ein verpasster Termin (PC war aus) wird nachgeholt. Ein bestehender Task bekommt das, sobald man ihn einmal neu einrichtet (*Einstellungen → Automatisch installieren → Ändern*) oder den Agenten neu installiert.
+- **Kein Konsolenfenster mehr** – wer es schloss, brach die Updates ab. Stattdessen kommt am Ende eine Benachrichtigung: „3 Update(s) installiert · 1 fehlgeschlagen · Neustart nötig“. Kommandozeile: `update-agent update -y --quiet`.
+
+### Besser
+- **Fehlergründe auch für Windows Update:** statt nur „FEHLGESCHLAGEN“ z. B. „Zu wenig Speicherplatz auf dem Systemlaufwerk (0x80070070)“ oder „Der Windows-Update-Dienst ist deaktiviert“ – in Verlauf, Log und Konsole.
 
 ### Schneller
 - Ob der Agent Adminrechte hat und ob Windows auf einen Neustart wartet, prüft er jetzt direkt bei Windows statt über eine PowerShell. Das Fenster öffnet spürbar schneller, und auf PCs mit gesperrter PowerShell (z. B. AppLocker) stimmt die Rechteprüfung.

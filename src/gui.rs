@@ -694,7 +694,7 @@ fn apply_windows_result(g: &mut Shared, result: Result<winupdate::InstallSummary
     match result {
         Ok(sum) => {
             for r in &sum.results {
-                g.log(format!("Windows [{}] {}", winupdate::code_text(r.code), r.title));
+                g.log(format!("Windows {}", r.line()));
                 if r.code == 2 {
                     ok += 1;
                 } else {

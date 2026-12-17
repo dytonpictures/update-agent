@@ -58,6 +58,9 @@ enum Cmd {
         /// Bei Bedarf automatisch neu starten (5 Minuten Vorwarnung)
         #[arg(long)]
         reboot: bool,
+        /// Ohne Konsolenfenster (für den geplanten Task): Ergebnis nur im Log
+        #[arg(long, requires = "yes")]
+        quiet: bool,
     },
     /// Bestimmte Version eines Programms installieren (auch ältere = Downgrade)
     Install {
@@ -238,7 +241,18 @@ fn run(cli: Cli) -> Result<bool> {
     match cli.cmd.unwrap_or(Cmd::Gui { tray: false }) {
         Cmd::Gui { tray } => gui::run(tray).map(|_| true),
         Cmd::Check { scope } => check(scope),
-        Cmd::Update { scope, yes, reboot } => update(scope, yes, reboot),
+        Cmd::Update {
+            scope,
+            yes,
+            reboot,
+            quiet,
+        } => {
+            if quiet {
+                // Ein Fenster, das jemand nachts schließt, bräche sonst die Updates ab.
+                gui::win::detach_console();
+            }
+            update(scope, yes, reboot, quiet)
+        }
         Cmd::Install { id, version, choco } => {
             let _lock = sys::WorkLock::try_acquire().context(sys::BUSY_ELSEWHERE)?;
             let up = package(&id, choco);
@@ -431,7 +445,7 @@ fn check(scope: Scope) -> Result<bool> {
     Ok(true)
 }
 
-fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
+fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
     let cfg = Config::load()?;
     let admin = ps::is_admin();
     let mut do_windows = scope.windows();
@@ -537,18 +551,24 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
     }
 
     let mut needs_reboot = false;
+    let (mut n_ok, mut n_failed) = (0usize, 0usize);
     for u in &apps {
         println!("\n>> Aktualisiere {} ...", u.name);
         let line = format!("[{}] {} {} -> {}", u.source.label(), u.id, u.version, u.available);
-        match apps::upgrade(u, false) {
-            Ok(apps::Installed::Done) => log(&format!("OK      {line}")),
+        match apps::upgrade(u, quiet) {
+            Ok(apps::Installed::Done) => {
+                n_ok += 1;
+                log(&format!("OK      {line}"));
+            }
             Ok(apps::Installed::RebootRequired) => {
+                n_ok += 1;
                 needs_reboot = true;
                 println!("   Neustart nötig, um abzuschließen.");
                 log(&format!("OK      {line} (Neustart nötig)"));
             }
             Err(e) => {
                 all_ok = false;
+                n_failed += 1;
                 eprintln!("   Update von {} fehlgeschlagen: {e:#}", u.id);
                 log(&format!("FEHLER  {line} – {e:#}"));
             }
@@ -560,16 +580,20 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
         match winupdate::install_all() {
             Ok(summary) => {
                 for r in &summary.results {
-                    println!("   [{}] {}", winupdate::code_text(r.code), r.title);
-                    log(&format!("WINUPD  [{}] {}", winupdate::code_text(r.code), r.title));
-                    if r.code != 2 {
+                    println!("   {}", r.line());
+                    log(&format!("WINUPD  {}", r.line()));
+                    if r.code == 2 {
+                        n_ok += 1;
+                    } else {
                         all_ok = false;
+                        n_failed += 1;
                     }
                 }
                 needs_reboot |= summary.reboot_required;
             }
             Err(e) => {
                 all_ok = false;
+                n_failed += 1;
                 eprintln!("   Windows Update fehlgeschlagen: {e:#}");
                 log(&format!("FEHLER  Windows Update – {e:#}"));
             }
@@ -589,6 +613,12 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
     log(&format!(
         "Update beendet (erfolgreich={all_ok}, neustart_noetig={needs_reboot})"
     ));
+    // Ohne Konsole (geplanter Task) sieht sonst niemand, was passiert ist.
+    if quiet {
+        if let Some(body) = run_summary(n_ok, n_failed, needs_reboot) {
+            notify::toast("Automatische Updates", &body);
+        }
+    }
 
     if needs_reboot {
         if reboot {
@@ -600,6 +630,24 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
         }
     }
     Ok(all_ok)
+}
+
+/// Text der Benachrichtigung nach einem unbeaufsichtigten Lauf; `None`, wenn nichts passiert ist.
+fn run_summary(ok: usize, failed: usize, reboot: bool) -> Option<String> {
+    if ok + failed == 0 {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if ok > 0 {
+        parts.push(format!("{ok} Update(s) installiert"));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} fehlgeschlagen (Details im Log)"));
+    }
+    if reboot {
+        parts.push("Neustart nötig".into());
+    }
+    Some(parts.join(" · "))
 }
 
 fn exclude(action: ExcludeCmd) -> Result<bool> {
@@ -753,8 +801,10 @@ fn confirm(question: &str) -> Result<bool> {
 }
 
 fn validate_time(t: &str) -> Result<()> {
-    let ok = t.len() == 5
-        && t.as_bytes()[2] == b':'
+    let b = t.as_bytes();
+    let ok = b.len() == 5
+        && b[2] == b':'
+        && [0, 1, 3, 4].iter().all(|&i| b[i].is_ascii_digit())
         && t[..2].parse::<u8>().is_ok_and(|h| h < 24)
         && t[3..].parse::<u8>().is_ok_and(|m| m < 60);
     if !ok {
@@ -806,4 +856,28 @@ fn self_update(check_only: bool) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_summary_names_results() {
+        assert_eq!(run_summary(0, 0, false), None);
+        assert_eq!(run_summary(3, 0, false).as_deref(), Some("3 Update(s) installiert"));
+        assert_eq!(
+            run_summary(2, 1, true).as_deref(),
+            Some("2 Update(s) installiert · 1 fehlgeschlagen (Details im Log) · Neustart nötig")
+        );
+    }
+
+    #[test]
+    fn validate_time_is_strict() {
+        assert!(validate_time("03:00").is_ok());
+        assert!(validate_time("23:59").is_ok());
+        for bad in ["3:00", "+3:00", "24:00", "03:60", "0300", "03:0a", ""] {
+            assert!(validate_time(bad).is_err(), "{bad}");
+        }
+    }
 }

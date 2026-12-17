@@ -35,7 +35,7 @@ cargo deny check                # Abhängigkeiten: Sicherheitslücken, Lizenzen,
 - Externe Programme nur über feste Pfade starten (`sys::powershell()`, `sys::system_tool()`, ermittelter winget-/Chocolatey-Pfad), nie über `PATH` oder eine Shell; Paket-IDs nur als einzelne Argumente.
 - Jeder Prozess läuft mit Zeitlimit über `sys::output` / `sys::status`; der Admin-Teil per UAC über `sys::run_as_admin` (ShellExecuteEx `runas`, Notbremse 12 h – die Schritte darin haben eigene Limits). Adminrechte prüft `sys::is_admin` direkt am Token, nicht per PowerShell.
 - `sys::WorkLock` (benannter globaler Mutex) sorgt dafür, dass GUI, Tray, CLI und geplanter Task nie gleichzeitig installieren.
-- Geplanter Task (`schedule.rs`) nur aus dem geschützten Installationsordner `C:\Program Files\UpdateAgent\` (`sys::exe_is_protected`).
+- Geplanter Task (`schedule.rs`) nur aus dem geschützten Installationsordner `C:\Program Files\UpdateAgent\` (`sys::exe_is_protected`). Er wird per `schtasks /XML` angelegt; die XML-Datei liegt dafür kurz im geschützten Programmordner, nie in Temp.
 - **Fehlende Adminrechte nie umgehen** (Vorgabe des Nutzers): Wer keine Adminrechte erlangen kann, darf über den Agenten keine Wirkung mit Adminrechten erreichen. Admin-Wirkung nur über die UAC-Abfrage oder einen von einem Admin eingerichteten Task, dessen Verhalten kein Standardbenutzer beeinflussen kann. Was ein erhöhter Prozess aus benutzerbeschreibbaren Orten liest (`%APPDATA%`-Config, Temp, Benutzerprofil), darf nur einschränken, nie Rechte, Programme, Pfade oder Quellen freigeben. Offene Prüfpunkte: `docs/ideen-naechste-version.md`, S8.
 
 **Ergebnis einer Installation:** `apps::Installed { Done, RebootRequired }`; ein Fehlschlag ist immer ein `Err` mit lesbarem Grund (winget: `winget error --input <code>` liefert die offizielle, lokalisierte Beschreibung; Chocolatey: letzte `ERROR:`-Zeile). Neustart-Codes zählen als Erfolg. In der GUI hält `Shared::note_install_reboot` einen vom Installer verlangten Neustart fest, auch wenn die Registry nichts meldet.
@@ -57,4 +57,4 @@ cargo deny check                # Abhängigkeiten: Sicherheitslücken, Lizenzen,
 
 **Persistenz (`store.rs`):** Config `%APPDATA%\update-agent\config.json` wird atomar geschrieben und bei Parse-Fehlern nicht überschrieben. Log `%LOCALAPPDATA%\update-agent\update-agent.log`, Rotation ab 1 MB nach `.log.1`.
 
-**Benachrichtigungen (`notify.rs`):** Toasts über PowerShell (Absender erscheint als „Windows PowerShell“).
+**Benachrichtigungen (`notify.rs`):** Toasts über PowerShell mit eigener App-ID (`HKCU\Software\Classes\AppUserModelId\UpdateAgent`, Absender „Update-Agent“ mit Symbol).
