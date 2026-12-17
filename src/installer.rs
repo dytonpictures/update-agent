@@ -31,6 +31,10 @@ pub struct Options {
     /// Adminrechte. Bestätigt jemand die UAC-Abfrage mit einem anderen Admin-Konto, liefe der
     /// Admin-Teil sonst in dessen Profil.
     pub skip_user: bool,
+    /// Laufende Agent-Prozesse beenden (Standard). Der geplante Task setzt `false`: Die laufende EXE wird
+    /// nur umbenannt, die Oberfläche läuft weiter und startet sich später selbst neu – ohne Adminrechte.
+    /// Nicht Teil von `to_args`.
+    pub stop_running: bool,
 }
 
 impl Default for Options {
@@ -42,6 +46,7 @@ impl Default for Options {
             schedule: None,
             keep_pid: None,
             skip_user: false,
+            stop_running: true,
         }
     }
 }
@@ -169,14 +174,24 @@ pub fn install_from(src: &Path, opts: &Options) -> Result<PathBuf> {
     std::fs::create_dir_all(&dir).context("Installationsordner konnte nicht angelegt werden")?;
 
     if !sys::same_path(&src, &dst) {
-        stop_installed_instances(opts.keep_pid);
+        if opts.stop_running {
+            stop_installed_instances(opts.keep_pid);
+        }
         // Eine laufende EXE darf man nicht überschreiben, aber umbenennen.
         let old = dir.join("update-agent.old.exe");
         let _ = std::fs::remove_file(&old);
-        if dst.exists() {
+        let had_old = dst.exists();
+        if had_old {
             std::fs::rename(&dst, &old).context("Vorhandene Version konnte nicht ersetzt werden")?;
         }
-        std::fs::copy(&src, &dst).with_context(|| format!("Kopieren nach {} fehlgeschlagen", dst.display()))?;
+        if let Err(e) = std::fs::copy(&src, &dst) {
+            // Nie ohne update-agent.exe zurücklassen: Startmenü, Autostart, Task und Apps & Features zeigen darauf.
+            if had_old {
+                let _ = std::fs::remove_file(&dst);
+                let _ = std::fs::rename(&old, &dst);
+            }
+            return Err(e).with_context(|| format!("Kopieren nach {} fehlgeschlagen", dst.display()));
+        }
         let _ = std::fs::remove_file(&old); // klappt nur, wenn die alte nicht mehr läuft
     }
 
@@ -322,7 +337,7 @@ pub fn uninstall(purge: bool, keep_pid: Option<u32>, user_parts: bool) -> Result
     let dir = sys::install_dir();
     let mut steps: Vec<(&str, Step)> = vec![
         (
-            "Geplanter Task",
+            "Automatische Updates (Aufgabenplanung)",
             Box::new(|| if schedule::exists() { schedule::remove() } else { Ok(()) }),
         ),
         (
@@ -400,44 +415,27 @@ pub fn run_elevated(args: &[String]) -> Result<i32> {
     run_elevated_exe(&std::env::current_exe()?, args)
 }
 
-/// Wie [`run_elevated`], aber für eine andere EXE (z. B. eine heruntergeladene neue Version).
+/// Wie [`run_elevated`], aber für eine andere EXE (z. B. die installierte, geschützte Kopie).
+/// Wartet ohne eigenes kurzes Zeitlimit: lange Windows-Updates dürfen durchlaufen, ohne als
+/// „abgebrochen“ zu gelten. „Abgebrochen“ heißt nur noch: UAC-Abfrage abgelehnt.
 pub fn run_elevated_exe(exe: &Path, args: &[String]) -> Result<i32> {
-    let exe = exe.display().to_string().replace('\'', "''");
-    // Start-Process fügt die Argumente nur mit Leerzeichen zusammen – Werte mit
-    // Leerzeichen (z. B. Pfade) daher selbst in Anführungszeichen setzen.
-    let list = args
-        .iter()
-        .map(|a| {
-            let a = if a.is_empty() || a.contains(' ') {
-                format!("\"{a}\"")
-            } else {
-                a.clone()
-            };
-            format!("'{}'", a.replace('\'', "''"))
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let out = ps::run_timeout(
-        &format!(
-            "$p = Start-Process -FilePath '{exe}' -ArgumentList {list} -Verb RunAs -WindowStyle Hidden -Wait -PassThru; \
-             $p.ExitCode"
-        ),
-        30 * sys::MINUTE,
-    )
-    .context("Abgebrochen (keine Administratorrechte erteilt)")?;
-    out.trim()
-        .lines()
-        .last()
-        .and_then(|l| l.trim().parse().ok())
-        .context("Unerwartete Antwort beim Start mit Adminrechten")
+    sys::run_as_admin(exe, args)
 }
 
 /// Startet die installierte EXE (Oberfläche) – aus einem nicht erhöhten Prozess heraus
 /// läuft sie dann auch ohne Adminrechte.
 pub fn launch_installed() -> Result<()> {
-    Command::new(sys::installed_exe())
-        .arg("gui")
-        .spawn()
+    launch_installed_with(false)
+}
+
+/// Startet die installierte Version, mit `tray` nur im Infobereich (ohne Fenster).
+pub fn launch_installed_with(tray: bool) -> Result<()> {
+    let mut cmd = Command::new(sys::installed_exe());
+    cmd.arg("gui");
+    if tray {
+        cmd.arg("--tray");
+    }
+    cmd.spawn()
         .context("Installierte Version konnte nicht gestartet werden")?;
     Ok(())
 }
@@ -455,6 +453,7 @@ mod tests {
             schedule: Some(("03:00".into(), Some("SUN".into()))),
             keep_pid: None,
             skip_user: false,
+            stop_running: true,
         };
         assert_eq!(
             o.to_args(),

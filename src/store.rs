@@ -38,6 +38,9 @@ pub struct Config {
     /// Keinen Wiederherstellungspunkt vor Updates mit Adminrechten anlegen.
     #[serde(default)]
     pub disable_restore_point: bool,
+    /// Den Update-Agent NICHT automatisch über die automatischen Updates aktualisieren.
+    #[serde(default)]
+    pub disable_agent_auto_update: bool,
 }
 
 impl Config {

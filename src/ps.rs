@@ -44,22 +44,15 @@ pub fn run_timeout(script: &str, timeout: Duration) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// Läuft der Prozess mit Administratorrechten?
+/// Läuft der Prozess mit Administratorrechten? (direkt über Win32, ohne PowerShell)
 pub fn is_admin() -> bool {
-    run(
-        "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent())\
-         .IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)",
-    )
-    .map(|s| s.eq_ignore_ascii_case("true"))
-    .unwrap_or(false)
+    sys::is_admin()
 }
 
-/// Wartet Windows auf einen Neustart?
+/// Wartet Windows auf einen Neustart? (direkt in der Registry, ohne PowerShell)
 pub fn reboot_pending() -> bool {
-    run("(Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired') -or \
-         (Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending')")
-        .map(|s| s.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+    sys::hklm_key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired")
+        || sys::hklm_key_exists(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending")
 }
 
 /// Neustart mit Vorwarnung planen (fester Pfad zu shutdown.exe).

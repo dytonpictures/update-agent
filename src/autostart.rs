@@ -19,8 +19,16 @@ pub fn is_enabled() -> bool {
     reg(&["query", KEY, "/v", VALUE]).unwrap_or(false)
 }
 
+/// Ist der Agent installiert, startet immer die installierte, geschützte Version mit Windows –
+/// auch wenn gerade eine heruntergeladene Kopie läuft. Sonst diese EXE.
 pub fn set(enabled: bool) -> Result<()> {
-    set_for(&std::env::current_exe()?, enabled)
+    let installed = sys::installed_exe();
+    let exe = if installed.exists() {
+        installed
+    } else {
+        std::env::current_exe()?
+    };
+    set_for(&exe, enabled)
 }
 
 /// Wie [`set`], aber für eine bestimmte EXE (z. B. die gerade installierte).

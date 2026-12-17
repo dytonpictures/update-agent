@@ -7,12 +7,14 @@ mod icon;
 mod installer;
 mod notify;
 mod office;
+mod ota;
 mod ps;
 mod restore;
 mod schedule;
 mod selfupdate;
 mod store;
 mod sys;
+mod text;
 mod tray;
 mod winget;
 mod winupdate;
@@ -58,6 +60,9 @@ enum Cmd {
         /// Bei Bedarf automatisch neu starten (5 Minuten Vorwarnung)
         #[arg(long)]
         reboot: bool,
+        /// Ohne Konsolenfenster (für den geplanten Task): Ergebnis nur im Log
+        #[arg(long, requires = "yes")]
+        quiet: bool,
     },
     /// Bestimmte Version eines Programms installieren (auch ältere = Downgrade)
     Install {
@@ -159,13 +164,50 @@ enum Cmd {
         #[arg(long)]
         skip_user: bool,
     },
-    /// Update-Agent selbst aktualisieren (über die GitHub CLI)
+    /// Update-Agent selbst aktualisieren (signiertes Update aus dem öffentlichen Release)
     SelfUpdate {
         /// Nur prüfen, nichts installieren
         #[arg(long)]
         check: bool,
     },
     /// (intern) Admin-Teile einer Installation aus der Oberfläche ausführen
+    /// Signierschlüssel für Agent-Updates erzeugen (einmalig, auf dem eigenen PC)
+    #[command(hide = true)]
+    GenSigningKey {
+        /// Ordner für signing-key.secret.txt und signing-key.pub.txt
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Manifest für ein Release erzeugen (CI)
+    #[command(hide = true)]
+    MakeManifest {
+        /// Architektur=Pfad, z. B. x64=target/release/update-agent.exe (mehrfach)
+        #[arg(long, required = true)]
+        exe: Vec<String>,
+        #[arg(long)]
+        version: String,
+        /// Datei mit den Release-Notizen
+        #[arg(long)]
+        notes: std::path::PathBuf,
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Manifest signieren (CI, Schlüssel aus UPDATE_SIGNING_KEY)
+    #[command(hide = true)]
+    SignManifest {
+        #[arg(long = "in")]
+        input: std::path::PathBuf,
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Manifest mit dem eingebauten öffentlichen Schlüssel prüfen (CI)
+    #[command(hide = true)]
+    VerifyManifest {
+        #[arg(long = "in")]
+        input: std::path::PathBuf,
+        #[arg(long)]
+        sig: std::path::PathBuf,
+    },
     #[command(hide = true)]
     ElevatedInstall {
         /// Chocolatey-Paket: "id" oder "id=version"
@@ -238,7 +280,18 @@ fn run(cli: Cli) -> Result<bool> {
     match cli.cmd.unwrap_or(Cmd::Gui { tray: false }) {
         Cmd::Gui { tray } => gui::run(tray).map(|_| true),
         Cmd::Check { scope } => check(scope),
-        Cmd::Update { scope, yes, reboot } => update(scope, yes, reboot),
+        Cmd::Update {
+            scope,
+            yes,
+            reboot,
+            quiet,
+        } => {
+            if quiet {
+                // Ein Fenster, das jemand nachts schließt, bräche sonst die Updates ab.
+                gui::win::detach_console();
+            }
+            update(scope, yes, reboot, quiet)
+        }
         Cmd::Install { id, version, choco } => {
             let _lock = sys::WorkLock::try_acquire().context(sys::BUSY_ELSEWHERE)?;
             let up = package(&id, choco);
@@ -315,6 +368,7 @@ fn run(cli: Cli) -> Result<bool> {
                 schedule: schedule.map(|t| (t, day)),
                 keep_pid,
                 skip_user,
+                stop_running: true,
             };
             install_self(&opts, launch)
         }
@@ -324,6 +378,44 @@ fn run(cli: Cli) -> Result<bool> {
             keep_pid,
             skip_user,
         } => uninstall(quiet, purge, keep_pid, skip_user),
+        Cmd::GenSigningKey { out } => gen_signing_key(&out),
+        Cmd::MakeManifest {
+            exe,
+            version,
+            notes,
+            out,
+        } => {
+            let mut files = Vec::new();
+            for spec in &exe {
+                let (arch, path) = spec
+                    .split_once('=')
+                    .with_context(|| format!("--exe erwartet Architektur=Pfad, nicht '{spec}'"))?;
+                let bytes = std::fs::read(path).with_context(|| format!("{path} nicht lesbar"))?;
+                files.push((arch.to_string(), bytes));
+            }
+            let notes = std::fs::read_to_string(&notes).with_context(|| format!("{} nicht lesbar", notes.display()))?;
+            let refs: Vec<(&str, &[u8])> = files.iter().map(|(a, b)| (a.as_str(), b.as_slice())).collect();
+            std::fs::write(
+                &out,
+                ota::make_manifest(&version, &refs, notes.trim_start_matches('\u{feff}'))?,
+            )?;
+            println!("Manifest geschrieben: {}", out.display());
+            Ok(true)
+        }
+        Cmd::SignManifest { input, out } => {
+            let seed = std::env::var("UPDATE_SIGNING_KEY").context("UPDATE_SIGNING_KEY fehlt")?;
+            let seed = ota::decode_key(&seed).context("UPDATE_SIGNING_KEY ist ungültig")?;
+            let json = std::fs::read(&input)?;
+            std::fs::write(&out, ota::sign(&json, &seed))?;
+            println!("Signatur geschrieben: {}", out.display());
+            Ok(true)
+        }
+        Cmd::VerifyManifest { input, sig } => {
+            let key = ota::public_key().context(ota::NOT_CONFIGURED)?;
+            let m = ota::verify_manifest(&std::fs::read(&input)?, &std::fs::read_to_string(&sig)?, &key)?;
+            println!("Signatur gültig: Version {} ({} Datei(en))", m.version, m.files.len());
+            Ok(true)
+        }
         Cmd::ElevatedInstall { choco, windows, result } => {
             elevated::run(&choco, windows, &result)?;
             Ok(true)
@@ -344,6 +436,7 @@ fn run(cli: Cli) -> Result<bool> {
                 schedule: None,
                 keep_pid,
                 skip_user,
+                stop_running: true,
             };
             let result = selfupdate::install_verified(&from, &sha256, &opts);
             match &result {
@@ -431,7 +524,7 @@ fn check(scope: Scope) -> Result<bool> {
     Ok(true)
 }
 
-fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
+fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
     let cfg = Config::load()?;
     let admin = ps::is_admin();
     let mut do_windows = scope.windows();
@@ -463,8 +556,8 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
             .partition(|u| admin || !u.source.needs_admin());
         if !skipped.is_empty() {
             println!(
-                "Hinweis: {} Chocolatey-Update(s) übersprungen – dafür als Administrator starten.\n",
-                skipped.len()
+                "Hinweis: {} übersprungen – dafür als Administrator starten.\n",
+                text::count(skipped.len(), "Chocolatey-Update")
             );
         }
         ok
@@ -493,13 +586,22 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
     let mut win_count = 0;
     if do_windows {
         println!("== Windows Update ==\n  Suche läuft...");
-        let ups = winupdate::search()?;
-        win_count = ups.len();
-        if ups.is_empty() {
-            println!("  Alles aktuell.");
-        }
-        for u in &ups {
-            println!("  {} [{}]", u.title, u.kb);
+        // Ein Fehler hier darf die Programm-Updates nicht verhindern (geplanter Task).
+        match winupdate::search() {
+            Ok(ups) => {
+                win_count = ups.len();
+                if ups.is_empty() {
+                    println!("  Alles aktuell.");
+                }
+                for u in &ups {
+                    println!("  {} [{}]", u.title, u.kb);
+                }
+            }
+            Err(e) => {
+                all_ok = false;
+                eprintln!("  Fehler: {e:#}");
+                log(&format!("FEHLER: {e:#}"));
+            }
         }
         println!();
     }
@@ -507,7 +609,17 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
     if apps.is_empty() && win_count == 0 {
         println!("Nichts zu tun.");
         log("Keine Updates verfügbar.");
-        return Ok(true);
+        // Der Agent selbst kann trotzdem eine neue Version haben (nur im geplanten Task).
+        if unattended_agent_update_allowed(&cfg, admin, quiet) {
+            if let Some(_lock) = sys::WorkLock::try_acquire() {
+                if let Some(v) = self_update_unattended() {
+                    if let Some(body) = run_summary(0, 0, false, Some(&v)) {
+                        notify::toast("Automatische Updates", &body);
+                    }
+                }
+            }
+        }
+        return Ok(all_ok);
     }
 
     if !yes && !confirm("Diese Updates jetzt installieren?")? {
@@ -528,18 +640,24 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
     }
 
     let mut needs_reboot = false;
+    let (mut n_ok, mut n_failed) = (0usize, 0usize);
     for u in &apps {
         println!("\n>> Aktualisiere {} ...", u.name);
         let line = format!("[{}] {} {} -> {}", u.source.label(), u.id, u.version, u.available);
-        match apps::upgrade(u, false) {
-            Ok(apps::Installed::Done) => log(&format!("OK      {line}")),
+        match apps::upgrade(u, quiet) {
+            Ok(apps::Installed::Done) => {
+                n_ok += 1;
+                log(&format!("OK      {line}"));
+            }
             Ok(apps::Installed::RebootRequired) => {
+                n_ok += 1;
                 needs_reboot = true;
                 println!("   Neustart nötig, um abzuschließen.");
                 log(&format!("OK      {line} (Neustart nötig)"));
             }
             Err(e) => {
                 all_ok = false;
+                n_failed += 1;
                 eprintln!("   Update von {} fehlgeschlagen: {e:#}", u.id);
                 log(&format!("FEHLER  {line} – {e:#}"));
             }
@@ -548,15 +666,27 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
 
     if win_count > 0 {
         println!("\n>> Windows-Updates werden heruntergeladen und installiert (kann lange dauern)...");
-        let summary = winupdate::install_all()?;
-        for r in &summary.results {
-            println!("   [{}] {}", winupdate::code_text(r.code), r.title);
-            log(&format!("WINUPD  [{}] {}", winupdate::code_text(r.code), r.title));
-            if r.code != 2 {
+        match winupdate::install_all() {
+            Ok(summary) => {
+                for r in &summary.results {
+                    println!("   {}", r.line());
+                    log(&format!("WINUPD  {}", r.line()));
+                    if r.code == 2 {
+                        n_ok += 1;
+                    } else {
+                        all_ok = false;
+                        n_failed += 1;
+                    }
+                }
+                needs_reboot |= summary.reboot_required;
+            }
+            Err(e) => {
                 all_ok = false;
+                n_failed += 1;
+                eprintln!("   Windows Update fehlgeschlagen: {e:#}");
+                log(&format!("FEHLER  Windows Update – {e:#}"));
             }
         }
-        needs_reboot |= summary.reboot_required;
     }
     needs_reboot |= ps::reboot_pending();
 
@@ -572,6 +702,18 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
     log(&format!(
         "Update beendet (erfolgreich={all_ok}, neustart_noetig={needs_reboot})"
     ));
+    // Ohne Konsole (geplanter Task) sieht sonst niemand, was passiert ist.
+    // Zuletzt der Agent selbst – nach den Updates, damit ein Fehler hier nichts anderes aufhält.
+    let agent = if unattended_agent_update_allowed(&cfg, admin, quiet) {
+        self_update_unattended()
+    } else {
+        None
+    };
+    if quiet {
+        if let Some(body) = run_summary(n_ok, n_failed, needs_reboot, agent.as_deref()) {
+            notify::toast("Automatische Updates", &body);
+        }
+    }
 
     if needs_reboot {
         if reboot {
@@ -583,6 +725,100 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
         }
     }
     Ok(all_ok)
+}
+
+/// Neues Schlüsselpaar: privater Teil nur in eine neue Datei (nie auf die Konsole), öffentlicher Teil
+/// zusätzlich auf die Konsole (gehört nach `update-signing-key.pub`).
+fn gen_signing_key(out: &std::path::Path) -> Result<bool> {
+    use std::io::Write as _;
+    let seed = ota::new_seed()?;
+    let public = ota::encode(&ota::public_from_seed(&seed));
+    std::fs::create_dir_all(out)?;
+    let write_new = |name: &str, text: &str| -> Result<()> {
+        let path = out.join(name);
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .with_context(|| format!("{} existiert schon oder ist nicht beschreibbar", path.display()))?;
+        f.write_all(text.as_bytes())?;
+        Ok(())
+    };
+    write_new("signing-key.secret.txt", &ota::encode(&seed))?;
+    write_new("signing-key.pub.txt", &public)?;
+    println!("Öffentlicher Schlüssel (für update-signing-key.pub): {public}");
+    println!(
+        "Privater Schlüssel: {} – als GitHub-Secret UPDATE_SIGNING_KEY anlegen, danach die Datei löschen.",
+        out.join("signing-key.secret.txt").display()
+    );
+    Ok(true)
+}
+
+/// Text der Benachrichtigung nach einem unbeaufsichtigten Lauf; `None`, wenn nichts passiert ist.
+fn run_summary(ok: usize, failed: usize, reboot: bool, agent: Option<&str>) -> Option<String> {
+    if ok + failed == 0 && agent.is_none() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if ok > 0 {
+        parts.push(format!("{} installiert", text::count(ok, "Update")));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} fehlgeschlagen"));
+    }
+    if let Some(v) = agent {
+        parts.push(format!("Update-Agent {v} installiert"));
+    }
+    if reboot {
+        parts.push("Bitte neu starten".into());
+    }
+    Some(parts.join(" · "))
+}
+
+/// Darf dieser Lauf den Agenten selbst aktualisieren? Nur der geplante Task (still, mit Adminrechten,
+/// aus dem geschützten Programmordner). Die Einstellung kann es nur abschalten.
+fn unattended_agent_update_allowed(cfg: &Config, admin: bool, quiet: bool) -> bool {
+    quiet && admin && sys::running_installed() && !cfg.disable_agent_auto_update && ota::public_key().is_some()
+}
+
+/// Neue Agent-Version ohne Rückfrage installieren (geplanter Task, hält die `WorkLock`). Die EXE wird
+/// direkt in den geschützten Programmordner geladen und dort gegen das signierte Manifest geprüft.
+/// Laufende Agent-Prozesse (Tray) laufen weiter und starten sich später selbst neu.
+/// Gibt die installierte Version zurück; Fehler landen nur im Log.
+fn self_update_unattended() -> Option<String> {
+    let result = (|| -> Result<Option<String>> {
+        let m = ota::latest()?;
+        if !selfupdate::is_newer(&m.version, installer::VERSION) {
+            return Ok(None);
+        }
+        let staged = sys::install_dir().join("update-agent.new.exe");
+        let _ = std::fs::remove_file(&staged);
+        let installed = ota::download_exe(&m, &staged).and_then(|_| {
+            let opts = installer::Options {
+                keep_pid: Some(std::process::id()),
+                skip_user: true,
+                stop_running: false,
+                ..installer::Options::current()
+            };
+            installer::install_from(&staged, &opts)
+        });
+        let _ = std::fs::remove_file(&staged);
+        installed?;
+        Ok(Some(m.version))
+    })();
+    match result {
+        Ok(Some(v)) => {
+            println!("Update-Agent auf Version {v} aktualisiert.");
+            log(&format!("OK      Agent {} -> {v}", installer::VERSION));
+            Some(v)
+        }
+        Ok(None) => None,
+        Err(e) => {
+            eprintln!("Agent-Update fehlgeschlagen: {e:#}");
+            log(&format!("FEHLER  Agent-Update – {e:#}"));
+            None
+        }
+    }
 }
 
 fn exclude(action: ExcludeCmd) -> Result<bool> {
@@ -615,6 +851,13 @@ fn exclude(action: ExcludeCmd) -> Result<bool> {
 
 /// Installiert den Agenten auf diesem PC. Ohne Adminrechte wird per UAC nachgefragt.
 fn install_self(opts: &installer::Options, launch: bool) -> Result<bool> {
+    // Die Neuinstallation beendet andere Agent-Prozesse – nie während eines Update-Laufs. Den Admin-Teil
+    // (`--skip-user`) startet ein Aufrufer, der die Sperre schon hält.
+    let _lock = if opts.skip_user {
+        None
+    } else {
+        Some(sys::WorkLock::try_acquire().context(sys::BUSY_ELSEWHERE)?)
+    };
     if ps::is_admin() {
         let dst = installer::install(opts)?;
         println!("Installiert: {} (Version {})", dst.display(), installer::VERSION);
@@ -662,6 +905,12 @@ fn uninstall(quiet: bool, purge: bool, keep_pid: Option<u32>, skip_user: bool) -
         println!("Abgebrochen.");
         return Ok(true);
     }
+    // Wie bei install-self: den Admin-Teil (`--skip-user`) startet ein Aufrufer, der die Sperre hält.
+    let _lock = if skip_user {
+        None
+    } else {
+        Some(sys::WorkLock::try_acquire().context(sys::BUSY_ELSEWHERE)?)
+    };
     if ps::is_admin() {
         installer::uninstall(purge, keep_pid, !skip_user)?;
     } else {
@@ -723,8 +972,10 @@ fn confirm(question: &str) -> Result<bool> {
 }
 
 fn validate_time(t: &str) -> Result<()> {
-    let ok = t.len() == 5
-        && t.as_bytes()[2] == b':'
+    let b = t.as_bytes();
+    let ok = b.len() == 5
+        && b[2] == b':'
+        && [0, 1, 3, 4].iter().all(|&i| b[i].is_ascii_digit())
         && t[..2].parse::<u8>().is_ok_and(|h| h < 24)
         && t[3..].parse::<u8>().is_ok_and(|m| m < 60);
     if !ok {
@@ -753,7 +1004,7 @@ fn self_update(check_only: bool) -> Result<bool> {
     }
     match selfupdate::check() {
         Check::UpToDate => println!("Aktuell (Version {}).", installer::VERSION),
-        Check::GhMissing | Check::NotLoggedIn => println!("{}", selfupdate::GH_HINT),
+        Check::NotConfigured => println!("{}", ota::NOT_CONFIGURED),
         Check::Failed(e) => bail!("Agent-Update konnte nicht geprüft werden: {e}"),
         Check::Available(r) if check_only => {
             println!(
@@ -769,11 +1020,44 @@ fn self_update(check_only: bool) -> Result<bool> {
             };
             println!("Lade Version {} …", r.version);
             let exe = selfupdate::download(&r)?;
-            println!("Prüfsumme stimmt. Administratorrechte werden angefordert …");
+            println!("Signatur und Prüfsumme stimmen. Administratorrechte werden angefordert …");
             selfupdate::install(&exe)?;
             log(&format!("Agent aktualisiert: {} -> {}", installer::VERSION, r.version));
             println!("Update-Agent wurde auf Version {} aktualisiert.", r.version);
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_summary_names_results() {
+        assert_eq!(run_summary(0, 0, false, None), None);
+        assert_eq!(run_summary(3, 0, false, None).as_deref(), Some("3 Updates installiert"));
+        assert_eq!(run_summary(1, 0, false, None).as_deref(), Some("1 Update installiert"));
+        assert_eq!(
+            run_summary(2, 1, true, None).as_deref(),
+            Some("2 Updates installiert · 1 fehlgeschlagen · Bitte neu starten")
+        );
+        assert_eq!(
+            run_summary(0, 0, false, Some("0.5.1")).as_deref(),
+            Some("Update-Agent 0.5.1 installiert")
+        );
+        assert_eq!(
+            run_summary(2, 0, false, Some("0.5.1")).as_deref(),
+            Some("2 Updates installiert · Update-Agent 0.5.1 installiert")
+        );
+    }
+
+    #[test]
+    fn validate_time_is_strict() {
+        assert!(validate_time("03:00").is_ok());
+        assert!(validate_time("23:59").is_ok());
+        for bad in ["3:00", "+3:00", "24:00", "03:60", "0300", "03:0a", ""] {
+            assert!(validate_time(bad).is_err(), "{bad}");
+        }
+    }
 }

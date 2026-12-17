@@ -3,6 +3,7 @@
 Stand: 2026-12-17 · Grundlage: Code in `src/`, README, CLAUDE.md, Spec/Plan/Ledger der Verbesserungswelle 1.
 Was im Ledger (`.superpowers/sdd/2026-12-16-verbesserungswelle/progress.md`) schon behoben ist, steht hier nicht.
 Das neue Programmsymbol mit Desktop-Verknüpfung ist gerade in Arbeit und fehlt hier deshalb.
+**In 0.4.5 behoben (zuerst als 0.4.1 geplant):** B1–B10, B12, B13, B14, S2, S6 und F1 (a) (Benachrichtigung nach dem Task-Lauf; siehe CHANGELOG). Noch offen aus Abschnitt 2: B11.
 Zeilenangaben beziehen sich auf den Stand vom 17.12.2026. `cargo test`: 49/49 grün, ein Test aber einmal von vier Läufen rot (siehe D3).
 
 ---
@@ -175,6 +176,31 @@ Zeilenangaben beziehen sich auf den Stand vom 17.12.2026. `cargo test`: 49/49 gr
 
 ---
 
+## 3b. Software-Aufbau (eigenes Projekt nach 0.4.5, Wunsch des Nutzers 17.12.2026)
+
+Bestandsaufnahme (Stand 0.4.1): 7 850 Zeilen. Am größten sind `gui.rs` (1 400), `gui/pages.rs` (1 240) und `main.rs` (890).
+PowerShell wird an 13 Stellen gestartet, `reg.exe` an mehreren. Win32-FFI ist verstreut (`sys.rs`, `gui::win`, `tray.rs`).
+
+### A1 – Ablauf „Updates installieren“ an einer Stelle
+- **Warum:** Die Reihenfolge (suchen, filtern, Wiederherstellungspunkt, Programme, Windows, Neustart, Benachrichtigung) gibt es zweimal: in `main.rs::update` (Kommandozeile/Task) und in `gui.rs::install` samt `run_elevated_part`. Fixes müssen doppelt gemacht werden (B2 betraf nur die eine Seite).
+- **Vorschlag:** Modul `run.rs` mit einer reinen Planungsfunktion (`plan(&found, &cfg, admin) -> Plan`, testbar) und einem Ausführer mit Rückmelde-Callback, den Oberfläche, Tray und Task gemeinsam nutzen.
+- **Aufwand:** M–L · **Priorität:** hoch
+
+### A2 – Oberfläche aufteilen
+- **Vorschlag:** `gui.rs` in `gui/state.rs` (Shared, RowState), `gui/jobs.rs` (start_job, search, install, Agent-Update), `gui/win.rs` (Fenster/Einzelinstanz) aufteilen. `pages.rs` je Seite in `gui/pages/*.rs`. Kein Verhaltenswechsel; die Tests ziehen mit um.
+- **Aufwand:** M · **Priorität:** mittel
+
+### A3 – Weniger PowerShell, mehr direkte Windows-Aufrufe
+- **Vorschlag:** Ein Modul `win32.rs` bündelt die FFI. Registry über `RegGetValueW`/`RegSetValueExW` statt `reg.exe`; Verknüpfungen über `IShellLinkW`; Hash über `sha2` (kommt mit 0.4.5). Windows Update und Benachrichtigungen bleiben vorerst in PowerShell (COM/WinRT ohne große Abhängigkeit wäre viel Code).
+- **Nutzen:** schneller, läuft auch bei gesperrter PowerShell (AppLocker), weniger Angriffsfläche.
+- **Aufwand:** M · **Priorität:** mittel
+
+### A4 – Admin-Teil als klar abgegrenzte Schnittstelle
+- **Vorschlag:** Alle erhöhten Befehle (`elevated-install`, `install-verified`, `schedule`, `install-self --skip-user`, `uninstall --skip-user`) bekommen einen gemeinsamen Eintrittspunkt, der Herkunft und Argumente prüft (S8). Dazu ein Test je Befehl, der zeigt, dass Benutzer-Config nur einschränkt.
+- **Aufwand:** M · **Priorität:** mittel
+
+---
+
 ## 4. Neue Funktionen
 
 ### F1 – Ergebnis des automatischen Laufs sichtbar machen
@@ -270,6 +296,12 @@ Zeilenangaben beziehen sich auf den Stand vom 17.12.2026. `cargo test`: 49/49 gr
 - **Warum:** Beobachtet: Von vier Läufen von `cargo test` am 17.12.2026 schlug der erste in genau diesem Test fehl, drei Wiederholungen waren grün. Der Test nutzt die echte, rechnerweite Sperre `Local\UpdateAgentWork` (`src/sys.rs:259`, `src/gui.rs:1369-1393`). Auf dem Entwickler-PC läuft gleichzeitig der installierte Agent (`update-agent.exe`, Sitzung „Console“). Hält dieser oder ein zweiter Testlauf die Sperre, scheitert `expect("Sperre im Test frei")`. Auch ein Test des Selbst-Updates würde dann die echte Installation blockieren.
 - **Vorschlag:** Den Namen der Sperre unter `cfg(test)` eindeutig machen (`Local\UpdateAgentWork-test-<pid>`), z. B. über eine Funktion `sys::work_lock_name()`.
 - **Nutzen:** Die Testsuite ist reproduzierbar grün, und Tests stören den laufenden Agenten nicht.
+- **Aufwand:** S · **Priorität:** mittel
+
+### D4 – Abhängigkeiten nachziehen (für 0.4.6 vorgemerkt, 17.12.2026)
+- **Warum:** Dependabot-PR #4 (tray-icon 0.21 → 0.28, base64 0.22 → 0.23) wurde geschlossen, damit 0.4.5 beim erprobten Stand bleibt. PR #3 (eframe 0.31 → 0.38) ebenfalls; der gehört zum Projekt „Software-Aufbau“ (3b).
+- **Vorschlag 0.4.6:** tray-icon und base64 anheben. Einzige Code-Änderung laut Probe-Build: `MenuEvent::set_event_handler(Some(Arc::new(|e| …)))` in `tray.rs` (der Handler wird jetzt als `Arc` übergeben). Danach das Tray-Menü unter Windows ausprobieren: alle Einträge, „Einzeln aktualisieren“, Beenden, Neustart nach Agent-Update – wegen der bekannten Falle, dass das Menü im Handler nicht verändert werden darf.
+- **Nutzen:** Aktuelle Bibliotheken, Dependabot schlägt sie sonst immer wieder vor.
 - **Aufwand:** S · **Priorität:** mittel
 
 ---

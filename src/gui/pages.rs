@@ -1,8 +1,8 @@
 //! Fensteraufbau: Navigationsbaum links, Seiten rechts.
 
 use super::{
-    banner, draw_row, install, load_versions, lock, open_path, search, start_job, win, App, InstallForm, Page,
-    RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_YES, TITLE,
+    banner, draw_header, draw_row, install, load_versions, lock, open_path, search, start_job, win, App, InstallForm,
+    Page, RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_UNKNOWN, SCHED_YES, TITLE,
 };
 use crate::store::{self, Config};
 use crate::{autostart, installer, ps, schedule, sys, tray};
@@ -33,6 +33,47 @@ struct Actions {
     uninstall: bool,
     /// Neue Agent-Version laden und installieren
     update_agent: bool,
+    /// Geplanten Task einrichten/ändern oder entfernen
+    schedule: Option<ScheduleChange>,
+}
+
+enum ScheduleChange {
+    Set { time: String, day: Option<&'static str> },
+    Remove,
+}
+
+impl ScheduleChange {
+    /// Argumente für den Admin-Teil (`update-agent schedule …`).
+    fn args(&self) -> Vec<String> {
+        match self {
+            ScheduleChange::Set { time, day } => {
+                let mut a = vec!["schedule".to_string(), "--time".into(), time.clone()];
+                if let Some(d) = day {
+                    a.push("--day".into());
+                    a.push((*d).into());
+                }
+                a
+            }
+            ScheduleChange::Remove => vec!["schedule".into(), "--remove".into()],
+        }
+    }
+
+    fn run_here(&self) -> anyhow::Result<()> {
+        match self {
+            ScheduleChange::Set { time, day } => schedule::create(time, *day),
+            ScheduleChange::Remove => schedule::remove(),
+        }
+    }
+
+    fn done_text(&self) -> String {
+        match self {
+            ScheduleChange::Set { time, day } => format!(
+                "Automatische Updates eingerichtet ({} um {time})",
+                DAYS.iter().find(|(_, d)| d == day).map_or("täglich", |(n, _)| n)
+            ),
+            ScheduleChange::Remove => "Automatische Updates entfernt".into(),
+        }
+    }
 }
 
 impl eframe::App for App {
@@ -103,7 +144,7 @@ impl eframe::App for App {
             Page::Updates => self.page_updates(ui, &mut g, busy, &mut acts),
             Page::History => page_history(ui, &mut g),
             Page::General => self.page_general(ui, &mut g, busy, &mut acts),
-            Page::Schedule => self.page_schedule(ui, &mut g, busy),
+            Page::Schedule => self.page_schedule(ui, &mut g, busy, &mut acts),
             Page::Exclusions => self.page_exclusions(ui, busy, &mut acts),
             Page::About => self.page_about(ui, &g, busy, &mut acts),
         });
@@ -196,6 +237,7 @@ impl App {
                             keep_pid: None,
                             // Autostart setzt dieses Fenster selbst (als der eigentliche Benutzer).
                             skip_user: true,
+                            stop_running: true,
                         });
                         close = true;
                     }
@@ -218,7 +260,7 @@ impl App {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label("Entfernt Programm, Startmenü-Eintrag, Autostart und geplanten Task.");
+                ui.label("Entfernt Programm, Startmenü-Eintrag, Autostart und automatische Updates.");
                 ui.label(RichText::new("Konfiguration und Log bleiben erhalten.").weak());
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -340,7 +382,7 @@ impl App {
             } else if pending_total == 0 {
                 ui.label(RichText::new("✓ Alles aktuell").color(GREEN).strong());
             } else {
-                ui.label(RichText::new(format!("{pending_total} Update(s) verfügbar")).strong());
+                ui.label(RichText::new(format!("{} verfügbar", crate::text::count(pending_total, "Update"))).strong());
             }
             if let Some(t) = &g.last_search {
                 ui.label(RichText::new(format!("· zuletzt gesucht {t}")).weak());
@@ -363,7 +405,7 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let label = if selected_count > 0 {
-                format!("{selected_count} Update(s) installieren")
+                format!("{} installieren", crate::text::count(selected_count, "Update"))
             } else {
                 "Installieren".to_string()
             };
@@ -379,8 +421,9 @@ impl App {
                 .add_enabled(enabled, button.min_size(egui::vec2(170.0, 26.0)))
                 .on_disabled_hover_text("Nichts ausgewählt");
             let response = if needs_uac {
-                response
-                    .on_hover_text("Für Chocolatey-/Windows-Updates fragt Windows einmal nach Administratorrechten.")
+                response.on_hover_text(
+                    "Für Chocolatey- und Windows-Updates fragt Windows einmal nach Administratorrechten.",
+                )
             } else {
                 response
             };
@@ -403,16 +446,23 @@ impl App {
             });
         }
         if let Some(r) = &g.agent_update {
-            let text = format!(
-                "Neue Update-Agent-Version {} verfügbar (installiert: {}).",
-                r.version,
-                installer::VERSION
-            );
+            let text = if g.agent_auto {
+                format!(
+                    "Update-Agent {} wird bei den nächsten automatischen Updates installiert.",
+                    r.version
+                )
+            } else {
+                format!(
+                    "Update-Agent {} ist bereit (installiert: {}).",
+                    r.version,
+                    installer::VERSION
+                )
+            };
             banner(ui, &text, |ui| {
                 acts.update_agent = ui
-                    .add_enabled(!busy, egui::Button::new("Agent aktualisieren"))
+                    .add_enabled(!busy, egui::Button::new("Jetzt installieren"))
                     .on_hover_text(
-                        "Lädt die neue Version, prüft die Prüfsumme und installiert sie (Administratorrechte).",
+                        "Lädt die neue Version, prüft sie und installiert sie. Windows fragt dabei nach Administratorrechten.",
                     )
                     .clicked();
             });
@@ -509,9 +559,10 @@ impl App {
                         ui.add_space(2.0);
                         egui::Grid::new("apps")
                             .striped(true)
-                            .num_columns(5)
+                            .num_columns(6)
                             .spacing([12.0, 6.0])
                             .show(ui, |ui| {
+                                draw_header(ui);
                                 for row in g.apps.iter_mut().filter(|r| !r.excluded) {
                                     draw_row(ui, row, admin, busy, &mut acts.row);
                                 }
@@ -527,9 +578,10 @@ impl App {
                             .default_open(false)
                             .show(ui, |ui| {
                                 egui::Grid::new("excluded")
-                                    .num_columns(5)
+                                    .num_columns(6)
                                     .spacing([12.0, 6.0])
                                     .show(ui, |ui| {
+                                        draw_header(ui);
                                         for row in g.apps.iter_mut().filter(|r| r.excluded) {
                                             draw_row(ui, row, admin, busy, &mut acts.row);
                                         }
@@ -568,7 +620,8 @@ impl App {
                             );
                         }
                         for u in &g.win {
-                            ui.label(format!("•  {}   {}", u.title, u.kb));
+                            // Lange Namen umbrechen statt rechts abschneiden.
+                            ui.add(egui::Label::new(win_line(&u.title, &u.kb)).wrap());
                         }
                     }
                 });
@@ -625,7 +678,7 @@ impl App {
             if ui
                 .checkbox(
                     &mut on,
-                    "Vor Updates mit Adminrechten einen Wiederherstellungspunkt anlegen",
+                    "Vor Updates mit Administratorrechten einen Wiederherstellungspunkt anlegen",
                 )
                 .changed()
             {
@@ -636,8 +689,23 @@ impl App {
             }
             hint(
                 ui,
-                "Gilt für Windows-, Chocolatey-Updates und den geplanten Task. Windows legt höchstens einen \
+                "Gilt für Windows-, Chocolatey-Updates und die automatischen Updates. Windows legt höchstens einen \
                  Punkt pro 24 Stunden an; ist der Computerschutz aus, laufen die Updates trotzdem.",
+            );
+        });
+
+        section(ui, "Update-Agent selbst", |ui| {
+            let mut on = !self.cfg.disable_agent_auto_update;
+            if ui.checkbox(&mut on, "Update-Agent automatisch aktualisieren").changed() {
+                match Config::modify(|c| c.disable_agent_auto_update = !on) {
+                    Ok(c) => self.cfg = c,
+                    Err(e) => g.log(format!("Einstellung nicht gespeichert: {e:#}")),
+                }
+            }
+            hint(
+                ui,
+                "Neue Versionen werden bei den automatischen Updates installiert, ohne Rückfrage. \
+                 Es wird nur installiert, was nachweislich vom Hersteller stammt (signiert).",
             );
         });
 
@@ -696,7 +764,7 @@ impl App {
     // Einstellungen: Automatisch installieren
     // ------------------------------------------------------------------
 
-    fn page_schedule(&mut self, ui: &mut egui::Ui, g: &mut Shared, busy: bool) {
+    fn page_schedule(&mut self, ui: &mut egui::Ui, g: &mut Shared, busy: bool, acts: &mut Actions) {
         page_title(ui, "Automatisch installieren");
 
         let raw = self.sched_status.load(std::sync::atomic::Ordering::SeqCst);
@@ -760,29 +828,20 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let label = if status { "Ändern" } else { "Einrichten" };
+                    // schtasks /RL HIGHEST braucht Adminrechte – ohne sie über eine UAC-Abfrage.
                     if ui.button(label).clicked() {
-                        let msg = match crate::validate_time(&self.sched_time)
-                            .and_then(|_| schedule::create(&self.sched_time, self.sched_day))
-                        {
-                            Ok(()) => format!(
-                                "Automatische Updates eingerichtet ({} um {})",
-                                DAYS.iter()
-                                    .find(|(_, d)| *d == self.sched_day)
-                                    .map_or("täglich", |(n, _)| n),
-                                self.sched_time
-                            ),
-                            Err(e) => format!("Einrichten fehlgeschlagen: {e:#}"),
-                        };
-                        g.log(msg);
-                        self.refresh_schedule_status(ui.ctx());
+                        match crate::validate_time(&self.sched_time) {
+                            Ok(()) => {
+                                acts.schedule = Some(ScheduleChange::Set {
+                                    time: self.sched_time.clone(),
+                                    day: self.sched_day,
+                                })
+                            }
+                            Err(e) => g.log(format!("Einrichten fehlgeschlagen: {e:#}")),
+                        }
                     }
                     if ui.add_enabled(status, egui::Button::new("Entfernen")).clicked() {
-                        let msg = match schedule::remove() {
-                            Ok(()) => "Automatische Updates entfernt".to_string(),
-                            Err(e) => format!("Entfernen fehlgeschlagen: {e:#}"),
-                        };
-                        g.log(msg);
-                        self.refresh_schedule_status(ui.ctx());
+                        acts.schedule = Some(ScheduleChange::Remove);
                     }
                 });
             });
@@ -926,7 +985,7 @@ impl App {
                     if !self.admin
                         && ui
                             .add_enabled(!busy, egui::Button::new("Als Administrator neu starten").small())
-                            .on_hover_text("Nicht nötig – Admin-Teile fragen beim Installieren selbst nach.")
+                            .on_hover_text("Meist nicht nötig – Windows fragt beim Installieren selbst nach.")
                             .clicked()
                     {
                         acts.elevate = true;
@@ -941,7 +1000,7 @@ impl App {
                         ui.label(RichText::new("✓ geschützter Ort").color(GREEN).small());
                     } else {
                         ui.label(
-                            RichText::new("Benutzerordner – für den geplanten Task bitte installieren")
+                            RichText::new("Benutzerordner – für automatische Updates bitte installieren")
                                 .color(ORANGE)
                                 .small(),
                         );
@@ -1023,7 +1082,11 @@ impl App {
         }
         if let Some(opts) = acts.install_self {
             start_job(&self.s, ctx, admin, move |s, ctx, admin| {
-                lock(s).busy = Some("Installiere (Administratorrechte bestätigen) …".into());
+                // Die Neuinstallation beendet andere Agent-Prozesse – nie während eines Update-Laufs.
+                let Some(_work) = crate::gui::acquire_work_lock(s) else {
+                    return;
+                };
+                lock(s).busy = Some(crate::text::confirm_uac("wird installiert"));
                 ctx.request_repaint();
                 let result = if admin {
                     installer::install(&opts).map(|_| 0)
@@ -1048,19 +1111,52 @@ impl App {
                         g.relaunch_installed = true;
                     }
                     Ok(code) => g.log(format!(
-                        "Installation fehlgeschlagen (Code {code}) – Details in der Logdatei."
+                        "Installation fehlgeschlagen (Fehlercode {code}) – Details in der Logdatei."
                     )),
                     Err(e) => g.log(format!("Installation abgebrochen: {e:#}")),
                 }
                 ctx.request_repaint();
             });
         }
+        if let Some(change) = acts.schedule {
+            let (status, ctx2) = (self.sched_status.clone(), ctx.clone());
+            let started = start_job(&self.s, ctx, admin, move |s, ctx, admin| {
+                lock(s).busy = Some(crate::text::confirm_uac("Zeitplan wird gespeichert"));
+                ctx.request_repaint();
+                let result = if admin {
+                    change.run_here()
+                } else {
+                    match installer::run_elevated(&change.args()) {
+                        Ok(0) => Ok(()),
+                        Ok(code) => Err(anyhow::anyhow!("Fehlercode {code} – Details in der Logdatei")),
+                        Err(e) => Err(e),
+                    }
+                };
+                let msg = match result {
+                    Ok(()) => change.done_text(),
+                    Err(e) => format!("Zeitplan nicht geändert: {e:#}"),
+                };
+                lock(s).log(msg);
+                let v = if schedule::exists() { SCHED_YES } else { SCHED_NO };
+                status.store(v, std::sync::atomic::Ordering::SeqCst);
+                ctx.request_repaint();
+            });
+            if started {
+                self.sched_status
+                    .store(SCHED_UNKNOWN, std::sync::atomic::Ordering::SeqCst);
+                ctx2.request_repaint();
+            }
+        }
         if acts.update_agent {
             start_job(&self.s, ctx, admin, crate::gui::update_agent);
         }
         if acts.uninstall {
             start_job(&self.s, ctx, admin, move |s, ctx, admin| {
-                lock(s).busy = Some("Deinstalliere (Administratorrechte bestätigen) …".into());
+                // Die Deinstallation beendet andere Agent-Prozesse – nie während eines Update-Laufs.
+                let Some(_work) = crate::gui::acquire_work_lock(s) else {
+                    return;
+                };
+                lock(s).busy = Some(crate::text::confirm_uac("wird deinstalliert"));
                 ctx.request_repaint();
                 let me = std::process::id();
                 let result = if admin {
@@ -1090,7 +1186,7 @@ impl App {
                     Ok(code) => {
                         let mut parts = user_errors;
                         if code != 0 {
-                            parts.insert(0, format!("Admin-Teil meldet Code {code} (Details in der Logdatei)"));
+                            parts.insert(0, format!("Fehlercode {code} (Details in der Logdatei)"));
                         }
                         g.log(format!("Deinstallation unvollständig – {}", parts.join("; ")));
                         false
@@ -1170,4 +1266,30 @@ fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 
 fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).weak().small());
+}
+
+/// Zeile für ein Windows-Update. Die KB-Nummer nur anhängen, wenn sie nicht schon im Titel steht.
+fn win_line(title: &str, kb: &str) -> String {
+    let kb = kb.trim();
+    if kb.is_empty() || title.contains(kb) {
+        format!("•  {title}")
+    } else {
+        format!("•  {title}   {kb}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn win_line_shows_kb_only_once() {
+        assert_eq!(
+            super::win_line("Defender-Update – KB2267602 (Version 1.4)", "KB2267602"),
+            "•  Defender-Update – KB2267602 (Version 1.4)"
+        );
+        assert_eq!(
+            super::win_line("Kumulatives Update", "KB5050"),
+            "•  Kumulatives Update   KB5050"
+        );
+        assert_eq!(super::win_line("Treiber", ""), "•  Treiber");
+    }
 }

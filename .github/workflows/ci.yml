@@ -44,6 +44,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      - name: Clippy (ARM64)
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+          cargo clippy --target aarch64-pc-windows-msvc --all-targets --locked -- -D warnings
+
       - name: Tests
         run: cargo test --locked
 

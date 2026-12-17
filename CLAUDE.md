@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Überblick
 
-`update-agent` ist eine einzelne Windows-EXE (Rust, egui/eframe), die Updates aus winget, Chocolatey, Microsoft 365/Office (Click-to-Run) und Windows Update bündelt. Sie läuft als GUI (Standard ohne Befehl), im Tray oder als CLI (clap). Code, Kommentare, UI-Texte und Log-Meldungen sind **auf Deutsch** – so beibehalten. Die README ist die Nutzer-Doku und sollte bei Funktionsänderungen mitgepflegt werden (inkl. Abschnitt „Projektstruktur“).
+`update-agent` ist eine einzelne Windows-EXE (Rust, egui/eframe), die Updates aus winget, Chocolatey, Microsoft 365/Office (Click-to-Run) und Windows Update bündelt. Sie läuft als GUI (Standard ohne Befehl), im Tray oder als CLI (clap). Code, Kommentare, UI-Texte und Log-Meldungen sind **auf Deutsch** – so beibehalten. **Texte für Nutzer (Fenster, Tray, Benachrichtigungen, Verlauf) in einfacher Sprache:** kurze Sätze, keine Fachwörter wie „Task“, „Admin-Teil“, „Prüfsumme“, „Installer“ (stattdessen „automatische Updates“, „Windows fragt nach Administratorrechten“ usw.), echte Mehrzahl über `text::count` statt „Update(s)“, Hinweis zur UAC-Abfrage über `text::confirm_uac`. Die Kommandozeile darf technischer sein. Die README ist die Nutzer-Doku und sollte bei Funktionsänderungen mitgepflegt werden (inkl. Abschnitt „Projektstruktur“).
 
 ## Bauen & Testen
 
@@ -22,7 +22,7 @@ cargo deny check                # Abhängigkeiten: Sicherheitslücken, Lizenzen,
 
 - Nur Windows: Das Projekt nutzt Win32-FFI, Registry, PowerShell, schtasks – auf anderen Plattformen nicht lauffähig.
 - **Smart App Control** blockiert auf dem Entwickler-PC ggf. lokale Cargo-Builds. Maßgeblich gebaut wird in GitHub Actions (`.github/workflows/build.yml`, `windows-latest`): Tests → Release-Build → Artefakt + SHA256.
-- Release: Version in `Cargo.toml` erhöhen, Abschnitt `## X.Y.Z` in `CHANGELOG.md` schreiben (wird zu den Release-Notizen und zu „Was ist neu?“ im Agenten), dann Tag `vX.Y.Z` pushen. Die Pipeline bricht ab, wenn Tag und `Cargo.toml`-Version nicht übereinstimmen oder der CHANGELOG-Abschnitt fehlt.
+- Release: Version in `Cargo.toml` erhöhen, Abschnitt `## X.Y.Z` in `CHANGELOG.md` schreiben (wird zu den Release-Notizen, zu `notes` im Manifest und zu „Was ist neu?“ im Agenten), dann Tag `vX.Y.Z` pushen. Die Pipeline baut x64 und ARM64 und bricht ab, wenn Tag und `Cargo.toml`-Version nicht übereinstimmen, der CHANGELOG-Abschnitt fehlt oder das Manifest nicht signiert/geprüft werden kann (`docs/ota-einrichten.md`).
 - Unit-Tests existieren nur für reine Parse-/Hilfsfunktionen (winget-Tabellen, `choco outdated -r`, Versionsvergleich, Office-Feed, Argumentbau). Alles, was externe Tools aufruft, ist nicht getestet – neue Parse-Logik als reine Funktion herauslösen und testen.
 
 ## Architektur
@@ -33,16 +33,16 @@ cargo deny check                # Abhängigkeiten: Sicherheitslücken, Lizenzen,
 
 **Sicherheits-Invarianten (`sys.rs`) – nicht aufweichen:**
 - Externe Programme nur über feste Pfade starten (`sys::powershell()`, `sys::system_tool()`, ermittelter winget-/Chocolatey-Pfad), nie über `PATH` oder eine Shell; Paket-IDs nur als einzelne Argumente.
-- Jeder Prozess läuft mit Zeitlimit über `sys::output` / `sys::status`.
+- Jeder Prozess läuft mit Zeitlimit über `sys::output` / `sys::status`; der Admin-Teil per UAC über `sys::run_as_admin` (ShellExecuteEx `runas`, Notbremse 12 h – die Schritte darin haben eigene Limits). Adminrechte prüft `sys::is_admin` direkt am Token, nicht per PowerShell.
 - `sys::WorkLock` (benannter globaler Mutex) sorgt dafür, dass GUI, Tray, CLI und geplanter Task nie gleichzeitig installieren.
-- Geplanter Task (`schedule.rs`) nur aus dem geschützten Installationsordner `C:\Program Files\UpdateAgent\` (`sys::exe_is_protected`).
+- Geplanter Task (`schedule.rs`) nur aus dem geschützten Installationsordner `C:\Program Files\UpdateAgent\` (`sys::exe_is_protected`). Er wird per `schtasks /XML` angelegt; die XML-Datei liegt dafür kurz im geschützten Programmordner, nie in Temp.
 - **Fehlende Adminrechte nie umgehen** (Vorgabe des Nutzers): Wer keine Adminrechte erlangen kann, darf über den Agenten keine Wirkung mit Adminrechten erreichen. Admin-Wirkung nur über die UAC-Abfrage oder einen von einem Admin eingerichteten Task, dessen Verhalten kein Standardbenutzer beeinflussen kann. Was ein erhöhter Prozess aus benutzerbeschreibbaren Orten liest (`%APPDATA%`-Config, Temp, Benutzerprofil), darf nur einschränken, nie Rechte, Programme, Pfade oder Quellen freigeben. Offene Prüfpunkte: `docs/ideen-naechste-version.md`, S8.
 
 **Ergebnis einer Installation:** `apps::Installed { Done, RebootRequired }`; ein Fehlschlag ist immer ein `Err` mit lesbarem Grund (winget: `winget error --input <code>` liefert die offizielle, lokalisierte Beschreibung; Chocolatey: letzte `ERROR:`-Zeile). Neustart-Codes zählen als Erfolg. In der GUI hält `Shared::note_install_reboot` einen vom Installer verlangten Neustart fest, auch wenn die Registry nichts meldet.
 
 **Wiederherstellungspunkt (`restore.rs`):** vor jedem Lauf mit Adminrechten (Admin-Teil, GUI als Admin, `update` als Admin/geplanter Task), abschaltbar über `disable_restore_point`; Fehler blockieren nie ein Update.
 
-**Selbst-Update (`selfupdate.rs`):** über die GitHub CLI des Benutzers (`%ProgramFiles%\GitHub CLI\gh.exe`, Repo `dytonpictures/update-agent`, privat). Prüfung bei jeder Suche in eigenem Thread (nur installierte Version, nie mit Adminrechten – `refuse_elevated`), Laden in einen nicht vorhersagbaren Temp-Ordner, SHA256-Abgleich. Mit Adminrechten läuft dann **die installierte, geschützte Kopie** (`install-verified --from … --sha256 …`): sie kopiert die neue EXE nach `Program Files\UpdateAgent\update-agent.new.exe`, prüft den Hash dort erneut und installiert erst dann (`installer::install_from`). Nie die Temp-Datei elevated starten (Austausch zwischen Prüfung und UAC). Der Aufrufer bleibt über `--keep-pid` am Leben und hält die `WorkLock`. Sichtbar in Übersicht (Balken), Info, Tray-Menü/-Punkt, Toast (einmal pro Version); nach dem Update Meldung „von A auf B“ über `last-version.txt`.
+**Selbst-Update (`selfupdate.rs`, `ota.rs`):** OTA aus den öffentlichen Releases dieses Repos, ohne Anmeldung. `ota.rs` lädt `manifest.json` + `manifest.sig` über `curl.exe` aus System32 (nur HTTPS, Größenlimit), prüft die Ed25519-Signatur gegen den eingebauten Schlüssel `update-signing-key.pub` (leer = `NotConfigured`, nie installieren), akzeptiert nur höhere Versionen und wählt per `IsWow64Process2` die x64- oder ARM64-Datei; die EXE muss Größe und SHA256 aus dem Manifest haben. Der private Schlüssel liegt nur im Secret `UPDATE_SIGNING_KEY` (nie ins Repo, ins Log oder in den Chat); die CI signiert mit `sign-manifest` und prüft mit `verify-manifest`. Wege: (1) geplanter Task (`update --quiet`, Admin, installierte Kopie) lädt direkt nach `Program Files\UpdateAgent\update-agent.new.exe` und installiert ohne Rückfrage, außer `disable_agent_auto_update` (Config darf nur abschalten); (2) Klick/`self-update` ohne Admin: Laden in nicht vorhersagbaren Temp-Ordner, dann startet **die installierte, geschützte Kopie** per UAC `install-verified --from … --sha256 …`, die nach `update-agent.new.exe` kopiert, dort erneut prüft und `installer::install_from` aufruft. Nie die Temp-Datei elevated starten. Der Aufrufer hält über `--keep-pid` die `WorkLock`. Die GUI startet sich nach einem Update durch den Task selbst neu (Tray-Timer alle 10 min und nach jeder Suche, `gui::should_restart`, nur wenn nichts läuft). Nach dem Update Meldung „von A auf B“ über `last-version.txt`.
 
 **Tray (`tray.rs`):** muda ruft den Menü-Handler auf, während der angeklickte Eintrag ausgeliehen ist – im Handler das Menü nie ändern oder verwerfen (sonst Abbruch ohne Unwind). Aktionen werden in `PENDING` vorgemerkt und per `timer::once` danach ausgeführt.
 
@@ -57,4 +57,4 @@ cargo deny check                # Abhängigkeiten: Sicherheitslücken, Lizenzen,
 
 **Persistenz (`store.rs`):** Config `%APPDATA%\update-agent\config.json` wird atomar geschrieben und bei Parse-Fehlern nicht überschrieben. Log `%LOCALAPPDATA%\update-agent\update-agent.log`, Rotation ab 1 MB nach `.log.1`.
 
-**Benachrichtigungen (`notify.rs`):** Toasts über PowerShell (Absender erscheint als „Windows PowerShell“).
+**Benachrichtigungen (`notify.rs`):** Toasts über PowerShell mit eigener App-ID (`HKCU\Software\Classes\AppUserModelId\UpdateAgent`, Absender „Update-Agent“ mit Symbol).
