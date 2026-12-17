@@ -425,9 +425,17 @@ pub fn run_elevated_exe(exe: &Path, args: &[String]) -> Result<i32> {
 /// Startet die installierte EXE (Oberfläche) – aus einem nicht erhöhten Prozess heraus
 /// läuft sie dann auch ohne Adminrechte.
 pub fn launch_installed() -> Result<()> {
-    Command::new(sys::installed_exe())
-        .arg("gui")
-        .spawn()
+    launch_installed_with(false)
+}
+
+/// Startet die installierte Version, mit `tray` nur im Infobereich (ohne Fenster).
+pub fn launch_installed_with(tray: bool) -> Result<()> {
+    let mut cmd = Command::new(sys::installed_exe());
+    cmd.arg("gui");
+    if tray {
+        cmd.arg("--tray");
+    }
+    cmd.spawn()
         .context("Installierte Version konnte nicht gestartet werden")?;
     Ok(())
 }

@@ -446,14 +446,21 @@ impl App {
             });
         }
         if let Some(r) = &g.agent_update {
-            let text = format!(
-                "Neue Update-Agent-Version {} verfügbar (installiert: {}).",
-                r.version,
-                installer::VERSION
-            );
+            let text = if g.agent_auto {
+                format!(
+                    "Update-Agent {} wird bei den nächsten automatischen Updates installiert.",
+                    r.version
+                )
+            } else {
+                format!(
+                    "Update-Agent {} ist bereit (installiert: {}).",
+                    r.version,
+                    installer::VERSION
+                )
+            };
             banner(ui, &text, |ui| {
                 acts.update_agent = ui
-                    .add_enabled(!busy, egui::Button::new("Agent aktualisieren"))
+                    .add_enabled(!busy, egui::Button::new("Jetzt installieren"))
                     .on_hover_text(
                         "Lädt die neue Version, prüft sie und installiert sie. Windows fragt dabei nach Administratorrechten.",
                     )

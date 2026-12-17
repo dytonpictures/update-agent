@@ -86,13 +86,17 @@ pub(crate) struct Shared {
     pub exit_requested: bool,
     /// Neuere Agent-Version (Selbst-Update), falls gefunden.
     pub agent_update: Option<crate::selfupdate::Release>,
-    /// Warum nicht nach Agent-Updates gesucht werden kann (gh fehlt / nicht angemeldet).
+    /// Warum nicht nach Agent-Updates gesucht werden kann (nicht eingerichtet / Prüfung fehlgeschlagen).
     pub agent_update_note: Option<String>,
+    /// Installiert der geplante Task neue Agent-Versionen selbst (Task da, Automatik an)?
+    pub agent_auto: bool,
+    /// Nach einer Suche: Tray prüft, ob inzwischen eine neuere Version installiert wurde.
+    pub restart_check: bool,
     /// Version, für die schon eine Benachrichtigung kam (nur einmal pro Version).
     notified_agent_version: Option<String>,
     /// Nach einem Selbst-Update: vorherige Version – für den Hinweisbalken, bis er geschlossen wird.
     pub updated_from: Option<String>,
-    /// "Was ist neu" in der laufenden Version (Release-Notizen, falls gh verfügbar).
+    /// "Was ist neu" in der laufenden Version (Release-Notizen).
     pub release_notes: Option<String>,
     /// Läuft gerade eine Agent-Update-Prüfung (eigener Thread, blockiert keine Installation)?
     agent_checking: bool,
@@ -417,6 +421,12 @@ fn set_busy(s: &State, ctx: &egui::Context, msg: &str) {
     ctx.request_repaint();
 }
 
+/// Soll sich die Oberfläche neu starten? Nur wenn nichts läuft und inzwischen eine neuere
+/// Version installiert ist (z. B. vom geplanten Task).
+pub fn should_restart(installed: Option<&str>, own: &str, busy: bool) -> bool {
+    !busy && installed.is_some_and(|v| crate::selfupdate::is_newer(v, own))
+}
+
 pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
     {
         let mut g = lock(s);
@@ -500,6 +510,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
     g.searching_win = false;
     g.refresh_reboot(reboot);
     g.searched = true;
+    g.restart_check = true;
     g.last_search = Some(sys::local_now().hm());
 
     // Benachrichtigen, wenn neue Updates da sind und das Fenster nicht offen ist.
@@ -520,17 +531,23 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
         let (s, ctx) = (s.clone(), ctx.clone());
         thread::spawn(move || {
             let check = crate::selfupdate::check();
+            let auto = matches!(check, crate::selfupdate::Check::Available(_))
+                && crate::schedule::exists()
+                && !Config::load().is_ok_and(|c| c.disable_agent_auto_update);
             let (due, visible) = {
                 let mut g = lock(&s);
                 g.end_agent_check();
+                g.agent_auto = auto;
                 (g.apply_agent_check(check), win::is_visible(g.hwnd))
             };
             ctx.request_repaint();
             if let (Some(v), false) = (due, visible) {
-                notify::toast(
-                    "Neue Update-Agent-Version",
-                    &format!("Version {v} ist verfügbar – Rechtsklick auf das Symbol oder im Fenster aktualisieren."),
-                );
+                let text = if auto {
+                    format!("Version {v} wird bei den nächsten automatischen Updates installiert.")
+                } else {
+                    format!("Version {v} ist bereit – Rechtsklick auf das Symbol oder im Fenster installieren.")
+                };
+                notify::toast(&format!("Update-Agent {v} ist bereit"), &text);
             }
         });
     }
@@ -1400,6 +1417,15 @@ mod tests {
         drop(g);
         done_tx.send(()).unwrap();
         holder.join().unwrap();
+    }
+
+    #[test]
+    fn should_restart_only_when_idle_and_newer() {
+        assert!(should_restart(Some("0.5.1"), "0.5.0", false));
+        assert!(!should_restart(Some("0.5.1"), "0.5.0", true));
+        assert!(!should_restart(Some("0.5.0"), "0.5.0", false));
+        assert!(!should_restart(None, "0.5.0", false));
+        assert!(!should_restart(Some("0.4.9"), "0.5.0", false));
     }
 
     #[test]

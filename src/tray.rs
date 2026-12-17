@@ -7,7 +7,7 @@
 use crate::gui::{self, RowState, State};
 use crate::ps;
 use eframe::egui;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::PoisonError;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
@@ -70,6 +70,12 @@ fn run_pending() {
 /// Ist das Tray-Symbol aktiv?
 pub fn active() -> bool {
     TRAY.with(|t| t.borrow().is_some())
+}
+
+thread_local! {
+    /// Läuft die installierte Kopie? (Beim Start festgehalten – nach einem Update ist sie umbenannt.)
+    static INSTALLED_COPY: Cell<bool> = const { Cell::new(false) };
+    static TICKS: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Entfernt das Symbol (vor dem Beenden aufrufen, sonst bleibt ein "Geister-Symbol").
@@ -168,9 +174,18 @@ pub fn install(env: Env) -> anyhow::Result<()> {
     });
 
     // Sekündlicher Abgleich; holt zur Sicherheit auch Vorgemerktes nach, falls der Einmal-Timer fehlte.
+    // Alle 10 Minuten und nach jeder Suche: Hat der geplante Task eine neuere Version installiert?
+    INSTALLED_COPY.with(|c| c.set(crate::sys::running_installed()));
     timer::start(1000, || {
         run_pending();
         refresh();
+        if INSTALLED_COPY.with(Cell::get) {
+            let n = TICKS.with(|t| {
+                t.set(t.get().wrapping_add(1));
+                t.get()
+            });
+            restart_if_updated(n.is_multiple_of(600));
+        }
     });
     refresh();
     Ok(())
@@ -232,6 +247,42 @@ fn perform(action: Action, env: &Env) {
 }
 
 /// Gleicht Menü, Tooltip und Symbol mit dem Zustand ab (nur bei Änderungen).
+/// Startet die neu installierte Version, sobald nichts mehr läuft. Auf dem Haupt-Thread.
+fn restart_if_updated(periodic: bool) {
+    let Some(env) = TRAY.with(|t| t.borrow().as_ref().map(|t| t.env.clone())) else {
+        return;
+    };
+    let (busy, hwnd) = {
+        let mut g = env.s.lock().unwrap_or_else(PoisonError::into_inner);
+        let busy = g.busy.is_some();
+        if !(periodic || g.restart_check) || busy {
+            return;
+        }
+        g.restart_check = false;
+        (busy, g.hwnd)
+    };
+    let installed = crate::installer::installed_version();
+    if !gui::should_restart(installed.as_deref(), crate::installer::VERSION, busy) {
+        return;
+    }
+    // Einzelinstanz freigeben, sonst holt die neue Version nur dieses Fenster nach vorn.
+    gui::win::release_instance();
+    match crate::installer::launch_installed_with(!gui::win::is_visible(hwnd)) {
+        Ok(()) => {
+            remove();
+            std::process::exit(0);
+        }
+        Err(e) => {
+            // Weiterlaufen wie bisher; Einzelinstanz wieder übernehmen.
+            gui::win::focus_existing_instance();
+            env.s
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .log(format!("Neue Version konnte nicht gestartet werden: {e:#}"));
+        }
+    }
+}
+
 fn refresh() {
     TRAY.with(|t| {
         if let Some(t) = t.borrow_mut().as_mut() {
@@ -243,7 +294,7 @@ fn refresh() {
 impl Tray {
     fn refresh(&mut self) {
         // Zustand kurz lesen, dann Sperre wieder freigeben.
-        let (busy, searched, reboot, n_win, pending, agent_update, agent_note) = {
+        let (busy, searched, reboot, n_win, pending, agent_update, agent_note, agent_auto) = {
             let g = self.env.s.lock().unwrap_or_else(PoisonError::into_inner);
             let pending: Vec<(String, String)> = g
                 .apps
@@ -271,6 +322,7 @@ impl Tray {
                 pending,
                 g.agent_update.as_ref().map(|r| r.version.clone()),
                 g.agent_update_note.clone(),
+                g.agent_auto,
             )
         };
 
@@ -286,7 +338,7 @@ impl Tray {
         // Labels statt IDs: so fällt auch eine im Fenster geänderte Zielversion auf.
         let labels: Vec<&str> = pending.iter().map(|p| p.1.as_str()).collect();
         let sig = format!(
-            "{status}|{reboot}|{n_win}|{agent_update:?}|{agent_note:?}|{}",
+            "{status}|{reboot}|{n_win}|{agent_update:?}|{agent_note:?}|{agent_auto}|{}",
             labels.join("\u{1f}")
         );
         if sig == self.last_sig {
@@ -302,7 +354,7 @@ impl Tray {
         self.search.set_enabled(idle);
         // Nie mitten in einer Installation neu starten.
         self.reboot.set_enabled(reboot && idle);
-        let (text, clickable) = agent_menu_text(agent_update.as_deref(), agent_note.as_deref());
+        let (text, clickable) = agent_menu_text(agent_update.as_deref(), agent_note.as_deref(), agent_auto);
         self.agent.set_text(text);
         self.agent.set_enabled(idle && clickable);
 
@@ -330,7 +382,11 @@ impl Tray {
             tip.push_str(" · Neustart nötig");
         }
         if let Some(v) = &agent_update {
-            tip.push_str(&format!(" · Agent-Update {v}"));
+            if agent_auto {
+                tip.push_str(&format!(" · Agent {v} kommt mit den automatischen Updates"));
+            } else {
+                tip.push_str(&format!(" · Agent {v} ist bereit"));
+            }
         }
         let _ = self.icon.set_tooltip(Some(tip.chars().take(120).collect::<String>()));
 
@@ -345,8 +401,10 @@ impl Tray {
 }
 
 /// Text und Klickbarkeit des Agent-Update-Eintrags – immer sagen, woran man ist.
-fn agent_menu_text(update: Option<&str>, note: Option<&str>) -> (String, bool) {
+fn agent_menu_text(update: Option<&str>, note: Option<&str>, auto: bool) -> (String, bool) {
     match (update, note) {
+        // Kommt ohnehin mit den automatischen Updates – hier nur, wer nicht warten will.
+        (Some(v), _) if auto => (format!("Update-Agent {v} jetzt installieren"), true),
         (Some(v), _) => (format!("Agent auf Version {v} aktualisieren"), true),
         (None, Some(n)) if n == crate::ota::NOT_CONFIGURED => {
             ("Agent-Updates: in diesem Build nicht eingerichtet".into(), false)
@@ -423,20 +481,24 @@ mod tests {
     fn agent_menu_text_tells_what_is_going_on() {
         let v = crate::installer::VERSION;
         assert_eq!(
-            agent_menu_text(Some("9.9.9"), None),
+            agent_menu_text(Some("9.9.9"), None, false),
             ("Agent auf Version 9.9.9 aktualisieren".to_string(), true)
         );
         assert_eq!(
-            agent_menu_text(None, None),
+            agent_menu_text(Some("9.9.9"), None, true),
+            ("Update-Agent 9.9.9 jetzt installieren".to_string(), true)
+        );
+        assert_eq!(
+            agent_menu_text(None, None, false),
             (format!("Update-Agent ist aktuell ({v})"), false)
         );
         assert_eq!(
-            agent_menu_text(None, Some(NOT_CONFIGURED)),
+            agent_menu_text(None, Some(NOT_CONFIGURED), false),
             ("Agent-Updates: in diesem Build nicht eingerichtet".to_string(), false)
         );
         // Offline oder GitHub nicht erreichbar – NICHT als „nicht eingerichtet“ ausgeben.
         assert_eq!(
-            agent_menu_text(None, Some("Agent-Update konnte nicht geprüft werden: offline")),
+            agent_menu_text(None, Some("Agent-Update konnte nicht geprüft werden: offline"), false),
             (
                 "Agent-Update-Prüfung fehlgeschlagen (Details im Fenster)".to_string(),
                 false
