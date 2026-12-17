@@ -7,11 +7,11 @@ description = "Einfacher Update-Agent für Windows- und Programm-Updates"
 
 [dependencies]
 anyhow = "1"
-base64 = "0.22"
+base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
 eframe = { version = "0.31", features = ["persistence"] }
 raw-window-handle = "0.6"
-tray-icon = "0.21"
+tray-icon = "0.28"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
