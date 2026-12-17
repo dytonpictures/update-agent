@@ -32,6 +32,7 @@ Fehlt der Abschnitt, bricht das Release ab.
 
 ### Besser
 - **Spaltenköpfe in der Programmliste:** Über den Programmen stehen jetzt „Name“, „Quelle“ (winget, choco, office), „Version“, „Status“ und „Aktion“.
+- **Lange Namen von Windows-Updates** werden umgebrochen statt rechts abgeschnitten; die KB-Nummer steht nicht mehr doppelt da.
 - **Einfachere Sprache:** „1 Update“ / „3 Updates“ statt „Update(s)“, keine Fachwörter wie „Admin-Teil“, „Task“ oder „Prüfsumme“ mehr in Fenster und Meldungen. Während Windows nach Administratorrechten fragt, steht da: „Bitte bei der Windows-Abfrage auf „Ja“ klicken …“.
 - **Fehlergründe auch für Windows Update:** statt nur „FEHLGESCHLAGEN“ z. B. „Zu wenig Speicherplatz auf dem Systemlaufwerk (0x80070070)“ oder „Der Windows-Update-Dienst ist deaktiviert“ – in Verlauf, Log und Konsole.
 

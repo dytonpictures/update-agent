@@ -620,7 +620,8 @@ impl App {
                             );
                         }
                         for u in &g.win {
-                            ui.label(format!("•  {}   {}", u.title, u.kb));
+                            // Lange Namen umbrechen statt rechts abschneiden.
+                            ui.add(egui::Label::new(win_line(&u.title, &u.kb)).wrap());
                         }
                     }
                 });
@@ -1265,4 +1266,30 @@ fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 
 fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).weak().small());
+}
+
+/// Zeile für ein Windows-Update. Die KB-Nummer nur anhängen, wenn sie nicht schon im Titel steht.
+fn win_line(title: &str, kb: &str) -> String {
+    let kb = kb.trim();
+    if kb.is_empty() || title.contains(kb) {
+        format!("•  {title}")
+    } else {
+        format!("•  {title}   {kb}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn win_line_shows_kb_only_once() {
+        assert_eq!(
+            super::win_line("Defender-Update – KB2267602 (Version 1.4)", "KB2267602"),
+            "•  Defender-Update – KB2267602 (Version 1.4)"
+        );
+        assert_eq!(
+            super::win_line("Kumulatives Update", "KB5050"),
+            "•  Kumulatives Update   KB5050"
+        );
+        assert_eq!(super::win_line("Treiber", ""), "•  Treiber");
+    }
 }
