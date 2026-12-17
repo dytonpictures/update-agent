@@ -1,6 +1,6 @@
 # Baut update-agent.exe in der Cloud (Windows-Runner).
 # Ergebnis jedes Pushs: Download unter "Actions" -> Lauf -> Artifacts.
-# Bei einem Tag (z. B. v0.5.0) wird zusätzlich ein GitHub-Release erstellt – mit beiden EXE-Dateien
+# Bei einem Tag (z. B. v0.4.5) wird zusätzlich ein GitHub-Release erstellt – mit beiden EXE-Dateien
 # (x64, ARM64) und dem signierten Manifest, über das sich installierte Agenten selbst aktualisieren
 # (siehe docs/ota-einrichten.md und README, "Auf andere PCs verteilen").
 name: Build
@@ -64,7 +64,7 @@ jobs:
 
       # Platz für späteres Signieren mit eigenem Zertifikat (signtool / Cloud-Signing des Anbieters).
 
-      # Die .sha256-Dateien braucht auch noch das Selbst-Update der Versionen bis 0.4.x.
+      # Die .sha256-Dateien braucht auch noch das Selbst-Update der Versionen bis 0.4.0.
       - name: Prüfsummen
         shell: pwsh
         run: |

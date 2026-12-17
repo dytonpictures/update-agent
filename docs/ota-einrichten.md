@@ -46,8 +46,8 @@ Repository schreiben, committen und auf `main` pushen. Ab diesem Build ist der S
 ## 5. Version veröffentlichen
 
 ```powershell
-git tag v0.5.0
-git push origin v0.5.0
+git tag v0.4.5
+git push origin v0.4.5
 ```
 
 Die Pipeline baut x64 und ARM64, erzeugt `manifest.json`, signiert es mit dem Secret und prüft die
@@ -56,11 +56,11 @@ Signatur mit dem eingebauten öffentlichen Schlüssel. Passt eines nicht, bricht
 - „Secret UPDATE_SIGNING_KEY fehlt“: Schritt 3.
 - „verify-manifest fehlgeschlagen“: `update-signing-key.pub` passt nicht zum Secret (Schritt 4 prüfen).
 
-Danach den Tag löschen (`git push --delete origin v0.5.0`), den Fehler beheben und neu taggen.
+Danach den Tag löschen (`git push --delete origin v0.4.5`), den Fehler beheben und neu taggen.
 
-**Wichtig für bestehende PCs:** Versionen bis 0.4.x kennen das neue Verfahren noch nicht. Auf diesen PCs
-0.5.0 einmal über das alte Selbst-Update (GitHub CLI) oder von Hand installieren (README, „Auf einem
-anderen PC installieren“). Ab 0.5.0 geht es dann ohne GitHub CLI weiter.
+**Wichtig für bestehende PCs:** Versionen bis 0.4.0 kennen das neue Verfahren noch nicht. Auf diesen PCs
+0.4.5 einmal über das alte Selbst-Update (GitHub CLI) oder von Hand installieren (README, „Auf einem
+anderen PC installieren“). Ab 0.4.5 geht es dann ohne GitHub CLI weiter.
 
 ## Schlüsselwechsel
 

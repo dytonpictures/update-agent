@@ -4,14 +4,14 @@ Jede Version hat hier einen Abschnitt `## <Version>`. Beim Release (Tag `vX.Y.Z`
 genau diesen Abschnitt als Release-Notizen – der Agent zeigt ihn nach dem Update unter „Was ist neu?“.
 Fehlt der Abschnitt, bricht das Release ab.
 
-## 0.5.0
+## 0.4.5
 
 ### Neu: Selbst-Update ohne GitHub CLI
 - **Der Agent aktualisiert sich selbst**, ohne GitHub CLI und ohne Anmeldung. Jede neue Version ist digital signiert; der Agent prüft Signatur, Größe und Prüfsumme, bevor er etwas installiert, und nimmt nie eine ältere Version an.
 - **Mit automatischen Updates** installiert der nächste Lauf die neue Agent-Version selbst, ohne Rückfrage. Abschaltbar unter *Einstellungen → Update-Agent selbst*. Das Fenster bzw. das Symbol im Infobereich startet sich danach von allein neu, sobald nichts mehr läuft.
 - **Ohne automatische Updates** heißt es „Update-Agent X ist bereit“ mit „Jetzt installieren“.
 - **Auch für Windows auf ARM** (z. B. Snapdragon-Laptops): Jedes Release enthält eine eigene ARM64-Version, das Selbst-Update wählt automatisch die passende.
-- Für den Wechsel von 0.4.x auf 0.5.0 einmal das bisherige Selbst-Update oder die Anleitung in der README nutzen; danach geht es von allein.
+- Für den Wechsel von 0.4.0 oder älter auf 0.4.5 einmal das bisherige Selbst-Update oder die Anleitung in der README nutzen; danach geht es von allein.
 
 ### Behoben
 - **Lange Windows-Updates** galten nach 30 Minuten als „abgebrochen“, liefen aber weiter – die Oberfläche zeigte Falsches an, und die Sperre gegen gleichzeitige Installationen fiel weg. „Abgebrochen“ heißt jetzt nur noch: UAC-Abfrage abgelehnt.

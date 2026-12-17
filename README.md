@@ -90,12 +90,12 @@ Verteilt wird über **GitHub-Releases** dieses öffentlichen Repositories. Jedes
 
 ### Neue Version veröffentlichen
 
-1. Version in `Cargo.toml` erhöhen (z. B. `0.5.1`), Abschnitt `## 0.5.1` in `CHANGELOG.md` schreiben, committen.
+1. Version in `Cargo.toml` erhöhen (z. B. `0.4.6`), Abschnitt `## 0.4.6` in `CHANGELOG.md` schreiben, committen.
 2. Tag setzen und pushen – die Pipeline baut (x64 und ARM64), testet, signiert das Manifest und erstellt das Release:
 
    ```powershell
-   git tag v0.5.1
-   git push origin v0.5.1
+   git tag v0.4.6
+   git push origin v0.4.6
    ```
 
    Die Pipeline bricht ab, wenn der Tag nicht zur Version in `Cargo.toml` passt, der CHANGELOG-Abschnitt fehlt oder der Signaturschlüssel fehlt bzw. nicht zum eingebauten öffentlichen Schlüssel passt. Einmalige Einrichtung des Schlüssels: [docs/ota-einrichten.md](docs/ota-einrichten.md).
@@ -178,7 +178,7 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
                                   7-Zip     23.01 → 24.08
    Nach Updates suchen
    ─────────────────────────────
-   Agent auf Version 0.5.0 aktualisieren
+   Agent auf Version 0.4.6 aktualisieren
    Neu starten (Updates abschließen)
    Fenster öffnen
    ─────────────────────────────

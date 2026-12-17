@@ -3,7 +3,7 @@
 Stand: 2026-12-17 · Grundlage: Code in `src/`, README, CLAUDE.md, Spec/Plan/Ledger der Verbesserungswelle 1.
 Was im Ledger (`.superpowers/sdd/2026-12-16-verbesserungswelle/progress.md`) schon behoben ist, steht hier nicht.
 Das neue Programmsymbol mit Desktop-Verknüpfung ist gerade in Arbeit und fehlt hier deshalb.
-**In 0.5.0 behoben (zuerst als 0.4.1 geplant):** B1–B10, B12, B13, B14, S2, S6 und F1 (a) (Benachrichtigung nach dem Task-Lauf; siehe CHANGELOG). Noch offen aus Abschnitt 2: B11.
+**In 0.4.5 behoben (zuerst als 0.4.1 geplant):** B1–B10, B12, B13, B14, S2, S6 und F1 (a) (Benachrichtigung nach dem Task-Lauf; siehe CHANGELOG). Noch offen aus Abschnitt 2: B11.
 Zeilenangaben beziehen sich auf den Stand vom 17.12.2026. `cargo test`: 49/49 grün, ein Test aber einmal von vier Läufen rot (siehe D3).
 
 ---
@@ -176,7 +176,7 @@ Zeilenangaben beziehen sich auf den Stand vom 17.12.2026. `cargo test`: 49/49 gr
 
 ---
 
-## 3b. Software-Aufbau (eigenes Projekt nach 0.5.0, Wunsch des Nutzers 17.12.2026)
+## 3b. Software-Aufbau (eigenes Projekt nach 0.4.5, Wunsch des Nutzers 17.12.2026)
 
 Bestandsaufnahme (Stand 0.4.1): 7 850 Zeilen. Am größten sind `gui.rs` (1 400), `gui/pages.rs` (1 240) und `main.rs` (890).
 PowerShell wird an 13 Stellen gestartet, `reg.exe` an mehreren. Win32-FFI ist verstreut (`sys.rs`, `gui::win`, `tray.rs`).
@@ -191,7 +191,7 @@ PowerShell wird an 13 Stellen gestartet, `reg.exe` an mehreren. Win32-FFI ist ve
 - **Aufwand:** M · **Priorität:** mittel
 
 ### A3 – Weniger PowerShell, mehr direkte Windows-Aufrufe
-- **Vorschlag:** Ein Modul `win32.rs` bündelt die FFI. Registry über `RegGetValueW`/`RegSetValueExW` statt `reg.exe`; Verknüpfungen über `IShellLinkW`; Hash über `sha2` (kommt mit 0.5.0). Windows Update und Benachrichtigungen bleiben vorerst in PowerShell (COM/WinRT ohne große Abhängigkeit wäre viel Code).
+- **Vorschlag:** Ein Modul `win32.rs` bündelt die FFI. Registry über `RegGetValueW`/`RegSetValueExW` statt `reg.exe`; Verknüpfungen über `IShellLinkW`; Hash über `sha2` (kommt mit 0.4.5). Windows Update und Benachrichtigungen bleiben vorerst in PowerShell (COM/WinRT ohne große Abhängigkeit wäre viel Code).
 - **Nutzen:** schneller, läuft auch bei gesperrter PowerShell (AppLocker), weniger Angriffsfläche.
 - **Aufwand:** M · **Priorität:** mittel
 
