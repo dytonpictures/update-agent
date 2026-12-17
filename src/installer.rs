@@ -31,6 +31,10 @@ pub struct Options {
     /// Adminrechte. Bestätigt jemand die UAC-Abfrage mit einem anderen Admin-Konto, liefe der
     /// Admin-Teil sonst in dessen Profil.
     pub skip_user: bool,
+    /// Laufende Agent-Prozesse beenden (Standard). Der geplante Task setzt `false`: Die laufende EXE wird
+    /// nur umbenannt, die Oberfläche läuft weiter und startet sich später selbst neu – ohne Adminrechte.
+    /// Nicht Teil von `to_args`.
+    pub stop_running: bool,
 }
 
 impl Default for Options {
@@ -42,6 +46,7 @@ impl Default for Options {
             schedule: None,
             keep_pid: None,
             skip_user: false,
+            stop_running: true,
         }
     }
 }
@@ -169,7 +174,9 @@ pub fn install_from(src: &Path, opts: &Options) -> Result<PathBuf> {
     std::fs::create_dir_all(&dir).context("Installationsordner konnte nicht angelegt werden")?;
 
     if !sys::same_path(&src, &dst) {
-        stop_installed_instances(opts.keep_pid);
+        if opts.stop_running {
+            stop_installed_instances(opts.keep_pid);
+        }
         // Eine laufende EXE darf man nicht überschreiben, aber umbenennen.
         let old = dir.join("update-agent.old.exe");
         let _ = std::fs::remove_file(&old);
@@ -438,6 +445,7 @@ mod tests {
             schedule: Some(("03:00".into(), Some("SUN".into()))),
             keep_pid: None,
             skip_user: false,
+            stop_running: true,
         };
         assert_eq!(
             o.to_args(),

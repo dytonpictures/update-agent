@@ -184,6 +184,7 @@ mod tests {
             schedule: None,
             keep_pid: Some(42),
             skip_user: true,
+            stop_running: true,
         };
         let h = "c".repeat(64);
         assert_eq!(

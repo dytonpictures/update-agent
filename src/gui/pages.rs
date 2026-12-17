@@ -237,6 +237,7 @@ impl App {
                             keep_pid: None,
                             // Autostart setzt dieses Fenster selbst (als der eigentliche Benutzer).
                             skip_user: true,
+                            stop_running: true,
                         });
                         close = true;
                     }
@@ -678,8 +679,23 @@ impl App {
             }
             hint(
                 ui,
-                "Gilt für Windows-, Chocolatey-Updates und den geplanten Task. Windows legt höchstens einen \
+                "Gilt für Windows-, Chocolatey-Updates und die automatischen Updates. Windows legt höchstens einen \
                  Punkt pro 24 Stunden an; ist der Computerschutz aus, laufen die Updates trotzdem.",
+            );
+        });
+
+        section(ui, "Update-Agent selbst", |ui| {
+            let mut on = !self.cfg.disable_agent_auto_update;
+            if ui.checkbox(&mut on, "Update-Agent automatisch aktualisieren").changed() {
+                match Config::modify(|c| c.disable_agent_auto_update = !on) {
+                    Ok(c) => self.cfg = c,
+                    Err(e) => g.log(format!("Einstellung nicht gespeichert: {e:#}")),
+                }
+            }
+            hint(
+                ui,
+                "Neue Versionen werden bei den automatischen Updates installiert, ohne Rückfrage. \
+                 Es wird nur installiert, was nachweislich vom Hersteller stammt (signiert).",
             );
         });
 

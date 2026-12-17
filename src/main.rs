@@ -164,7 +164,7 @@ enum Cmd {
         #[arg(long)]
         skip_user: bool,
     },
-    /// Update-Agent selbst aktualisieren (über die GitHub CLI)
+    /// Update-Agent selbst aktualisieren (signiertes Update aus dem öffentlichen Release)
     SelfUpdate {
         /// Nur prüfen, nichts installieren
         #[arg(long)]
@@ -368,6 +368,7 @@ fn run(cli: Cli) -> Result<bool> {
                 schedule: schedule.map(|t| (t, day)),
                 keep_pid,
                 skip_user,
+                stop_running: true,
             };
             install_self(&opts, launch)
         }
@@ -435,6 +436,7 @@ fn run(cli: Cli) -> Result<bool> {
                 schedule: None,
                 keep_pid,
                 skip_user,
+                stop_running: true,
             };
             let result = selfupdate::install_verified(&from, &sha256, &opts);
             match &result {
@@ -607,6 +609,16 @@ fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
     if apps.is_empty() && win_count == 0 {
         println!("Nichts zu tun.");
         log("Keine Updates verfügbar.");
+        // Der Agent selbst kann trotzdem eine neue Version haben (nur im geplanten Task).
+        if unattended_agent_update_allowed(&cfg, admin, quiet) {
+            if let Some(_lock) = sys::WorkLock::try_acquire() {
+                if let Some(v) = self_update_unattended() {
+                    if let Some(body) = run_summary(0, 0, false, Some(&v)) {
+                        notify::toast("Automatische Updates", &body);
+                    }
+                }
+            }
+        }
         return Ok(all_ok);
     }
 
@@ -691,8 +703,14 @@ fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
         "Update beendet (erfolgreich={all_ok}, neustart_noetig={needs_reboot})"
     ));
     // Ohne Konsole (geplanter Task) sieht sonst niemand, was passiert ist.
+    // Zuletzt der Agent selbst – nach den Updates, damit ein Fehler hier nichts anderes aufhält.
+    let agent = if unattended_agent_update_allowed(&cfg, admin, quiet) {
+        self_update_unattended()
+    } else {
+        None
+    };
     if quiet {
-        if let Some(body) = run_summary(n_ok, n_failed, needs_reboot) {
+        if let Some(body) = run_summary(n_ok, n_failed, needs_reboot, agent.as_deref()) {
             notify::toast("Automatische Updates", &body);
         }
     }
@@ -737,8 +755,8 @@ fn gen_signing_key(out: &std::path::Path) -> Result<bool> {
 }
 
 /// Text der Benachrichtigung nach einem unbeaufsichtigten Lauf; `None`, wenn nichts passiert ist.
-fn run_summary(ok: usize, failed: usize, reboot: bool) -> Option<String> {
-    if ok + failed == 0 {
+fn run_summary(ok: usize, failed: usize, reboot: bool, agent: Option<&str>) -> Option<String> {
+    if ok + failed == 0 && agent.is_none() {
         return None;
     }
     let mut parts = Vec::new();
@@ -748,10 +766,59 @@ fn run_summary(ok: usize, failed: usize, reboot: bool) -> Option<String> {
     if failed > 0 {
         parts.push(format!("{failed} fehlgeschlagen"));
     }
+    if let Some(v) = agent {
+        parts.push(format!("Update-Agent {v} installiert"));
+    }
     if reboot {
         parts.push("Bitte neu starten".into());
     }
     Some(parts.join(" · "))
+}
+
+/// Darf dieser Lauf den Agenten selbst aktualisieren? Nur der geplante Task (still, mit Adminrechten,
+/// aus dem geschützten Programmordner). Die Einstellung kann es nur abschalten.
+fn unattended_agent_update_allowed(cfg: &Config, admin: bool, quiet: bool) -> bool {
+    quiet && admin && sys::running_installed() && !cfg.disable_agent_auto_update && ota::public_key().is_some()
+}
+
+/// Neue Agent-Version ohne Rückfrage installieren (geplanter Task, hält die `WorkLock`). Die EXE wird
+/// direkt in den geschützten Programmordner geladen und dort gegen das signierte Manifest geprüft.
+/// Laufende Agent-Prozesse (Tray) laufen weiter und starten sich später selbst neu.
+/// Gibt die installierte Version zurück; Fehler landen nur im Log.
+fn self_update_unattended() -> Option<String> {
+    let result = (|| -> Result<Option<String>> {
+        let m = ota::latest()?;
+        if !selfupdate::is_newer(&m.version, installer::VERSION) {
+            return Ok(None);
+        }
+        let staged = sys::install_dir().join("update-agent.new.exe");
+        let _ = std::fs::remove_file(&staged);
+        let installed = ota::download_exe(&m, &staged).and_then(|_| {
+            let opts = installer::Options {
+                keep_pid: Some(std::process::id()),
+                skip_user: true,
+                stop_running: false,
+                ..installer::Options::current()
+            };
+            installer::install_from(&staged, &opts)
+        });
+        let _ = std::fs::remove_file(&staged);
+        installed?;
+        Ok(Some(m.version))
+    })();
+    match result {
+        Ok(Some(v)) => {
+            println!("Update-Agent auf Version {v} aktualisiert.");
+            log(&format!("OK      Agent {} -> {v}", installer::VERSION));
+            Some(v)
+        }
+        Ok(None) => None,
+        Err(e) => {
+            eprintln!("Agent-Update fehlgeschlagen: {e:#}");
+            log(&format!("FEHLER  Agent-Update – {e:#}"));
+            None
+        }
+    }
 }
 
 fn exclude(action: ExcludeCmd) -> Result<bool> {
@@ -968,12 +1035,20 @@ mod tests {
 
     #[test]
     fn run_summary_names_results() {
-        assert_eq!(run_summary(0, 0, false), None);
-        assert_eq!(run_summary(3, 0, false).as_deref(), Some("3 Updates installiert"));
-        assert_eq!(run_summary(1, 0, false).as_deref(), Some("1 Update installiert"));
+        assert_eq!(run_summary(0, 0, false, None), None);
+        assert_eq!(run_summary(3, 0, false, None).as_deref(), Some("3 Updates installiert"));
+        assert_eq!(run_summary(1, 0, false, None).as_deref(), Some("1 Update installiert"));
         assert_eq!(
-            run_summary(2, 1, true).as_deref(),
+            run_summary(2, 1, true, None).as_deref(),
             Some("2 Updates installiert · 1 fehlgeschlagen · Bitte neu starten")
+        );
+        assert_eq!(
+            run_summary(0, 0, false, Some("0.5.1")).as_deref(),
+            Some("Update-Agent 0.5.1 installiert")
+        );
+        assert_eq!(
+            run_summary(2, 0, false, Some("0.5.1")).as_deref(),
+            Some("2 Updates installiert · Update-Agent 0.5.1 installiert")
         );
     }
 
