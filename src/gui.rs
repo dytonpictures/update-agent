@@ -134,7 +134,8 @@ impl Shared {
     /// Ergebnis der Agent-Update-Prüfung übernehmen. Gibt die Version zurück, wenn dafür
     /// eine Benachrichtigung fällig ist (einmal pro Version).
     pub fn apply_agent_check(&mut self, check: crate::selfupdate::Check) -> Option<String> {
-        use crate::selfupdate::{Check, GH_HINT};
+        use crate::ota::NOT_CONFIGURED;
+        use crate::selfupdate::Check;
         match check {
             Check::Available(r) => {
                 self.agent_update_note = None;
@@ -154,11 +155,11 @@ impl Shared {
                 self.agent_update_note = None;
                 None
             }
-            Check::GhMissing | Check::NotLoggedIn => {
+            Check::NotConfigured => {
                 if self.agent_update_note.is_none() {
-                    self.log(format!("Agent-Updates: {GH_HINT}"));
+                    self.log(NOT_CONFIGURED);
                 }
-                self.agent_update_note = Some(GH_HINT.to_string());
+                self.agent_update_note = Some(NOT_CONFIGURED.to_string());
                 None
             }
             Check::Failed(e) => {
@@ -1336,8 +1337,13 @@ mod tests {
 
     fn release(v: &str) -> crate::selfupdate::Release {
         crate::selfupdate::Release {
-            tag: format!("v{v}"),
             version: v.into(),
+            manifest: crate::ota::Manifest {
+                product: crate::ota::PRODUCT.into(),
+                version: v.into(),
+                notes: String::new(),
+                files: Vec::new(),
+            },
         }
     }
 
@@ -1360,13 +1366,13 @@ mod tests {
     }
 
     #[test]
-    fn missing_gh_is_noted_once_not_spammed() {
+    fn not_configured_is_noted_once_not_spammed() {
         use crate::selfupdate::Check;
         let mut g = Shared::default();
-        g.apply_agent_check(Check::GhMissing);
-        g.apply_agent_check(Check::GhMissing);
-        assert_eq!(g.agent_update_note.as_deref(), Some(crate::selfupdate::GH_HINT));
-        assert_eq!(g.log.iter().filter(|l| l.contains("GitHub CLI")).count(), 1);
+        g.apply_agent_check(Check::NotConfigured);
+        g.apply_agent_check(Check::NotConfigured);
+        assert_eq!(g.agent_update_note.as_deref(), Some(crate::ota::NOT_CONFIGURED));
+        assert_eq!(g.log.iter().filter(|l| l.contains("nicht eingerichtet")).count(), 1);
     }
 
     #[test]

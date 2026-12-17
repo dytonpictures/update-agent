@@ -348,8 +348,8 @@ impl Tray {
 fn agent_menu_text(update: Option<&str>, note: Option<&str>) -> (String, bool) {
     match (update, note) {
         (Some(v), _) => (format!("Agent auf Version {v} aktualisieren"), true),
-        (None, Some(n)) if n == crate::selfupdate::GH_HINT => {
-            ("Agent-Updates: GitHub CLI fehlt oder nicht angemeldet".into(), false)
+        (None, Some(n)) if n == crate::ota::NOT_CONFIGURED => {
+            ("Agent-Updates: in diesem Build nicht eingerichtet".into(), false)
         }
         (None, Some(_)) => ("Agent-Update-Prüfung fehlgeschlagen (Details im Fenster)".into(), false),
         (None, None) => (
@@ -417,7 +417,7 @@ mod timer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::selfupdate::GH_HINT;
+    use crate::ota::NOT_CONFIGURED;
 
     #[test]
     fn agent_menu_text_tells_what_is_going_on() {
@@ -431,13 +431,10 @@ mod tests {
             (format!("Update-Agent ist aktuell ({v})"), false)
         );
         assert_eq!(
-            agent_menu_text(None, Some(GH_HINT)),
-            (
-                "Agent-Updates: GitHub CLI fehlt oder nicht angemeldet".to_string(),
-                false
-            )
+            agent_menu_text(None, Some(NOT_CONFIGURED)),
+            ("Agent-Updates: in diesem Build nicht eingerichtet".to_string(), false)
         );
-        // Offline, kein Repo-Zugriff, Admin – NICHT als "gh fehlt" ausgeben.
+        // Offline oder GitHub nicht erreichbar – NICHT als „nicht eingerichtet“ ausgeben.
         assert_eq!(
             agent_menu_text(None, Some("Agent-Update konnte nicht geprüft werden: offline")),
             (

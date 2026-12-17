@@ -937,7 +937,7 @@ fn self_update(check_only: bool) -> Result<bool> {
     }
     match selfupdate::check() {
         Check::UpToDate => println!("Aktuell (Version {}).", installer::VERSION),
-        Check::GhMissing | Check::NotLoggedIn => println!("{}", selfupdate::GH_HINT),
+        Check::NotConfigured => println!("{}", ota::NOT_CONFIGURED),
         Check::Failed(e) => bail!("Agent-Update konnte nicht geprüft werden: {e}"),
         Check::Available(r) if check_only => {
             println!(
@@ -953,7 +953,7 @@ fn self_update(check_only: bool) -> Result<bool> {
             };
             println!("Lade Version {} …", r.version);
             let exe = selfupdate::download(&r)?;
-            println!("Prüfsumme stimmt. Administratorrechte werden angefordert …");
+            println!("Signatur und Prüfsumme stimmen. Administratorrechte werden angefordert …");
             selfupdate::install(&exe)?;
             log(&format!("Agent aktualisiert: {} -> {}", installer::VERSION, r.version));
             println!("Update-Agent wurde auf Version {} aktualisiert.", r.version);
