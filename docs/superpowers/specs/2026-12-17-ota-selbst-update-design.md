@@ -21,6 +21,9 @@ nur Versionen, die nachweislich aus der eigenen Build-Pipeline stammen.
 - Automatisch: Ist der geplante Task eingerichtet, installiert er neue Agent-Versionen selbst, ohne Rückfrage.
 - Ohne Task: Laden und Prüfen im Hintergrund, dann „Update bereit“, ein Klick installiert (eine Windows-Abfrage).
 - Der Quellcode bleibt privat.
+- **Prozessor-Architektur (Nachtrag 2026-12-17, Entscheidung des Nutzers „Beides“):** Neben x64 gibt es eine
+  native ARM64-EXE. Jeder PC lädt die passende Datei. Ein ARM64-PC mit der x64-Version (emuliert) wechselt
+  beim nächsten Update auf die native.
 
 ## Nicht-Ziele
 
@@ -28,6 +31,8 @@ nur Versionen, die nachweislich aus der eigenen Build-Pipeline stammen.
   für das Selbst-Update, nicht für Smart App Control.
 - Mehrere Kanäle (Beta/Stable), stufenweise Verteilung, Delta-Updates.
 - Ein eigener Server.
+- Den inneren Aufbau des Agenten überarbeiten (große Dateien aufteilen, PowerShell durch Win32 ersetzen).
+  Das wird ein eigenes Projekt nach 0.5.0 (Entscheidung des Nutzers „Beides“).
 
 ## Anti-Ziele (wäre ein Fehlschlag, auch wenn es „funktioniert“)
 
@@ -59,14 +64,20 @@ nur Versionen, die nachweislich aus der eigenen Build-Pipeline stammen.
 ### Veröffentlichung (CI, `.github/workflows/build.yml`, bei Tag `vX.Y.Z`)
 
 Wie bisher: Tests, Release-Build, Prüfung von Tag/Version/CHANGELOG, Release im privaten Repo (für den
-Umstieg von 0.4.x über die GitHub CLI). Neu danach:
+Umstieg von 0.4.x über die GitHub CLI). Neu: zusätzlicher Build für ARM64
+(`rustup target add aarch64-pc-windows-msvc`, `cargo build --release --target aarch64-pc-windows-msvc`,
+Datei als `update-agent-arm64.exe` veröffentlicht). Die Tests laufen nur auf x64. Die CI (`ci.yml`) prüft
+ARM64 zusätzlich mit Clippy. Danach:
 
 1. `manifest.json` erzeugen, mit der frisch gebauten EXE: `update-agent.exe make-manifest --exe … --notes
    release-notes.md --out manifest.json`. Inhalt (UTF-8, ohne BOM):
    ```json
-   {"product":"update-agent","version":"0.5.0","sha256":"<64 hex>","size":1234567,
-    "file":"update-agent.exe","notes":"…Abschnitt aus CHANGELOG…"}
+   {"product":"update-agent","version":"0.5.0","notes":"…Abschnitt aus CHANGELOG…",
+    "files":[{"arch":"x64","file":"update-agent.exe","sha256":"<64 hex>","size":1234567},
+             {"arch":"arm64","file":"update-agent-arm64.exe","sha256":"<64 hex>","size":1200000}]}
    ```
+   `make-manifest` bekommt `--exe x64=<pfad> --exe arm64=<pfad>`. Erlaubte Paare (fest im Code):
+   `x64 → update-agent.exe`, `arm64 → update-agent-arm64.exe`.
 2. Signieren: `update-agent.exe sign-manifest --in manifest.json --out manifest.sig`. Den privaten Schlüssel
    liest der Befehl aus der Umgebungsvariable `UPDATE_SIGNING_KEY` (Secret, Base64 der 32 Byte Seed).
    Ausgabe: Base64 der 64 Byte Signatur über die exakten Bytes von `manifest.json`.
@@ -100,10 +111,14 @@ Die Befehle `make-manifest`, `sign-manifest`, `verify-manifest` und `gen-signing
   --max-time …` und für das Manifest `--max-filesize 1 MB`. Ausgabe auf stdout, in den Speicher, nie in eine
   Datei. Zeitlimit über `sys::output`.
 - Prüfreihenfolge (reine Funktion `verify_manifest(json_bytes, sig_text, pubkey) -> Result<Manifest>`, mit Tests):
-  Signatur gültig → JSON parst → `product == "update-agent"` → `file == "update-agent.exe"` → `sha256` ist 64 hex →
-  `version` ohne Zusatz (keine Vorabversion). Danach gilt als Update nur `is_newer(version, VERSION)`.
-- Die EXE-Adresse wird aus der Version gebaut (`…/releases/download/v<version>/update-agent.exe`), nicht aus
-  einem Feld im Manifest.
+  Signatur gültig → JSON parst → `product == "update-agent"` → jede Datei ist ein erlaubtes Paar aus Architektur
+  und Dateiname, `sha256` hat 64 hex → `version` ohne Zusatz (keine Vorabversion). Danach gilt als Update nur
+  `is_newer(version, VERSION)`.
+- Architektur des PCs: `IsWow64Process2` (kernel32) liefert die native Maschine (`0xAA64` → `arm64`,
+  `0x8664` → `x64`), auch wenn gerade die emulierte x64-EXE läuft. Gewählt wird die passende Datei, sonst
+  auf ARM64 die x64-Datei (läuft emuliert). Sonst gibt es kein Update („für diesen PC keine passende Datei“).
+- Die EXE-Adresse wird aus Version und gewähltem, erlaubtem Dateinamen gebaut
+  (`…/releases/download/v<version>/<file>`), nicht frei aus dem Manifest.
 
 ### Installieren
 
@@ -174,8 +189,10 @@ abschalten (S8: Benutzer-Config darf im erhöhten Task nur einschränken).
 
 ## Tests (reine Funktionen)
 
-- `verify_manifest`: gültig; Signatur falsch; JSON verändert; falsches `product`/`file`; Vorabversion;
-  kaputtes Base64. Mit einem Testschlüsselpaar aus festem Seed.
+- `verify_manifest`: gültig; Signatur falsch; JSON verändert; falsches `product`; unerlaubtes Paar
+  Architektur/Datei; Vorabversion; kaputtes Base64. Mit einem Testschlüsselpaar aus festem Seed.
+- `pick_file(manifest, native)`: arm64 nimmt arm64; arm64 ohne arm64-Eintrag nimmt x64; x64 nimmt x64;
+  x64 ohne x64-Eintrag ergibt `None`.
 - `make_manifest` → `sign` → `verify`, ein Rundlauf.
 - URL-Bau aus der Version.
 - curl-Argumente (`-q` zuerst, `--proto =https`).

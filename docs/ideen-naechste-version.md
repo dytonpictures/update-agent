@@ -176,6 +176,31 @@ Zeilenangaben beziehen sich auf den Stand vom 17.12.2026. `cargo test`: 49/49 gr
 
 ---
 
+## 3b. Software-Aufbau (eigenes Projekt nach 0.5.0, Wunsch des Nutzers 17.12.2026)
+
+Bestandsaufnahme (Stand 0.4.1): 7 850 Zeilen. Am größten sind `gui.rs` (1 400), `gui/pages.rs` (1 240) und `main.rs` (890).
+PowerShell wird an 13 Stellen gestartet, `reg.exe` an mehreren. Win32-FFI ist verstreut (`sys.rs`, `gui::win`, `tray.rs`).
+
+### A1 – Ablauf „Updates installieren“ an einer Stelle
+- **Warum:** Die Reihenfolge (suchen, filtern, Wiederherstellungspunkt, Programme, Windows, Neustart, Benachrichtigung) gibt es zweimal: in `main.rs::update` (Kommandozeile/Task) und in `gui.rs::install` samt `run_elevated_part`. Fixes müssen doppelt gemacht werden (B2 betraf nur die eine Seite).
+- **Vorschlag:** Modul `run.rs` mit einer reinen Planungsfunktion (`plan(&found, &cfg, admin) -> Plan`, testbar) und einem Ausführer mit Rückmelde-Callback, den Oberfläche, Tray und Task gemeinsam nutzen.
+- **Aufwand:** M–L · **Priorität:** hoch
+
+### A2 – Oberfläche aufteilen
+- **Vorschlag:** `gui.rs` in `gui/state.rs` (Shared, RowState), `gui/jobs.rs` (start_job, search, install, Agent-Update), `gui/win.rs` (Fenster/Einzelinstanz) aufteilen. `pages.rs` je Seite in `gui/pages/*.rs`. Kein Verhaltenswechsel; die Tests ziehen mit um.
+- **Aufwand:** M · **Priorität:** mittel
+
+### A3 – Weniger PowerShell, mehr direkte Windows-Aufrufe
+- **Vorschlag:** Ein Modul `win32.rs` bündelt die FFI. Registry über `RegGetValueW`/`RegSetValueExW` statt `reg.exe`; Verknüpfungen über `IShellLinkW`; Hash über `sha2` (kommt mit 0.5.0). Windows Update und Benachrichtigungen bleiben vorerst in PowerShell (COM/WinRT ohne große Abhängigkeit wäre viel Code).
+- **Nutzen:** schneller, läuft auch bei gesperrter PowerShell (AppLocker), weniger Angriffsfläche.
+- **Aufwand:** M · **Priorität:** mittel
+
+### A4 – Admin-Teil als klar abgegrenzte Schnittstelle
+- **Vorschlag:** Alle erhöhten Befehle (`elevated-install`, `install-verified`, `schedule`, `install-self --skip-user`, `uninstall --skip-user`) bekommen einen gemeinsamen Eintrittspunkt, der Herkunft und Argumente prüft (S8). Dazu ein Test je Befehl, der zeigt, dass Benutzer-Config nur einschränkt.
+- **Aufwand:** M · **Priorität:** mittel
+
+---
+
 ## 4. Neue Funktionen
 
 ### F1 – Ergebnis des automatischen Laufs sichtbar machen
