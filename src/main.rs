@@ -171,6 +171,43 @@ enum Cmd {
         check: bool,
     },
     /// (intern) Admin-Teile einer Installation aus der Oberfläche ausführen
+    /// Signierschlüssel für Agent-Updates erzeugen (einmalig, auf dem eigenen PC)
+    #[command(hide = true)]
+    GenSigningKey {
+        /// Ordner für signing-key.secret.txt und signing-key.pub.txt
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Manifest für ein Release erzeugen (CI)
+    #[command(hide = true)]
+    MakeManifest {
+        /// Architektur=Pfad, z. B. x64=target/release/update-agent.exe (mehrfach)
+        #[arg(long, required = true)]
+        exe: Vec<String>,
+        #[arg(long)]
+        version: String,
+        /// Datei mit den Release-Notizen
+        #[arg(long)]
+        notes: std::path::PathBuf,
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Manifest signieren (CI, Schlüssel aus UPDATE_SIGNING_KEY)
+    #[command(hide = true)]
+    SignManifest {
+        #[arg(long = "in")]
+        input: std::path::PathBuf,
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Manifest mit dem eingebauten öffentlichen Schlüssel prüfen (CI)
+    #[command(hide = true)]
+    VerifyManifest {
+        #[arg(long = "in")]
+        input: std::path::PathBuf,
+        #[arg(long)]
+        sig: std::path::PathBuf,
+    },
     #[command(hide = true)]
     ElevatedInstall {
         /// Chocolatey-Paket: "id" oder "id=version"
@@ -340,6 +377,44 @@ fn run(cli: Cli) -> Result<bool> {
             keep_pid,
             skip_user,
         } => uninstall(quiet, purge, keep_pid, skip_user),
+        Cmd::GenSigningKey { out } => gen_signing_key(&out),
+        Cmd::MakeManifest {
+            exe,
+            version,
+            notes,
+            out,
+        } => {
+            let mut files = Vec::new();
+            for spec in &exe {
+                let (arch, path) = spec
+                    .split_once('=')
+                    .with_context(|| format!("--exe erwartet Architektur=Pfad, nicht '{spec}'"))?;
+                let bytes = std::fs::read(path).with_context(|| format!("{path} nicht lesbar"))?;
+                files.push((arch.to_string(), bytes));
+            }
+            let notes = std::fs::read_to_string(&notes).with_context(|| format!("{} nicht lesbar", notes.display()))?;
+            let refs: Vec<(&str, &[u8])> = files.iter().map(|(a, b)| (a.as_str(), b.as_slice())).collect();
+            std::fs::write(
+                &out,
+                ota::make_manifest(&version, &refs, notes.trim_start_matches('\u{feff}'))?,
+            )?;
+            println!("Manifest geschrieben: {}", out.display());
+            Ok(true)
+        }
+        Cmd::SignManifest { input, out } => {
+            let seed = std::env::var("UPDATE_SIGNING_KEY").context("UPDATE_SIGNING_KEY fehlt")?;
+            let seed = ota::decode_key(&seed).context("UPDATE_SIGNING_KEY ist ungültig")?;
+            let json = std::fs::read(&input)?;
+            std::fs::write(&out, ota::sign(&json, &seed))?;
+            println!("Signatur geschrieben: {}", out.display());
+            Ok(true)
+        }
+        Cmd::VerifyManifest { input, sig } => {
+            let key = ota::public_key().context(ota::NOT_CONFIGURED)?;
+            let m = ota::verify_manifest(&std::fs::read(&input)?, &std::fs::read_to_string(&sig)?, &key)?;
+            println!("Signatur gültig: Version {} ({} Datei(en))", m.version, m.files.len());
+            Ok(true)
+        }
         Cmd::ElevatedInstall { choco, windows, result } => {
             elevated::run(&choco, windows, &result)?;
             Ok(true)
@@ -632,6 +707,33 @@ fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
         }
     }
     Ok(all_ok)
+}
+
+/// Neues Schlüsselpaar: privater Teil nur in eine neue Datei (nie auf die Konsole), öffentlicher Teil
+/// zusätzlich auf die Konsole (gehört nach `update-signing-key.pub`).
+fn gen_signing_key(out: &std::path::Path) -> Result<bool> {
+    use std::io::Write as _;
+    let seed = ota::new_seed()?;
+    let public = ota::encode(&ota::public_from_seed(&seed));
+    std::fs::create_dir_all(out)?;
+    let write_new = |name: &str, text: &str| -> Result<()> {
+        let path = out.join(name);
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .with_context(|| format!("{} existiert schon oder ist nicht beschreibbar", path.display()))?;
+        f.write_all(text.as_bytes())?;
+        Ok(())
+    };
+    write_new("signing-key.secret.txt", &ota::encode(&seed))?;
+    write_new("signing-key.pub.txt", &public)?;
+    println!("Öffentlicher Schlüssel (für update-signing-key.pub): {public}");
+    println!(
+        "Privater Schlüssel: {} – als GitHub-Secret UPDATE_SIGNING_KEY anlegen, danach die Datei löschen.",
+        out.join("signing-key.secret.txt").display()
+    );
+    Ok(true)
 }
 
 /// Text der Benachrichtigung nach einem unbeaufsichtigten Lauf; `None`, wenn nichts passiert ist.

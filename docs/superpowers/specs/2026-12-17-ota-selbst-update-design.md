@@ -2,6 +2,12 @@
 
 Stand: 2026-12-17 · Freigegeben vom Nutzer im Chat („Ok“).
 
+**Änderung (Entscheidung des Nutzers, 2026-12-17):** Statt eines zweiten, öffentlichen Release-Repos wird
+`dytonpictures/update-agent` selbst öffentlich. Releases, Manifest und Signatur liegen im selben Release.
+Ein `RELEASES_TOKEN` entfällt; die CI veröffentlicht mit dem eingebauten `github.token`. Die Sichtbarkeit
+stellt der Nutzer selbst um (Settings → Danger Zone), weil der Zugang dieser Sitzung keine
+Repo-Einstellungen ändern darf. Alles andere bleibt wie unten beschrieben.
+
 ## Warum
 
 Das Selbst-Update braucht heute auf jedem PC die GitHub CLI mit Anmeldung (`gh auth login`), weil das Repo
@@ -45,7 +51,7 @@ nur Versionen, die nachweislich aus der eigenen Build-Pipeline stammen.
 
 ## Entscheidungen des Nutzers
 
-1. **Quelle:** neues öffentliches Repo `dytonpictures/update-agent-releases` nur mit fertigen Dateien.
+1. **Quelle:** neues öffentliches Repo `dytonpictures/update-agent` nur mit fertigen Dateien.
 2. **Verhalten:** automatisch installieren. Ohne Task „Update bereit“ plus Klick (Vorschlag, angenommen).
 3. **Signatur:** eigene Ed25519-Signatur, öffentlicher Schlüssel in der EXE, privater als GitHub-Secret.
 
@@ -83,7 +89,7 @@ ARM64 zusätzlich mit Clippy. Danach:
    Ausgabe: Base64 der 64 Byte Signatur über die exakten Bytes von `manifest.json`.
 3. Gegenprobe in der CI: `update-agent.exe verify-manifest --in manifest.json --sig manifest.sig` mit dem
    eingebauten öffentlichen Schlüssel. Schlägt sie fehl (falscher Schlüssel), bricht das Release ab.
-4. Mit `GH_TOKEN=${{ secrets.RELEASES_TOKEN }}` ein Release `vX.Y.Z` in `dytonpictures/update-agent-releases`
+4. Mit `GH_TOKEN=${{ secrets.RELEASES_TOKEN }}` ein Release `vX.Y.Z` in `dytonpictures/update-agent`
    mit `update-agent.exe`, `manifest.json` und `manifest.sig` anlegen. Fehlen die Secrets, bricht der Schritt
    mit klarer Meldung ab. Das private Release ist dann schon da, und der Schritt lässt sich per
    `workflow_dispatch` nachholen.
@@ -105,7 +111,7 @@ Die Befehle `make-manifest`, `sign-manifest`, `verify-manifest` und `gen-signing
 ### Prüfen (Agent, ohne Adminrechte und im Task)
 
 - Adressen (fest im Code):
-  `https://github.com/dytonpictures/update-agent-releases/releases/latest/download/manifest.json` und `…/manifest.sig`.
+  `https://github.com/dytonpictures/update-agent/releases/latest/download/manifest.json` und `…/manifest.sig`.
 - Laden über `sys::system_tool("curl.exe")` (Windows 10 1803+), immer mit `-q` als erstem Argument (keine
   `.curlrc` aus dem Profil), `--fail --location --silent --show-error --proto =https --proto-redir =https
   --max-time …` und für das Manifest `--max-filesize 1 MB`. Ausgabe auf stdout, in den Speicher, nie in eine
@@ -201,7 +207,7 @@ abschalten (S8: Benutzer-Config darf im erhöhten Task nur einschränken).
 
 ## Was der Nutzer einmalig tun muss (Anleitung kommt mit dem PR)
 
-1. Öffentliches Repo `dytonpictures/update-agent-releases` anlegen (leer).
+1. Öffentliches Repo `dytonpictures/update-agent` anlegen (leer).
 2. Fine-grained Token nur für dieses Repo mit „Contents: Read and write“ → Secret `RELEASES_TOKEN` im
    privaten Repo.
 3. Nach dem Merge das CI-Artefakt laden, `update-agent.exe gen-signing-key --out <ordner>` ausführen. Den

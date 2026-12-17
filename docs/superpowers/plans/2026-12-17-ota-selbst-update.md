@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Öffentliches Repo: `dytonpictures/update-agent-releases`. Manifest-URL `https://github.com/dytonpictures/update-agent-releases/releases/latest/download/manifest.json`, Signatur `…/manifest.sig`, EXE `https://github.com/dytonpictures/update-agent-releases/releases/download/v<version>/update-agent.exe`.
+- Quelle: dieses Repo `dytonpictures/update-agent` (wird öffentlich). Manifest-URL `https://github.com/dytonpictures/update-agent/releases/latest/download/manifest.json`, Signatur `…/manifest.sig`, EXE `https://github.com/dytonpictures/update-agent/releases/download/v<version>/update-agent.exe`.
 - Manifest-Felder genau: `product` = `"update-agent"`, `version`, `notes`, `files`: Liste von `{arch, file, sha256 (64 hex, klein), size (u64)}`. Erlaubte Paare: `x64 → update-agent.exe`, `arm64 → update-agent-arm64.exe`.
 - EXE-URL: `…/releases/download/v<version>/<file>` mit dem gewählten, erlaubten `file`.
 - Native Architektur über `IsWow64Process2`: `0xAA64` → arm64, `0x8664` → x64.
@@ -82,7 +82,7 @@
 **Interfaces:**
 - Consumes: Task 1.
 - Produces:
-  - `pub const RELEASES_REPO: &str = "dytonpictures/update-agent-releases"`
+  - `pub const RELEASES_REPO: &str = "dytonpictures/update-agent"`
   - `pub fn latest_url(name: &str) -> String`, `pub fn version_url(version: &str, name: &str) -> String`
   - `fn curl_args(url: &str, max_bytes: u64, out: Option<&Path>) -> Vec<String>`
   - `pub fn fetch(url: &str, max_bytes: u64) -> anyhow::Result<Vec<u8>>` (stdout, Zeitlimit 2 min)
@@ -92,7 +92,7 @@
   - `pub fn for_version(v: &str) -> anyhow::Result<Manifest>` (für „Was ist neu?“)
 
 - [ ] **Step 1: Tests**
-  - `urls`: `latest_url("manifest.json") == "https://github.com/dytonpictures/update-agent-releases/releases/latest/download/manifest.json"`, `version_url("0.5.0","update-agent.exe") == "…/releases/download/v0.5.0/update-agent.exe"`.
+  - `urls`: `latest_url("manifest.json") == "https://github.com/dytonpictures/update-agent/releases/latest/download/manifest.json"`, `version_url("0.5.0","update-agent.exe") == "…/releases/download/v0.5.0/update-agent.exe"`.
   - `curl_args_safe`: `args[0] == "-q"`, enthält `"--proto" ,"=https"` und `"--proto-redir", "=https"`, `"--max-filesize"` mit Wert, `--fail`. Mit `out` folgen `"--output"` und der Pfad, die URL steht zuletzt.
 - [ ] **Step 2–4:** implementieren, fmt/clippy.
 - [ ] **Step 5: Commit** „OTA: Laden über curl.exe mit festen, sicheren Argumenten“
@@ -164,7 +164,7 @@
   1. `target/release/update-agent.exe make-manifest --exe x64=target/release/update-agent.exe --exe arm64=target/release/update-agent-arm64.exe --version <aus Tag ohne v> --notes release-notes.md --out manifest.json`
   2. `sign-manifest --in manifest.json --out manifest.sig` mit `env: UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}`
   3. `verify-manifest --in manifest.json --sig manifest.sig`
-  4. `gh release create $tag update-agent.exe update-agent-arm64.exe manifest.json manifest.sig --repo dytonpictures/update-agent-releases --title "Update-Agent $tag" --notes-file release-notes.md` mit `GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}`. Fehlt ein Secret: `throw "Secret … fehlt – siehe docs/ota-einrichten.md"`.
+  4. Die bestehende Zeile „Release erstellen“ lädt zusätzlich `update-agent-arm64.exe`, `manifest.json` und `manifest.sig` hoch (Schritte 1–3 laufen davor). Ohne `UPDATE_SIGNING_KEY`: `throw "Secret UPDATE_SIGNING_KEY fehlt – siehe docs/ota-einrichten.md"`.
 - [ ] **Step 2: `docs/ota-einrichten.md`:** die vier einmaligen Schritte aus der Spec, jeweils mit Klickpfad auf GitHub.
 - [ ] **Step 3: README** (Abschnitte Selbst-Update/Verteilen, Sicherheit „Grenzen“: Schlüsselwechsel, Projektstruktur `ota.rs`), **CLAUDE.md** (Absatz „Selbst-Update“ neu), **CHANGELOG** `## 0.5.0`, Version 0.5.0.
 - [ ] **Step 4:** fmt/clippy. Nach dem Push grüne CI auf dem PR.
