@@ -286,7 +286,7 @@ Der Agent läuft oft mit Administratorrechten. Deshalb gilt:
 
 **Stabilität:**
 
-- **Zeitlimits** für alle externen Programme: Abfragen 5 Minuten, Installationen 60 Minuten, Windows-Update-Installation 4 Stunden. Hängt ein Installer, wird er beendet, statt den Agenten zu blockieren.
+- **Zeitlimits** für alle externen Programme: Abfragen 5 Minuten, Installationen 60 Minuten, Windows-Update-Installation 4 Stunden. Hängt ein Installer, wird er beendet, statt den Agenten zu blockieren. Auf den Teil mit Adminrechten (UAC) wartet der Agent bis zu 12 Stunden – lange Windows-Updates gelten so nicht mehr fälschlich als „abgebrochen“.
 - **Nur eine Installation gleichzeitig:** Fenster, Tray, Terminal und geplanter Task teilen sich eine Sperre.
 - **Absturzschutz:** Fehler in Hintergrundaufgaben legen die Oberfläche nicht lahm. Abstürze werden ins Log geschrieben.
 - **Log-Rotation:** Ab 1 MB wird das Log nach `update-agent.log.1` verschoben.
@@ -352,7 +352,7 @@ src/
 ├── notify.rs     Windows-Benachrichtigungen (Toasts)
 ├── office.rs     Microsoft 365/Office: Registry, Release-Feed, OfficeC2RClient
 ├── store.rs      Konfiguration (atomar) und Log (mit Rotation)
-├── sys.rs        Sichere Pfade, Prozesse mit Zeitlimit, Installations-Sperre
+├── sys.rs        Sichere Pfade, Prozesse mit Zeitlimit, Installations-Sperre, Admin-Prüfung, UAC-Start
 └── ps.rs         PowerShell-Hilfen (Admin-Prüfung, Neustart-Erkennung)
 ```
 

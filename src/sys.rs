@@ -190,6 +190,218 @@ pub fn parse_reg_value(text: &str, name: &str) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
+// Rechte, Registry-Prüfung und UAC-Start direkt über Win32 (ohne PowerShell)
+// ---------------------------------------------------------------------------
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn AllocateAndInitializeSid(
+        authority: *const [u8; 6],
+        count: u8,
+        a0: u32,
+        a1: u32,
+        a2: u32,
+        a3: u32,
+        a4: u32,
+        a5: u32,
+        a6: u32,
+        a7: u32,
+        sid: *mut *mut c_void,
+    ) -> i32;
+    fn CheckTokenMembership(token: isize, sid: *mut c_void, is_member: *mut i32) -> i32;
+    fn FreeSid(sid: *mut c_void) -> *mut c_void;
+    fn RegOpenKeyExW(key: isize, sub_key: *const u16, options: u32, sam: u32, out: *mut isize) -> i32;
+    fn RegCloseKey(key: isize) -> i32;
+}
+
+/// Läuft der Prozess mit Administratorrechten (Mitglied der Administratoren mit aktivem Token)?
+/// Wie `WindowsPrincipal.IsInRole(Administrator)`: ein durch UAC eingeschränktes Token zählt nicht.
+pub fn is_admin() -> bool {
+    const SECURITY_NT_AUTHORITY: [u8; 6] = [0, 0, 0, 0, 0, 5];
+    const SECURITY_BUILTIN_DOMAIN_RID: u32 = 0x20;
+    const DOMAIN_ALIAS_RID_ADMINS: u32 = 0x220;
+    unsafe {
+        let mut sid: *mut c_void = std::ptr::null_mut();
+        if AllocateAndInitializeSid(
+            &SECURITY_NT_AUTHORITY,
+            2,
+            SECURITY_BUILTIN_DOMAIN_RID,
+            DOMAIN_ALIAS_RID_ADMINS,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            &mut sid,
+        ) == 0
+        {
+            return false;
+        }
+        let mut member = 0i32;
+        let ok = CheckTokenMembership(0, sid, &mut member) != 0;
+        FreeSid(sid);
+        ok && member != 0
+    }
+}
+
+/// Gibt es den Schlüssel unter `HKEY_LOCAL_MACHINE` (64-Bit-Ansicht)?
+pub fn hklm_key_exists(sub_key: &str) -> bool {
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;
+    const KEY_READ: u32 = 0x2_0019;
+    const KEY_WOW64_64KEY: u32 = 0x0100;
+    let name: Vec<u16> = sub_key.encode_utf16().chain(Some(0)).collect();
+    let mut key = 0isize;
+    unsafe {
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            name.as_ptr(),
+            0,
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut key,
+        ) != 0
+        {
+            return false;
+        }
+        RegCloseKey(key);
+    }
+    true
+}
+
+#[repr(C)]
+struct ShellExecuteInfoW {
+    cb_size: u32,
+    mask: u32,
+    hwnd: isize,
+    verb: *const u16,
+    file: *const u16,
+    parameters: *const u16,
+    directory: *const u16,
+    show: i32,
+    inst_app: isize,
+    id_list: *mut c_void,
+    class: *const u16,
+    hkey_class: isize,
+    hot_key: u32,
+    icon_or_monitor: isize,
+    process: isize,
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32;
+}
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(reserved: *const c_void, flags: u32) -> i32;
+    fn CoUninitialize();
+}
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetExitCodeProcess(h: isize, code: *mut u32) -> i32;
+}
+
+/// Die UAC-Abfrage wurde abgebrochen (`ERROR_CANCELLED`).
+pub const UAC_CANCELLED: &str = "Abgebrochen (keine Administratorrechte erteilt)";
+
+/// Höchstdauer, die auf einen Prozess mit Adminrechten gewartet wird. Der Admin-Teil begrenzt jeden
+/// Schritt selbst (Windows Update bis 4 h, je Chocolatey-Paket 60 min) – das hier ist nur die Notbremse.
+pub const ELEVATED_TIMEOUT: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// Startet `exe` mit Adminrechten (UAC-Abfrage, Verb `runas`) und wartet auf das Ende.
+/// Gibt den Exit-Code zurück; bricht der Nutzer die Abfrage ab, ist der Fehler [`UAC_CANCELLED`].
+pub fn run_as_admin(exe: &Path, args: &[String]) -> Result<i32> {
+    const SEE_MASK_NOCLOSEPROCESS: u32 = 0x40;
+    const SEE_MASK_NOASYNC: u32 = 0x100;
+    const SW_HIDE: i32 = 0;
+    const ERROR_CANCELLED: i32 = 1223;
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+    const WAIT_OBJECT_0: u32 = 0;
+
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
+    let verb = wide("runas");
+    let file = wide(&exe.display().to_string());
+    let params = wide(&command_line(args));
+    let mut info = ShellExecuteInfoW {
+        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+        mask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        hwnd: 0,
+        verb: verb.as_ptr(),
+        file: file.as_ptr(),
+        parameters: params.as_ptr(),
+        directory: std::ptr::null(),
+        show: SW_HIDE,
+        inst_app: 0,
+        id_list: std::ptr::null_mut(),
+        class: std::ptr::null(),
+        hkey_class: 0,
+        hot_key: 0,
+        icon_or_monitor: 0,
+        process: 0,
+    };
+    unsafe {
+        // ShellExecuteEx kann Shell-Erweiterungen über COM laden – Thread dafür vorbereiten.
+        let com = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let ok = ShellExecuteExW(&mut info) != 0;
+        let err = std::io::Error::last_os_error();
+        if com >= 0 {
+            CoUninitialize();
+        }
+        if !ok {
+            if err.raw_os_error() == Some(ERROR_CANCELLED) {
+                bail!(UAC_CANCELLED);
+            }
+            bail!("Start mit Administratorrechten fehlgeschlagen: {err}");
+        }
+        if info.process == 0 {
+            bail!("Start mit Administratorrechten: kein Prozess-Handle erhalten");
+        }
+        let ms = u32::try_from(ELEVATED_TIMEOUT.as_millis()).unwrap_or(u32::MAX - 1);
+        let waited = WaitForSingleObject(info.process, ms);
+        let mut code = 0u32;
+        let got = waited == WAIT_OBJECT_0 && GetExitCodeProcess(info.process, &mut code) != 0;
+        CloseHandle(info.process);
+        if !got {
+            bail!("Der Teil mit Administratorrechten läuft nach 12 Stunden noch – Ergebnis unbekannt");
+        }
+        Ok(code as i32)
+    }
+}
+
+/// Baut eine Kommandozeile so, dass Windows (`CommandLineToArgvW`, Rust `std::env::args`)
+/// genau diese Argumente wieder herausliest – auch mit Leerzeichen, `"` und `\` am Ende.
+pub fn command_line(args: &[String]) -> String {
+    args.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" ")
+}
+
+fn quote_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\x0b', '"']) {
+        return arg.to_string();
+    }
+    let mut out = String::from('"');
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                out.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
+}
+
+// ---------------------------------------------------------------------------
 // Prozesse mit Zeitlimit
 // ---------------------------------------------------------------------------
 
@@ -358,6 +570,24 @@ pub const BUSY_ELSEWHERE: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_line_quotes_like_windows_expects() {
+        let a = |v: &[&str]| command_line(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(a(&["install-self", "--autostart"]), "install-self --autostart");
+        assert_eq!(
+            a(&["--from", r"C:\Users\Max Muster\a.exe"]),
+            r#"--from "C:\Users\Max Muster\a.exe""#
+        );
+        assert_eq!(a(&[""]), r#""""#);
+        // Backslash am Ende vor dem schließenden Anführungszeichen verdoppeln.
+        assert_eq!(a(&[r"C:\Mit Leer\"]), r#""C:\Mit Leer\\""#);
+        // Anführungszeichen im Wert maskieren (samt vorangehender Backslashes).
+        assert_eq!(a(&[r#"a"b"#]), r#""a\"b""#);
+        assert_eq!(a(&[r#"a\"b"#]), r#""a\\\"b""#);
+        // Backslashes ohne folgendes Anführungszeichen bleiben, wie sie sind.
+        assert_eq!(a(&[r"C:\a\b"]), r"C:\a\b");
+    }
 
     #[test]
     fn formats_local_time_with_leading_zeros() {

@@ -4,6 +4,23 @@ Jede Version hat hier einen Abschnitt `## <Version>`. Beim Release (Tag `vX.Y.Z`
 genau diesen Abschnitt als Release-Notizen – der Agent zeigt ihn nach dem Update unter „Was ist neu?“.
 Fehlt der Abschnitt, bricht das Release ab.
 
+## 0.4.1
+
+### Behoben
+- **Lange Windows-Updates** galten nach 30 Minuten als „abgebrochen“, liefen aber weiter – die Oberfläche zeigte Falsches an, und die Sperre gegen gleichzeitige Installationen fiel weg. „Abgebrochen“ heißt jetzt nur noch: UAC-Abfrage abgelehnt.
+- **Automatische Updates (geplanter Task):** Ein Fehler bei Windows Update verhinderte alle Programm-Updates. Jetzt wird er protokolliert, und die Programme werden trotzdem aktualisiert.
+- **„Automatisch installieren“ einrichten, ändern oder entfernen** scheiterte ohne Adminrechte („als Administrator ausführen?“). Jetzt per UAC-Abfrage, und das Fenster bleibt dabei bedienbar.
+- **Tray-Menü:** „Neu starten“ war während einer Installation anklickbar. Windows-Updates ließen sich ohne Adminrechte über „Alle Updates installieren“ nicht anstoßen, obwohl das per UAC-Abfrage geht.
+- **Neuinstallation oder Deinstallation** konnte einen laufenden Update-Lauf (z. B. den geplanten Task) abbrechen. Jetzt wartet sie, bis er fertig ist.
+- Scheiterte beim Aktualisieren das Kopieren der neuen Version, fehlte danach `update-agent.exe` – Startmenü, Autostart und Task zeigten ins Leere. Jetzt bleibt die alte Version erhalten.
+- „Mit Windows starten“ aus einer heruntergeladenen Kopie trug diese Kopie ein statt der installierten Version.
+- Schlug die Windows-Update-Suche fehl, blieb die Liste der vorigen Suche stehen (und wurde mitinstalliert). Eine bewusste Abwahl von „Windows-Updates mitinstallieren“ bleibt jetzt bei der nächsten Suche erhalten, solange keine neuen Updates dazukommen.
+- Pfade mit Leerzeichen und `\` am Ende kommen beim Teil mit Adminrechten jetzt immer richtig an.
+- Tooltip mit großer Lücke im Text.
+
+### Schneller
+- Ob der Agent Adminrechte hat und ob Windows auf einen Neustart wartet, prüft er jetzt direkt bei Windows statt über eine PowerShell. Das Fenster öffnet spürbar schneller, und auf PCs mit gesperrter PowerShell (z. B. AppLocker) stimmt die Rechteprüfung.
+
 ## 0.4.0
 
 ### Neu

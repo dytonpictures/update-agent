@@ -3,6 +3,7 @@
 Stand: 2026-12-17 · Grundlage: Code in `src/`, README, CLAUDE.md, Spec/Plan/Ledger der Verbesserungswelle 1.
 Was im Ledger (`.superpowers/sdd/2026-12-16-verbesserungswelle/progress.md`) schon behoben ist, steht hier nicht.
 Das neue Programmsymbol mit Desktop-Verknüpfung ist gerade in Arbeit und fehlt hier deshalb.
+**In 0.4.1 behoben:** B1, B2, B3, B6, B7, B8, B9, B10, B12, B13 und S2 (siehe CHANGELOG). Noch offen aus Abschnitt 2: B4, B5, B11, B14.
 Zeilenangaben beziehen sich auf den Stand vom 17.12.2026. `cargo test`: 49/49 grün, ein Test aber einmal von vier Läufen rot (siehe D3).
 
 ---

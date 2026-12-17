@@ -203,6 +203,12 @@ fn perform(action: Action, env: &Env) {
         Action::UpdateAgent => {
             gui::start_job(s, ctx, admin, gui::update_agent);
         }
+        Action::Reboot if busy => {
+            s.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .log("Kein Neustart während einer laufenden Aufgabe – bitte warten.");
+            gui::win::show(env.hwnd);
+        }
         Action::Reboot => {
             let msg = match ps::schedule_reboot(60) {
                 Ok(()) => "Neustart in 1 Minute (abbrechen: shutdown /a)".to_string(),
@@ -236,11 +242,10 @@ fn refresh() {
 
 impl Tray {
     fn refresh(&mut self) {
-        let admin = self.env.admin;
         // Zustand kurz lesen, dann Sperre wieder freigeben.
         let (busy, searched, reboot, n_win, pending, agent_update, agent_note) = {
             let g = self.env.s.lock().unwrap_or_else(PoisonError::into_inner);
-            let pending: Vec<(String, String, bool)> = g
+            let pending: Vec<(String, String)> = g
                 .apps
                 .iter()
                 .filter(|r| r.state != RowState::Ok && !r.excluded)
@@ -255,7 +260,6 @@ impl Tray {
                             crate::apps::arrow(&r.up.version, to),
                             to
                         ),
-                        true, // Admin-Teile laufen über eine UAC-Abfrage
                     )
                 })
                 .collect();
@@ -270,10 +274,8 @@ impl Tray {
             )
         };
 
+        // Alles ist installierbar: Chocolatey und Windows Update laufen ohne Adminrechte über eine UAC-Abfrage.
         let total = pending.len() + n_win;
-        // Was ohne Adminrechte wirklich installierbar ist (Chocolatey/Windows brauchen Admin).
-        let installable_apps = pending.iter().filter(|p| p.2).count();
-        let installable = installable_apps + if admin { n_win } else { 0 };
         let status = match &busy {
             Some(b) => b.clone(),
             None if !searched => "Noch nicht gesucht".into(),
@@ -294,15 +296,12 @@ impl Tray {
 
         let idle = busy.is_none();
         self.status.set_text(format!("Update-Agent: {status}"));
-        self.all.set_text(if installable < total {
-            format!("Alle Updates installieren ({installable} von {total}, Rest braucht Admin)")
-        } else {
-            format!("Alle Updates installieren ({total})")
-        });
-        self.all.set_enabled(idle && installable > 0);
-        self.apps_only.set_enabled(idle && installable_apps > 0);
+        self.all.set_text(format!("Alle Updates installieren ({total})"));
+        self.all.set_enabled(idle && total > 0);
+        self.apps_only.set_enabled(idle && !pending.is_empty());
         self.search.set_enabled(idle);
-        self.reboot.set_enabled(reboot);
+        // Nie mitten in einer Installation neu starten.
+        self.reboot.set_enabled(reboot && idle);
         let (text, clickable) = agent_menu_text(agent_update.as_deref(), agent_note.as_deref());
         self.agent.set_text(text);
         self.agent.set_enabled(idle && clickable);
@@ -317,13 +316,8 @@ impl Tray {
             let _ = self.single.append(&none);
             self.single_items.push(none);
         }
-        for (id, label, allowed) in pending.iter() {
-            let label = if *allowed {
-                label.clone()
-            } else {
-                format!("{label}   (Admin nötig)")
-            };
-            let item = MenuItem::new(label, idle && *allowed, None);
+        for (id, label) in pending.iter() {
+            let item = MenuItem::new(label, idle, None);
             let _ = self.single.append(&item);
             self.actions.insert(item.id().clone(), Action::InstallOne(id.clone()));
             self.single_items.push(item);

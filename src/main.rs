@@ -493,13 +493,22 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
     let mut win_count = 0;
     if do_windows {
         println!("== Windows Update ==\n  Suche läuft...");
-        let ups = winupdate::search()?;
-        win_count = ups.len();
-        if ups.is_empty() {
-            println!("  Alles aktuell.");
-        }
-        for u in &ups {
-            println!("  {} [{}]", u.title, u.kb);
+        // Ein Fehler hier darf die Programm-Updates nicht verhindern (geplanter Task).
+        match winupdate::search() {
+            Ok(ups) => {
+                win_count = ups.len();
+                if ups.is_empty() {
+                    println!("  Alles aktuell.");
+                }
+                for u in &ups {
+                    println!("  {} [{}]", u.title, u.kb);
+                }
+            }
+            Err(e) => {
+                all_ok = false;
+                eprintln!("  Fehler: {e:#}");
+                log(&format!("FEHLER: {e:#}"));
+            }
         }
         println!();
     }
@@ -507,7 +516,7 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
     if apps.is_empty() && win_count == 0 {
         println!("Nichts zu tun.");
         log("Keine Updates verfügbar.");
-        return Ok(true);
+        return Ok(all_ok);
     }
 
     if !yes && !confirm("Diese Updates jetzt installieren?")? {
@@ -548,15 +557,23 @@ fn update(scope: Scope, yes: bool, reboot: bool) -> Result<bool> {
 
     if win_count > 0 {
         println!("\n>> Windows-Updates werden heruntergeladen und installiert (kann lange dauern)...");
-        let summary = winupdate::install_all()?;
-        for r in &summary.results {
-            println!("   [{}] {}", winupdate::code_text(r.code), r.title);
-            log(&format!("WINUPD  [{}] {}", winupdate::code_text(r.code), r.title));
-            if r.code != 2 {
+        match winupdate::install_all() {
+            Ok(summary) => {
+                for r in &summary.results {
+                    println!("   [{}] {}", winupdate::code_text(r.code), r.title);
+                    log(&format!("WINUPD  [{}] {}", winupdate::code_text(r.code), r.title));
+                    if r.code != 2 {
+                        all_ok = false;
+                    }
+                }
+                needs_reboot |= summary.reboot_required;
+            }
+            Err(e) => {
                 all_ok = false;
+                eprintln!("   Windows Update fehlgeschlagen: {e:#}");
+                log(&format!("FEHLER  Windows Update – {e:#}"));
             }
         }
-        needs_reboot |= summary.reboot_required;
     }
     needs_reboot |= ps::reboot_pending();
 
@@ -615,6 +632,13 @@ fn exclude(action: ExcludeCmd) -> Result<bool> {
 
 /// Installiert den Agenten auf diesem PC. Ohne Adminrechte wird per UAC nachgefragt.
 fn install_self(opts: &installer::Options, launch: bool) -> Result<bool> {
+    // Die Neuinstallation beendet andere Agent-Prozesse – nie während eines Update-Laufs. Den Admin-Teil
+    // (`--skip-user`) startet ein Aufrufer, der die Sperre schon hält.
+    let _lock = if opts.skip_user {
+        None
+    } else {
+        Some(sys::WorkLock::try_acquire().context(sys::BUSY_ELSEWHERE)?)
+    };
     if ps::is_admin() {
         let dst = installer::install(opts)?;
         println!("Installiert: {} (Version {})", dst.display(), installer::VERSION);
@@ -662,6 +686,12 @@ fn uninstall(quiet: bool, purge: bool, keep_pid: Option<u32>, skip_user: bool) -
         println!("Abgebrochen.");
         return Ok(true);
     }
+    // Wie bei install-self: den Admin-Teil (`--skip-user`) startet ein Aufrufer, der die Sperre hält.
+    let _lock = if skip_user {
+        None
+    } else {
+        Some(sys::WorkLock::try_acquire().context(sys::BUSY_ELSEWHERE)?)
+    };
     if ps::is_admin() {
         installer::uninstall(purge, keep_pid, !skip_user)?;
     } else {

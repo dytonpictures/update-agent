@@ -487,10 +487,14 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
     match result {
         Ok(ups) => {
             g.log(format!("{} Windows-Update(s) gefunden", ups.len()));
-            g.win_selected = !ups.is_empty();
+            g.win_selected = win_selection_after_search(g.win_selected, &g.win, &ups);
             g.win = ups;
         }
-        Err(e) => g.log(format!("Fehler bei Windows Update: {e:#}")),
+        Err(e) => {
+            // Keine Liste von der vorigen Suche stehen lassen – sie würde sonst mitinstalliert.
+            g.win.clear();
+            g.log(format!("Fehler bei Windows Update: {e:#}"));
+        }
     }
     g.searching_win = false;
     g.refresh_reboot(reboot);
@@ -825,8 +829,19 @@ fn load_versions(s: &State, ctx: &egui::Context, up: Upgrade) {
     });
 }
 
+/// Auswahl „Windows-Updates mitinstallieren“ nach einer Suche: eine bewusste Abwahl bleibt bestehen,
+/// solange keine neuen Updates hinzukommen.
+fn win_selection_after_search(selected: bool, old: &[winupdate::WinUpdate], new: &[winupdate::WinUpdate]) -> bool {
+    let known = |u: &winupdate::WinUpdate| old.iter().any(|o| o.kb == u.kb && o.title == u.title);
+    match new {
+        [] => false,
+        _ if old.is_empty() || new.iter().any(|u| !known(u)) => true,
+        _ => selected,
+    }
+}
+
 /// Holt die prozessübergreifende Installations-Sperre oder meldet, dass schon etwas läuft.
-fn acquire_work_lock(s: &State) -> Option<sys::WorkLock> {
+pub(crate) fn acquire_work_lock(s: &State) -> Option<sys::WorkLock> {
     let work = sys::WorkLock::try_acquire();
     if work.is_none() {
         lock(s).log(sys::BUSY_ELSEWHERE);
@@ -1085,7 +1100,7 @@ fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: 
         RowState::Idle if row.fail_count >= FAIL_HINT_AFTER => {
             ui.label(RichText::new(format!("{}× fehlgeschlagen", row.fail_count)).color(ORANGE))
                 .on_hover_text(
-                    "Dieses Update ist mehrmals hintereinander fehlgeschlagen und wird deshalb nicht mehr                      automatisch ausgewählt. Tipp: über das „…“-Menü ausschließen.",
+                    "Dieses Update ist mehrmals hintereinander fehlgeschlagen und wird deshalb nicht mehr automatisch ausgewählt. Tipp: über das „…“-Menü ausschließen.",
                 );
         }
         RowState::Idle if elevate => {
@@ -1281,6 +1296,24 @@ pub(crate) mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn win_selection_keeps_deliberate_deselection() {
+        let up = |kb: &str| winupdate::WinUpdate {
+            title: format!("Update {kb}"),
+            kb: kb.into(),
+        };
+        let one = || vec![up("KB1")];
+        // Erste Suche: ausgewählt.
+        assert!(win_selection_after_search(false, &[], &one()));
+        // Dieselben Updates wieder gefunden: Abwahl bleibt.
+        assert!(!win_selection_after_search(false, &one(), &one()));
+        assert!(win_selection_after_search(true, &one(), &one()));
+        // Neues Update dazugekommen: wieder ausgewählt.
+        assert!(win_selection_after_search(false, &one(), &[up("KB1"), up("KB2")]));
+        // Nichts mehr da: nichts ausgewählt.
+        assert!(!win_selection_after_search(true, &one(), &[]));
+    }
 
     #[test]
     fn reboot_from_install_survives_registry_refresh() {

@@ -173,10 +173,18 @@ pub fn install_from(src: &Path, opts: &Options) -> Result<PathBuf> {
         // Eine laufende EXE darf man nicht überschreiben, aber umbenennen.
         let old = dir.join("update-agent.old.exe");
         let _ = std::fs::remove_file(&old);
-        if dst.exists() {
+        let had_old = dst.exists();
+        if had_old {
             std::fs::rename(&dst, &old).context("Vorhandene Version konnte nicht ersetzt werden")?;
         }
-        std::fs::copy(&src, &dst).with_context(|| format!("Kopieren nach {} fehlgeschlagen", dst.display()))?;
+        if let Err(e) = std::fs::copy(&src, &dst) {
+            // Nie ohne update-agent.exe zurücklassen: Startmenü, Autostart, Task und Apps & Features zeigen darauf.
+            if had_old {
+                let _ = std::fs::remove_file(&dst);
+                let _ = std::fs::rename(&old, &dst);
+            }
+            return Err(e).with_context(|| format!("Kopieren nach {} fehlgeschlagen", dst.display()));
+        }
         let _ = std::fs::remove_file(&old); // klappt nur, wenn die alte nicht mehr läuft
     }
 
@@ -400,36 +408,11 @@ pub fn run_elevated(args: &[String]) -> Result<i32> {
     run_elevated_exe(&std::env::current_exe()?, args)
 }
 
-/// Wie [`run_elevated`], aber für eine andere EXE (z. B. eine heruntergeladene neue Version).
+/// Wie [`run_elevated`], aber für eine andere EXE (z. B. die installierte, geschützte Kopie).
+/// Wartet ohne eigenes kurzes Zeitlimit: lange Windows-Updates dürfen durchlaufen, ohne als
+/// „abgebrochen“ zu gelten. „Abgebrochen“ heißt nur noch: UAC-Abfrage abgelehnt.
 pub fn run_elevated_exe(exe: &Path, args: &[String]) -> Result<i32> {
-    let exe = exe.display().to_string().replace('\'', "''");
-    // Start-Process fügt die Argumente nur mit Leerzeichen zusammen – Werte mit
-    // Leerzeichen (z. B. Pfade) daher selbst in Anführungszeichen setzen.
-    let list = args
-        .iter()
-        .map(|a| {
-            let a = if a.is_empty() || a.contains(' ') {
-                format!("\"{a}\"")
-            } else {
-                a.clone()
-            };
-            format!("'{}'", a.replace('\'', "''"))
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let out = ps::run_timeout(
-        &format!(
-            "$p = Start-Process -FilePath '{exe}' -ArgumentList {list} -Verb RunAs -WindowStyle Hidden -Wait -PassThru; \
-             $p.ExitCode"
-        ),
-        30 * sys::MINUTE,
-    )
-    .context("Abgebrochen (keine Administratorrechte erteilt)")?;
-    out.trim()
-        .lines()
-        .last()
-        .and_then(|l| l.trim().parse().ok())
-        .context("Unerwartete Antwort beim Start mit Adminrechten")
+    sys::run_as_admin(exe, args)
 }
 
 /// Startet die installierte EXE (Oberfläche) – aus einem nicht erhöhten Prozess heraus

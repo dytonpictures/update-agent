@@ -33,7 +33,7 @@ cargo deny check                # Abhängigkeiten: Sicherheitslücken, Lizenzen,
 
 **Sicherheits-Invarianten (`sys.rs`) – nicht aufweichen:**
 - Externe Programme nur über feste Pfade starten (`sys::powershell()`, `sys::system_tool()`, ermittelter winget-/Chocolatey-Pfad), nie über `PATH` oder eine Shell; Paket-IDs nur als einzelne Argumente.
-- Jeder Prozess läuft mit Zeitlimit über `sys::output` / `sys::status`.
+- Jeder Prozess läuft mit Zeitlimit über `sys::output` / `sys::status`; der Admin-Teil per UAC über `sys::run_as_admin` (ShellExecuteEx `runas`, Notbremse 12 h – die Schritte darin haben eigene Limits). Adminrechte prüft `sys::is_admin` direkt am Token, nicht per PowerShell.
 - `sys::WorkLock` (benannter globaler Mutex) sorgt dafür, dass GUI, Tray, CLI und geplanter Task nie gleichzeitig installieren.
 - Geplanter Task (`schedule.rs`) nur aus dem geschützten Installationsordner `C:\Program Files\UpdateAgent\` (`sys::exe_is_protected`).
 - **Fehlende Adminrechte nie umgehen** (Vorgabe des Nutzers): Wer keine Adminrechte erlangen kann, darf über den Agenten keine Wirkung mit Adminrechten erreichen. Admin-Wirkung nur über die UAC-Abfrage oder einen von einem Admin eingerichteten Task, dessen Verhalten kein Standardbenutzer beeinflussen kann. Was ein erhöhter Prozess aus benutzerbeschreibbaren Orten liest (`%APPDATA%`-Config, Temp, Benutzerprofil), darf nur einschränken, nie Rechte, Programme, Pfade oder Quellen freigeben. Offene Prüfpunkte: `docs/ideen-naechste-version.md`, S8.

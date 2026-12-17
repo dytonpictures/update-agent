@@ -2,7 +2,7 @@
 
 use super::{
     banner, draw_row, install, load_versions, lock, open_path, search, start_job, win, App, InstallForm, Page,
-    RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_YES, TITLE,
+    RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_UNKNOWN, SCHED_YES, TITLE,
 };
 use crate::store::{self, Config};
 use crate::{autostart, installer, ps, schedule, sys, tray};
@@ -33,6 +33,47 @@ struct Actions {
     uninstall: bool,
     /// Neue Agent-Version laden und installieren
     update_agent: bool,
+    /// Geplanten Task einrichten/ändern oder entfernen
+    schedule: Option<ScheduleChange>,
+}
+
+enum ScheduleChange {
+    Set { time: String, day: Option<&'static str> },
+    Remove,
+}
+
+impl ScheduleChange {
+    /// Argumente für den Admin-Teil (`update-agent schedule …`).
+    fn args(&self) -> Vec<String> {
+        match self {
+            ScheduleChange::Set { time, day } => {
+                let mut a = vec!["schedule".to_string(), "--time".into(), time.clone()];
+                if let Some(d) = day {
+                    a.push("--day".into());
+                    a.push((*d).into());
+                }
+                a
+            }
+            ScheduleChange::Remove => vec!["schedule".into(), "--remove".into()],
+        }
+    }
+
+    fn run_here(&self) -> anyhow::Result<()> {
+        match self {
+            ScheduleChange::Set { time, day } => schedule::create(time, *day),
+            ScheduleChange::Remove => schedule::remove(),
+        }
+    }
+
+    fn done_text(&self) -> String {
+        match self {
+            ScheduleChange::Set { time, day } => format!(
+                "Automatische Updates eingerichtet ({} um {time})",
+                DAYS.iter().find(|(_, d)| d == day).map_or("täglich", |(n, _)| n)
+            ),
+            ScheduleChange::Remove => "Automatische Updates entfernt".into(),
+        }
+    }
 }
 
 impl eframe::App for App {
@@ -103,7 +144,7 @@ impl eframe::App for App {
             Page::Updates => self.page_updates(ui, &mut g, busy, &mut acts),
             Page::History => page_history(ui, &mut g),
             Page::General => self.page_general(ui, &mut g, busy, &mut acts),
-            Page::Schedule => self.page_schedule(ui, &mut g, busy),
+            Page::Schedule => self.page_schedule(ui, &mut g, busy, &mut acts),
             Page::Exclusions => self.page_exclusions(ui, busy, &mut acts),
             Page::About => self.page_about(ui, &g, busy, &mut acts),
         });
@@ -696,7 +737,7 @@ impl App {
     // Einstellungen: Automatisch installieren
     // ------------------------------------------------------------------
 
-    fn page_schedule(&mut self, ui: &mut egui::Ui, g: &mut Shared, busy: bool) {
+    fn page_schedule(&mut self, ui: &mut egui::Ui, g: &mut Shared, busy: bool, acts: &mut Actions) {
         page_title(ui, "Automatisch installieren");
 
         let raw = self.sched_status.load(std::sync::atomic::Ordering::SeqCst);
@@ -760,29 +801,20 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let label = if status { "Ändern" } else { "Einrichten" };
+                    // schtasks /RL HIGHEST braucht Adminrechte – ohne sie über eine UAC-Abfrage.
                     if ui.button(label).clicked() {
-                        let msg = match crate::validate_time(&self.sched_time)
-                            .and_then(|_| schedule::create(&self.sched_time, self.sched_day))
-                        {
-                            Ok(()) => format!(
-                                "Automatische Updates eingerichtet ({} um {})",
-                                DAYS.iter()
-                                    .find(|(_, d)| *d == self.sched_day)
-                                    .map_or("täglich", |(n, _)| n),
-                                self.sched_time
-                            ),
-                            Err(e) => format!("Einrichten fehlgeschlagen: {e:#}"),
-                        };
-                        g.log(msg);
-                        self.refresh_schedule_status(ui.ctx());
+                        match crate::validate_time(&self.sched_time) {
+                            Ok(()) => {
+                                acts.schedule = Some(ScheduleChange::Set {
+                                    time: self.sched_time.clone(),
+                                    day: self.sched_day,
+                                })
+                            }
+                            Err(e) => g.log(format!("Einrichten fehlgeschlagen: {e:#}")),
+                        }
                     }
                     if ui.add_enabled(status, egui::Button::new("Entfernen")).clicked() {
-                        let msg = match schedule::remove() {
-                            Ok(()) => "Automatische Updates entfernt".to_string(),
-                            Err(e) => format!("Entfernen fehlgeschlagen: {e:#}"),
-                        };
-                        g.log(msg);
-                        self.refresh_schedule_status(ui.ctx());
+                        acts.schedule = Some(ScheduleChange::Remove);
                     }
                 });
             });
@@ -1023,6 +1055,10 @@ impl App {
         }
         if let Some(opts) = acts.install_self {
             start_job(&self.s, ctx, admin, move |s, ctx, admin| {
+                // Die Neuinstallation beendet andere Agent-Prozesse – nie während eines Update-Laufs.
+                let Some(_work) = crate::gui::acquire_work_lock(s) else {
+                    return;
+                };
                 lock(s).busy = Some("Installiere (Administratorrechte bestätigen) …".into());
                 ctx.request_repaint();
                 let result = if admin {
@@ -1055,11 +1091,44 @@ impl App {
                 ctx.request_repaint();
             });
         }
+        if let Some(change) = acts.schedule {
+            let (status, ctx2) = (self.sched_status.clone(), ctx.clone());
+            let started = start_job(&self.s, ctx, admin, move |s, ctx, admin| {
+                lock(s).busy = Some("Zeitplan wird geändert (Administratorrechte bestätigen) …".into());
+                ctx.request_repaint();
+                let result = if admin {
+                    change.run_here()
+                } else {
+                    match installer::run_elevated(&change.args()) {
+                        Ok(0) => Ok(()),
+                        Ok(code) => Err(anyhow::anyhow!("Code {code} – Details in der Logdatei")),
+                        Err(e) => Err(e),
+                    }
+                };
+                let msg = match result {
+                    Ok(()) => change.done_text(),
+                    Err(e) => format!("Zeitplan nicht geändert: {e:#}"),
+                };
+                lock(s).log(msg);
+                let v = if schedule::exists() { SCHED_YES } else { SCHED_NO };
+                status.store(v, std::sync::atomic::Ordering::SeqCst);
+                ctx.request_repaint();
+            });
+            if started {
+                self.sched_status
+                    .store(SCHED_UNKNOWN, std::sync::atomic::Ordering::SeqCst);
+                ctx2.request_repaint();
+            }
+        }
         if acts.update_agent {
             start_job(&self.s, ctx, admin, crate::gui::update_agent);
         }
         if acts.uninstall {
             start_job(&self.s, ctx, admin, move |s, ctx, admin| {
+                // Die Deinstallation beendet andere Agent-Prozesse – nie während eines Update-Laufs.
+                let Some(_work) = crate::gui::acquire_work_lock(s) else {
+                    return;
+                };
                 lock(s).busy = Some("Deinstalliere (Administratorrechte bestätigen) …".into());
                 ctx.request_repaint();
                 let me = std::process::id();
