@@ -1,8 +1,8 @@
 //! Fensteraufbau: Navigationsbaum links, Seiten rechts.
 
 use super::{
-    banner, draw_row, install, load_versions, lock, open_path, search, start_job, win, App, InstallForm, Page,
-    RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_UNKNOWN, SCHED_YES, TITLE,
+    banner, draw_header, draw_row, install, load_versions, lock, open_path, search, start_job, win, App, InstallForm,
+    Page, RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_UNKNOWN, SCHED_YES, TITLE,
 };
 use crate::store::{self, Config};
 use crate::{autostart, installer, ps, schedule, sys, tray};
@@ -562,6 +562,7 @@ impl App {
                             .num_columns(5)
                             .spacing([12.0, 6.0])
                             .show(ui, |ui| {
+                                draw_header(ui);
                                 for row in g.apps.iter_mut().filter(|r| !r.excluded) {
                                     draw_row(ui, row, admin, busy, &mut acts.row);
                                 }
@@ -580,6 +581,7 @@ impl App {
                                     .num_columns(5)
                                     .spacing([12.0, 6.0])
                                     .show(ui, |ui| {
+                                        draw_header(ui);
                                         for row in g.apps.iter_mut().filter(|r| r.excluded) {
                                             draw_row(ui, row, admin, busy, &mut acts.row);
                                         }

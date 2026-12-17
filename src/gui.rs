@@ -1046,6 +1046,15 @@ impl App {
 }
 
 /// Eine Tabellenzeile: Auswahl · Name · Version · Status · Menü.
+/// Spaltenköpfe der Programmliste (passend zu den fünf Spalten von `draw_row`).
+pub(crate) fn draw_header(ui: &mut egui::Ui) {
+    ui.label("");
+    for title in ["Name", "Version", "Status", "Aktion"] {
+        ui.label(RichText::new(title).strong().small());
+    }
+    ui.end_row();
+}
+
 fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: &mut RowActions) {
     let elevate = row.needs_elevation(admin);
 
