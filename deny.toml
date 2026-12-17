@@ -15,6 +15,12 @@ yanked = "deny"
 ignore = [
     # Ausnahme nur mit Begründung eintragen, z. B.:
     # { id = "RUSTSEC-0000-0000", reason = "betrifft nur Funktion X, die wir nicht nutzen" },
+    # curve25519-dalek 4.1.3 (über ed25519-dalek, Signaturprüfung des Selbst-Updates): Der Fehler steckt
+    # nur im AVX-512-Backend, das in 4.x ausschließlich mit Nightly-Rust aktiv wird – CI und Release bauen
+    # mit Stable. Zudem prüfen wir nur gegen den eingebauten, nicht angreiferwählbaren öffentlichen
+    # Schlüssel; schlimmstenfalls würde eine gültige Signatur abgelehnt (kein Update), nie eine falsche
+    # angenommen. ed25519-dalek 2.x verlangt curve25519-dalek ^4, eine behobene 4.x gibt es nicht.
+    { id = "RUSTSEC-2026-0620", reason = "nur AVX-512-Backend (Nightly); wir bauen mit Stable, fester Schlüssel" },
 ]
 
 [licenses]
