@@ -559,7 +559,7 @@ impl App {
                         ui.add_space(2.0);
                         egui::Grid::new("apps")
                             .striped(true)
-                            .num_columns(5)
+                            .num_columns(6)
                             .spacing([12.0, 6.0])
                             .show(ui, |ui| {
                                 draw_header(ui);
@@ -578,7 +578,7 @@ impl App {
                             .default_open(false)
                             .show(ui, |ui| {
                                 egui::Grid::new("excluded")
-                                    .num_columns(5)
+                                    .num_columns(6)
                                     .spacing([12.0, 6.0])
                                     .show(ui, |ui| {
                                         draw_header(ui);

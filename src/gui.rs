@@ -1046,10 +1046,10 @@ impl App {
 }
 
 /// Eine Tabellenzeile: Auswahl · Name · Version · Status · Menü.
-/// Spaltenköpfe der Programmliste (passend zu den fünf Spalten von `draw_row`).
+/// Spaltenköpfe der Programmliste (passend zu den sechs Spalten von `draw_row`).
 pub(crate) fn draw_header(ui: &mut egui::Ui) {
     ui.label("");
-    for title in ["Name", "Version", "Status", "Aktion"] {
+    for title in ["Name", "Quelle", "Version", "Status", "Aktion"] {
         ui.label(RichText::new(title).strong().small());
     }
     ui.end_row();
@@ -1060,13 +1060,11 @@ fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: 
 
     ui.add_enabled(!busy && row.pending(), egui::Checkbox::without_text(&mut row.selected));
 
-    // Name + Quelle
-    ui.horizontal(|ui| {
-        let name = RichText::new(&row.up.name);
-        ui.label(if row.excluded { name.weak() } else { name })
-            .on_hover_text(format!("{}\nQuelle: {}", row.up.id, row.up.source.label()));
-        ui.label(RichText::new(row.up.source.label()).small().weak());
-    });
+    // Name, Quelle
+    let name = RichText::new(&row.up.name);
+    ui.label(if row.excluded { name.weak() } else { name })
+        .on_hover_text(&row.up.id);
+    ui.label(RichText::new(row.up.source.label()).weak());
 
     // Version: installiert → Ziel (mit Pfeil), ggf. Auswahl
     ui.horizontal(|ui| {
