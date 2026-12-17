@@ -259,7 +259,7 @@ impl App {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label("Entfernt Programm, Startmenü-Eintrag, Autostart und geplanten Task.");
+                ui.label("Entfernt Programm, Startmenü-Eintrag, Autostart und automatische Updates.");
                 ui.label(RichText::new("Konfiguration und Log bleiben erhalten.").weak());
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -381,7 +381,7 @@ impl App {
             } else if pending_total == 0 {
                 ui.label(RichText::new("✓ Alles aktuell").color(GREEN).strong());
             } else {
-                ui.label(RichText::new(format!("{pending_total} Update(s) verfügbar")).strong());
+                ui.label(RichText::new(format!("{} verfügbar", crate::text::count(pending_total, "Update"))).strong());
             }
             if let Some(t) = &g.last_search {
                 ui.label(RichText::new(format!("· zuletzt gesucht {t}")).weak());
@@ -404,7 +404,7 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let label = if selected_count > 0 {
-                format!("{selected_count} Update(s) installieren")
+                format!("{} installieren", crate::text::count(selected_count, "Update"))
             } else {
                 "Installieren".to_string()
             };
@@ -420,8 +420,9 @@ impl App {
                 .add_enabled(enabled, button.min_size(egui::vec2(170.0, 26.0)))
                 .on_disabled_hover_text("Nichts ausgewählt");
             let response = if needs_uac {
-                response
-                    .on_hover_text("Für Chocolatey-/Windows-Updates fragt Windows einmal nach Administratorrechten.")
+                response.on_hover_text(
+                    "Für Chocolatey- und Windows-Updates fragt Windows einmal nach Administratorrechten.",
+                )
             } else {
                 response
             };
@@ -453,7 +454,7 @@ impl App {
                 acts.update_agent = ui
                     .add_enabled(!busy, egui::Button::new("Agent aktualisieren"))
                     .on_hover_text(
-                        "Lädt die neue Version, prüft die Prüfsumme und installiert sie (Administratorrechte).",
+                        "Lädt die neue Version, prüft sie und installiert sie. Windows fragt dabei nach Administratorrechten.",
                     )
                     .clicked();
             });
@@ -666,7 +667,7 @@ impl App {
             if ui
                 .checkbox(
                     &mut on,
-                    "Vor Updates mit Adminrechten einen Wiederherstellungspunkt anlegen",
+                    "Vor Updates mit Administratorrechten einen Wiederherstellungspunkt anlegen",
                 )
                 .changed()
             {
@@ -958,7 +959,7 @@ impl App {
                     if !self.admin
                         && ui
                             .add_enabled(!busy, egui::Button::new("Als Administrator neu starten").small())
-                            .on_hover_text("Nicht nötig – Admin-Teile fragen beim Installieren selbst nach.")
+                            .on_hover_text("Meist nicht nötig – Windows fragt beim Installieren selbst nach.")
                             .clicked()
                     {
                         acts.elevate = true;
@@ -973,7 +974,7 @@ impl App {
                         ui.label(RichText::new("✓ geschützter Ort").color(GREEN).small());
                     } else {
                         ui.label(
-                            RichText::new("Benutzerordner – für den geplanten Task bitte installieren")
+                            RichText::new("Benutzerordner – für automatische Updates bitte installieren")
                                 .color(ORANGE)
                                 .small(),
                         );
@@ -1059,7 +1060,7 @@ impl App {
                 let Some(_work) = crate::gui::acquire_work_lock(s) else {
                     return;
                 };
-                lock(s).busy = Some("Installiere (Administratorrechte bestätigen) …".into());
+                lock(s).busy = Some(crate::text::confirm_uac("wird installiert"));
                 ctx.request_repaint();
                 let result = if admin {
                     installer::install(&opts).map(|_| 0)
@@ -1084,7 +1085,7 @@ impl App {
                         g.relaunch_installed = true;
                     }
                     Ok(code) => g.log(format!(
-                        "Installation fehlgeschlagen (Code {code}) – Details in der Logdatei."
+                        "Installation fehlgeschlagen (Fehlercode {code}) – Details in der Logdatei."
                     )),
                     Err(e) => g.log(format!("Installation abgebrochen: {e:#}")),
                 }
@@ -1094,14 +1095,14 @@ impl App {
         if let Some(change) = acts.schedule {
             let (status, ctx2) = (self.sched_status.clone(), ctx.clone());
             let started = start_job(&self.s, ctx, admin, move |s, ctx, admin| {
-                lock(s).busy = Some("Zeitplan wird geändert (Administratorrechte bestätigen) …".into());
+                lock(s).busy = Some(crate::text::confirm_uac("Zeitplan wird gespeichert"));
                 ctx.request_repaint();
                 let result = if admin {
                     change.run_here()
                 } else {
                     match installer::run_elevated(&change.args()) {
                         Ok(0) => Ok(()),
-                        Ok(code) => Err(anyhow::anyhow!("Code {code} – Details in der Logdatei")),
+                        Ok(code) => Err(anyhow::anyhow!("Fehlercode {code} – Details in der Logdatei")),
                         Err(e) => Err(e),
                     }
                 };
@@ -1129,7 +1130,7 @@ impl App {
                 let Some(_work) = crate::gui::acquire_work_lock(s) else {
                     return;
                 };
-                lock(s).busy = Some("Deinstalliere (Administratorrechte bestätigen) …".into());
+                lock(s).busy = Some(crate::text::confirm_uac("wird deinstalliert"));
                 ctx.request_repaint();
                 let me = std::process::id();
                 let result = if admin {
@@ -1159,7 +1160,7 @@ impl App {
                     Ok(code) => {
                         let mut parts = user_errors;
                         if code != 0 {
-                            parts.insert(0, format!("Admin-Teil meldet Code {code} (Details in der Logdatei)"));
+                            parts.insert(0, format!("Fehlercode {code} (Details in der Logdatei)"));
                         }
                         g.log(format!("Deinstallation unvollständig – {}", parts.join("; ")));
                         false

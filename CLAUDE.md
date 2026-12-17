@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Überblick
 
-`update-agent` ist eine einzelne Windows-EXE (Rust, egui/eframe), die Updates aus winget, Chocolatey, Microsoft 365/Office (Click-to-Run) und Windows Update bündelt. Sie läuft als GUI (Standard ohne Befehl), im Tray oder als CLI (clap). Code, Kommentare, UI-Texte und Log-Meldungen sind **auf Deutsch** – so beibehalten. Die README ist die Nutzer-Doku und sollte bei Funktionsänderungen mitgepflegt werden (inkl. Abschnitt „Projektstruktur“).
+`update-agent` ist eine einzelne Windows-EXE (Rust, egui/eframe), die Updates aus winget, Chocolatey, Microsoft 365/Office (Click-to-Run) und Windows Update bündelt. Sie läuft als GUI (Standard ohne Befehl), im Tray oder als CLI (clap). Code, Kommentare, UI-Texte und Log-Meldungen sind **auf Deutsch** – so beibehalten. **Texte für Nutzer (Fenster, Tray, Benachrichtigungen, Verlauf) in einfacher Sprache:** kurze Sätze, keine Fachwörter wie „Task“, „Admin-Teil“, „Prüfsumme“, „Installer“ (stattdessen „automatische Updates“, „Windows fragt nach Administratorrechten“ usw.), echte Mehrzahl über `text::count` statt „Update(s)“, Hinweis zur UAC-Abfrage über `text::confirm_uac`. Die Kommandozeile darf technischer sein. Die README ist die Nutzer-Doku und sollte bei Funktionsänderungen mitgepflegt werden (inkl. Abschnitt „Projektstruktur“).
 
 ## Bauen & Testen
 

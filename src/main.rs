@@ -13,6 +13,7 @@ mod schedule;
 mod selfupdate;
 mod store;
 mod sys;
+mod text;
 mod tray;
 mod winget;
 mod winupdate;
@@ -477,8 +478,8 @@ fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
             .partition(|u| admin || !u.source.needs_admin());
         if !skipped.is_empty() {
             println!(
-                "Hinweis: {} Chocolatey-Update(s) übersprungen – dafür als Administrator starten.\n",
-                skipped.len()
+                "Hinweis: {} übersprungen – dafür als Administrator starten.\n",
+                text::count(skipped.len(), "Chocolatey-Update")
             );
         }
         ok
@@ -639,13 +640,13 @@ fn run_summary(ok: usize, failed: usize, reboot: bool) -> Option<String> {
     }
     let mut parts = Vec::new();
     if ok > 0 {
-        parts.push(format!("{ok} Update(s) installiert"));
+        parts.push(format!("{} installiert", text::count(ok, "Update")));
     }
     if failed > 0 {
-        parts.push(format!("{failed} fehlgeschlagen (Details im Log)"));
+        parts.push(format!("{failed} fehlgeschlagen"));
     }
     if reboot {
-        parts.push("Neustart nötig".into());
+        parts.push("Bitte neu starten".into());
     }
     Some(parts.join(" · "))
 }
@@ -865,10 +866,11 @@ mod tests {
     #[test]
     fn run_summary_names_results() {
         assert_eq!(run_summary(0, 0, false), None);
-        assert_eq!(run_summary(3, 0, false).as_deref(), Some("3 Update(s) installiert"));
+        assert_eq!(run_summary(3, 0, false).as_deref(), Some("3 Updates installiert"));
+        assert_eq!(run_summary(1, 0, false).as_deref(), Some("1 Update installiert"));
         assert_eq!(
             run_summary(2, 1, true).as_deref(),
-            Some("2 Update(s) installiert · 1 fehlgeschlagen (Details im Log) · Neustart nötig")
+            Some("2 Updates installiert · 1 fehlgeschlagen · Bitte neu starten")
         );
     }
 

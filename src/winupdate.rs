@@ -108,14 +108,14 @@ pub fn error_text(hresult: i32) -> Option<String> {
     let why = match code {
         0x8007_0070 => "Zu wenig Speicherplatz auf dem Systemlaufwerk",
         0x8007_0422 => "Der Windows-Update-Dienst ist deaktiviert",
-        0x8007_0BC9 => "Erst neu starten, dann erneut versuchen",
+        0x8007_0BC9 => "Bitte erst neu starten, dann erneut versuchen",
         0x8024_402C | 0x8007_2EE2 | 0x8007_2EFD | 0x8007_2EE7 => "Keine Verbindung zum Update-Server",
-        0x8024_0016 => "Gerade läuft schon eine andere Installation, oder ein Neustart steht aus",
-        0x8024_0017 => "Das Update passt nicht (mehr) zu diesem PC",
-        0x8024_200B => "Der Installer des Updates ist fehlgeschlagen",
-        0x800F_081F => "Benötigte Systemdateien fehlen – „DISM /Online /Cleanup-Image /RestoreHealth“ hilft oft",
-        0x800F_0922 => "Installation abgebrochen – oft zu wenig Platz auf der Systempartition oder keine Verbindung",
-        _ => return Some(format!("Windows-Update-Fehlercode 0x{code:08X}")),
+        0x8024_0016 => "Es läuft schon eine andere Installation, oder der PC muss erst neu starten",
+        0x8024_0017 => "Das Update wird auf diesem PC nicht (mehr) gebraucht",
+        0x8024_200B => "Die Installation des Updates ist fehlgeschlagen",
+        0x800F_081F => "Wichtige Windows-Dateien fehlen oder sind beschädigt",
+        0x800F_0922 => "Installation abgebrochen – oft fehlt Speicherplatz oder die Internetverbindung",
+        _ => return Some(format!("Unbekannter Fehler (Code 0x{code:08X})")),
     };
     Some(format!("{why} (0x{code:08X})"))
 }
@@ -143,7 +143,7 @@ mod tests {
         );
         assert_eq!(
             error_text(0x8024_FFFFu32 as i32).as_deref(),
-            Some("Windows-Update-Fehlercode 0x8024FFFF")
+            Some("Unbekannter Fehler (Code 0x8024FFFF)")
         );
     }
 

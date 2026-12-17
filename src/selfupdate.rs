@@ -243,7 +243,7 @@ pub fn download(r: &Release) -> Result<Downloaded> {
             .and_then(|t| parse_sha256(&t))
             .context("Prüfsummen-Datei fehlt oder ist ungültig")?;
         if file_sha256(&exe)? != expected {
-            bail!("Prüfsumme stimmt nicht – Update verworfen.");
+            bail!("Die heruntergeladene Datei ist beschädigt oder verändert – Update verworfen.");
         }
         Ok(expected)
     })();
@@ -282,7 +282,7 @@ pub fn install_verified(from: &Path, sha256: &str, opts: &Options) -> Result<()>
     std::fs::copy(from, &staged).context("Neue Version konnte nicht bereitgestellt werden")?;
     let result = (|| -> Result<()> {
         if !file_sha256(&staged)?.eq_ignore_ascii_case(sha256) {
-            bail!("Prüfsumme der neuen Version stimmt nicht – Update verworfen.");
+            bail!("Die neue Version ist beschädigt oder verändert – Update verworfen.");
         }
         installer::install_from(&staged, opts).map(|_| ())
     })();

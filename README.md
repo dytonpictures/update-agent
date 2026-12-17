@@ -132,15 +132,15 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
 
 ```
 ┌─ Update-Agent ──────────────────────────────────────────────────────┐
-│ ▼ Übersicht        │ ✓ 3 Update(s) verfügbar · zuletzt gesucht 14:02 │
-│     Updates        │ [Nach Updates suchen] [3 Update(s) installieren]│
+│ ▼ Übersicht        │ ✓ 3 Updates verfügbar · zuletzt gesucht 14:02   │
+│     Updates        │ [Nach Updates suchen] [3 Updates installieren]  │
 │     Verlauf        │ ▼ Programme (3)                                 │
 │ ▼ Einstellungen    │   ☑ winget  Mozilla Firefox  120.0 ↑ 121.0  …   │
 │     Allgemein      │   ☑ choco   python           3.15.0 ↑ 3.15.3 …  │
 │     Automatisch    │ ▼ Windows Update (1)                            │
 │     installieren   │   ☑ Windows-Updates mitinstallieren             │
 │     Ausschlüsse    ├─ Verlauf ───────────────────────────────────────┤
-│     Info           │ 14:02:11  3 Programm-Update(s) gefunden         │
+│     Info           │ 14:02:11  3 Programm-Updates gefunden          │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -150,7 +150,7 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
   - **Ausschlüsse:** Liste mit *Entfernen*, Feld zum *Hinzufügen*.
   - **Info:** Version, Rechte, Programmpfad (geschützt?), Konfiguration und Log mit *Öffnen*.
 - Beim Start wird sofort nach Updates gesucht (erneut: **F5**). Die Statuszeile zeigt „✓ Alles aktuell“ bzw. die Anzahl offener Updates und wann zuletzt gesucht wurde.
-- Per Häkchen auswählen (oder **Alle auswählen / Keine**), dann **„N Update(s) installieren“**. Während der Installation zeigt ein **Fortschrittsbalken** „2 von 5“.
+- Per Häkchen auswählen (oder **Alle auswählen / Keine**), dann **„N Updates installieren“**. Während der Installation zeigt ein **Fortschrittsbalken** „2 von 5“.
 - Pfeile zeigen die Richtung: **↑** (grün) = Update, **↓** (orange) = Downgrade, **=** = gleiche Version.
 - Das **„…“-Menü** jeder Zeile bietet: *Andere Version wählen (auch älter)*, *Wieder neueste Version verwenden*, *Von Updates ausschließen*. Ausgeschlossene Programme stehen eingeklappt unter **„Ausgeschlossen“**. Nach einem erfolgreichen Downgrade wird das Programm automatisch ausgeschlossen.
 - Fehlgeschlagene Updates zeigen den Grund als **Tooltip**; Fehler im Verlauf sind rot markiert, **„Logdatei öffnen“** öffnet das komplette Log.
@@ -167,7 +167,7 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
 - **Rechtsklick** öffnet das **Schnellmenü** – für die meisten Fälle braucht man das Fenster gar nicht:
 
   ```
-   Update-Agent: 5 Update(s) verfügbar
+   Update-Agent: 5 Updates verfügbar
    ─────────────────────────────
    Alle Updates installieren (5)
    Nur Programme aktualisieren
@@ -229,7 +229,7 @@ update-agent --help                 # Hilfe zu allen Befehlen
 
 ## Automatische Updates
 
-Richtet einen Task in der Windows-Aufgabenplanung ein, der `update-agent update --yes --quiet` mit höchsten Rechten ausführt: ohne Konsolenfenster (das man sonst versehentlich schließen und damit die Updates abbrechen könnte), danach eine Benachrichtigung wie „3 Update(s) installiert · Neustart nötig“.
+Richtet einen Task in der Windows-Aufgabenplanung ein, der `update-agent update --yes --quiet` mit höchsten Rechten ausführt: ohne Konsolenfenster (das man sonst versehentlich schließen und damit die Updates abbrechen könnte), danach eine Benachrichtigung wie „3 Updates installiert · Bitte neu starten“.
 
 **Voraussetzung:** Der Agent ist [installiert](#installation) (`C:\Program Files\UpdateAgent\`, siehe [Sicherheit](#sicherheit)). Am einfachsten gleich beim Installieren mit `--schedule 03:00` bzw. im Installations-Dialog. Nachträglich (Administrator-Terminal, aus dem Installationsordner):
 
@@ -349,12 +349,13 @@ src/
 ├── winget.rs     winget aufrufen und Tabellenausgabe parsen
 ├── choco.rs      Chocolatey erkennen, `choco outdated -r` parsen, Pakete aktualisieren
 ├── winupdate.rs  Windows Update über die COM-API (via PowerShell)
-├── schedule.rs   Geplanter Task über schtasks
+├── schedule.rs   Geplanter Task über schtasks (Aufgabendefinition als XML)
 ├── notify.rs     Windows-Benachrichtigungen (Toasts)
 ├── office.rs     Microsoft 365/Office: Registry, Release-Feed, OfficeC2RClient
 ├── store.rs      Konfiguration (atomar) und Log (mit Rotation)
 ├── sys.rs        Sichere Pfade, Prozesse mit Zeitlimit, Installations-Sperre, Admin-Prüfung, UAC-Start
-└── ps.rs         PowerShell-Hilfen (Admin-Prüfung, Neustart-Erkennung)
+├── text.rs       Textbausteine (Mehrzahl „1 Update / 3 Updates“, Hinweis zur Windows-Abfrage)
+└── ps.rs         PowerShell-Hilfen (Skripte ausführen, Neustart planen)
 ```
 
 ## Bekannte Einschränkungen

@@ -302,7 +302,7 @@ extern "system" {
 }
 
 /// Die UAC-Abfrage wurde abgebrochen (`ERROR_CANCELLED`).
-pub const UAC_CANCELLED: &str = "Abgebrochen (keine Administratorrechte erteilt)";
+pub const UAC_CANCELLED: &str = "Abgebrochen – die Windows-Abfrage nach Administratorrechten wurde abgelehnt";
 
 /// Höchstdauer, die auf einen Prozess mit Adminrechten gewartet wird. Der Admin-Teil begrenzt jeden
 /// Schritt selbst (Windows Update bis 4 h, je Chocolatey-Paket 60 min) – das hier ist nur die Notbremse.
@@ -355,7 +355,7 @@ pub fn run_as_admin(exe: &Path, args: &[String]) -> Result<i32> {
             bail!("Start mit Administratorrechten fehlgeschlagen: {err}");
         }
         if info.process == 0 {
-            bail!("Start mit Administratorrechten: kein Prozess-Handle erhalten");
+            bail!("Start mit Administratorrechten fehlgeschlagen");
         }
         let ms = u32::try_from(ELEVATED_TIMEOUT.as_millis()).unwrap_or(u32::MAX - 1);
         let waited = WaitForSingleObject(info.process, ms);
@@ -363,7 +363,7 @@ pub fn run_as_admin(exe: &Path, args: &[String]) -> Result<i32> {
         let got = waited == WAIT_OBJECT_0 && GetExitCodeProcess(info.process, &mut code) != 0;
         CloseHandle(info.process);
         if !got {
-            bail!("Der Teil mit Administratorrechten läuft nach 12 Stunden noch – Ergebnis unbekannt");
+            bail!("Läuft nach 12 Stunden immer noch – Ergebnis unbekannt");
         }
         Ok(code as i32)
     }
@@ -565,7 +565,7 @@ pub fn local_now() -> LocalTime {
 }
 
 pub const BUSY_ELSEWHERE: &str =
-    "Es läuft bereits eine Installation (anderes Fenster, Terminal oder geplanter Task) – bitte später erneut versuchen.";
+    "Es läuft schon eine Installation (anderes Fenster, Kommandozeile oder automatische Updates) – bitte später erneut versuchen.";
 
 #[cfg(test)]
 mod tests {

@@ -330,7 +330,7 @@ pub fn uninstall(purge: bool, keep_pid: Option<u32>, user_parts: bool) -> Result
     let dir = sys::install_dir();
     let mut steps: Vec<(&str, Step)> = vec![
         (
-            "Geplanter Task",
+            "Automatische Updates (Aufgabenplanung)",
             Box::new(|| if schedule::exists() { schedule::remove() } else { Ok(()) }),
         ),
         (

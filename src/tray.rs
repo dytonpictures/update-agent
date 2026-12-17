@@ -206,7 +206,7 @@ fn perform(action: Action, env: &Env) {
         Action::Reboot if busy => {
             s.lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .log("Kein Neustart während einer laufenden Aufgabe – bitte warten.");
+                .log("Neustart erst, wenn der Update-Agent fertig ist – bitte warten.");
             gui::win::show(env.hwnd);
         }
         Action::Reboot => {
@@ -219,7 +219,7 @@ fn perform(action: Action, env: &Env) {
         Action::Quit if busy => {
             s.lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .log("Bitte warten – es läuft noch eine Aufgabe.");
+                .log("Bitte warten, bis der Update-Agent fertig ist.");
             gui::win::show(env.hwnd);
         }
         Action::Quit => {
@@ -280,7 +280,7 @@ impl Tray {
             Some(b) => b.clone(),
             None if !searched => "Noch nicht gesucht".into(),
             None if total == 0 => "Alles aktuell".into(),
-            None => format!("{total} Update(s) verfügbar"),
+            None => format!("{} verfügbar", crate::text::count(total, "Update")),
         };
 
         // Labels statt IDs: so fällt auch eine im Fenster geänderte Zielversion auf.
