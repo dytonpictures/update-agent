@@ -298,6 +298,12 @@ PowerShell wird an 13 Stellen gestartet, `reg.exe` an mehreren. Win32-FFI ist ve
 - **Nutzen:** Die Testsuite ist reproduzierbar grün, und Tests stören den laufenden Agenten nicht.
 - **Aufwand:** S · **Priorität:** mittel
 
+### D4 – Abhängigkeiten nachziehen (für 0.4.6 vorgemerkt, 17.12.2026)
+- **Warum:** Dependabot-PR #4 (tray-icon 0.21 → 0.28, base64 0.22 → 0.23) wurde geschlossen, damit 0.4.5 beim erprobten Stand bleibt. PR #3 (eframe 0.31 → 0.38) ebenfalls; der gehört zum Projekt „Software-Aufbau“ (3b).
+- **Vorschlag 0.4.6:** tray-icon und base64 anheben. Einzige Code-Änderung laut Probe-Build: `MenuEvent::set_event_handler(Some(Arc::new(|e| …)))` in `tray.rs` (der Handler wird jetzt als `Arc` übergeben). Danach das Tray-Menü unter Windows ausprobieren: alle Einträge, „Einzeln aktualisieren“, Beenden, Neustart nach Agent-Update – wegen der bekannten Falle, dass das Menü im Handler nicht verändert werden darf.
+- **Nutzen:** Aktuelle Bibliotheken, Dependabot schlägt sie sonst immer wieder vor.
+- **Aufwand:** S · **Priorität:** mittel
+
 ---
 
 ## Übersicht
