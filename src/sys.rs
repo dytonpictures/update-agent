@@ -55,6 +55,28 @@ extern "system" {
     fn WaitForSingleObject(h: isize, ms: u32) -> u32;
     fn ReleaseMutex(h: isize) -> i32;
     fn CloseHandle(h: isize) -> i32;
+    fn GetSystemPowerStatus(status: *mut PowerStatus) -> i32;
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct PowerStatus {
+    ac_line_status: u8,
+    battery_flag: u8,
+    battery_life_percent: u8,
+    system_status_flag: u8,
+    battery_life_time: u32,
+    battery_full_life_time: u32,
+}
+
+/// Läuft der PC gerade über den Akku (oder ist der Energiesparmodus an)? Unbekannt = nein.
+pub fn on_battery() -> bool {
+    let mut st = PowerStatus::default();
+    if unsafe { GetSystemPowerStatus(&mut st) } == 0 {
+        return false;
+    }
+    // ACLineStatus: 0 = Akku, 1 = Netzteil, 255 = unbekannt; SystemStatusFlag 1 = Energiesparmodus.
+    st.ac_line_status == 0 || st.system_status_flag == 1
 }
 
 /// Ordner über die Windows-API (nicht über Umgebungsvariablen, die jeder Benutzer ändern kann).

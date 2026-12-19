@@ -1,8 +1,8 @@
 //! Fensteraufbau: Navigationsbaum links, Seiten rechts.
 
 use super::{
-    banner, draw_header, draw_row, install, load_versions, lock, open_path, search, start_job, win, App, InstallForm,
-    Page, RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_UNKNOWN, SCHED_YES, TITLE,
+    banner, draw_header, draw_row, install, load_versions, lock, open_path, search, spinner, start_job, win, App,
+    InstallForm, Page, RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_UNKNOWN, SCHED_YES, TITLE,
 };
 use crate::store::{self, Config};
 use crate::{autostart, installer, ps, schedule, sys, tray};
@@ -384,7 +384,7 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if let Some(msg) = &g.busy {
-                ui.add(egui::Spinner::new());
+                spinner(ui, 16.0);
                 ui.label(msg);
             } else if !g.searched {
                 ui.label(RichText::new("Noch nicht gesucht").weak());
@@ -535,7 +535,7 @@ impl App {
                 .show(ui, |ui| {
                     if g.searching_apps {
                         ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().size(12.0));
+                            spinner(ui, 12.0);
                             ui.label(RichText::new("Suche läuft …").weak());
                         });
                     } else if !g.searched && g.apps.is_empty() {
@@ -611,7 +611,7 @@ impl App {
                 .show(ui, |ui| {
                     if g.searching_win {
                         ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().size(12.0));
+                            spinner(ui, 12.0);
                             ui.label(RichText::new("Suche läuft – das kann etwas dauern …").weak());
                         });
                     } else if !g.searched && n_win == 0 {
@@ -796,7 +796,7 @@ impl App {
             }
             _ => {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(12.0));
+                    spinner(ui, 12.0);
                     ui.label(RichText::new("wird geprüft …").weak());
                 });
             }

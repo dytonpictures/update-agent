@@ -330,12 +330,16 @@ pub fn run(start_in_tray: bool) -> anyhow::Result<()> {
         persist_window: true,
         ..Default::default()
     };
-    eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
-        .map_err(|e| anyhow::anyhow!("GUI-Fehler: {e}"))
+    eframe::run_native(
+        TITLE,
+        options,
+        Box::new(move |cc| Ok(Box::new(App::new(cc, start_in_tray)))),
+    )
+    .map_err(|e| anyhow::anyhow!("GUI-Fehler: {e}"))
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, start_in_tray: bool) -> Self {
         let ctx = cc.egui_ctx.clone();
         install_symbol_font(&ctx);
         let app = Self {
@@ -394,14 +398,39 @@ impl App {
             }
         }
 
-        start_job(&app.s, &ctx, app.admin, search); // beim Start direkt suchen
+        // Beim Start direkt suchen – außer beim Hochfahren im Akkubetrieb (#10): dann übernimmt das die
+        // Hintergrundsuche, sobald das Netzteil dran ist.
+        let mut last_search = None;
+        if !(start_in_tray && sys::on_battery()) && start_job(&app.s, &ctx, app.admin, search) {
+            last_search = Some(std::time::SystemTime::now());
+        }
 
-        // Regelmäßige Suche im Hintergrund.
+        // Regelmäßige Suche im Hintergrund: jede Minute nach der Uhr prüfen (ein langer Schlaf würde sich
+        // im Standby verschieben), im Akkubetrieb aussetzen und danach nachholen.
         let (s, ctx2, admin) = (app.s.clone(), ctx.clone(), app.admin);
-        thread::spawn(move || loop {
-            thread::sleep(CHECK_INTERVAL);
-            start_job(&s, &ctx2, admin, search); // läuft schon etwas, wird diese Runde übersprungen
-        });
+        thread::Builder::new()
+            .name("hintergrundsuche".into())
+            .spawn(move || {
+                let mut told_battery = false;
+                loop {
+                    thread::sleep(Duration::from_secs(60));
+                    let elapsed = last_search.map(|t: std::time::SystemTime| t.elapsed().ok());
+                    let battery = sys::on_battery();
+                    if !background_search_due(elapsed, battery) {
+                        if battery && background_search_due(elapsed, false) && !told_battery {
+                            told_battery = true;
+                            crate::debug::trace(|| "Hintergrundsuche wegen Akkubetrieb verschoben".into());
+                        }
+                        continue;
+                    }
+                    told_battery = false;
+                    // Läuft schon etwas, wird diese Runde übersprungen und in einer Minute neu geprüft.
+                    if start_job(&s, &ctx2, admin, search) {
+                        last_search = Some(std::time::SystemTime::now());
+                    }
+                }
+            })
+            .ok();
 
         app
     }
@@ -652,6 +681,41 @@ pub(crate) fn update_agent(s: &State, ctx: &egui::Context, _admin: bool) {
         win::show(hwnd);
     }
     ctx.request_repaint();
+}
+
+/// Ist die Hintergrundsuche fällig? `elapsed`: `None` = noch nie gesucht, `Some(None)` = Uhr wurde
+/// zurückgestellt. Im Akkubetrieb nie – sie wird nachgeholt, sobald das Netzteil dran ist (#10).
+pub(crate) fn background_search_due(elapsed: Option<Option<Duration>>, on_battery: bool) -> bool {
+    if on_battery {
+        return false;
+    }
+    match elapsed {
+        None | Some(None) => true,
+        Some(Some(d)) => d >= CHECK_INTERVAL,
+    }
+}
+
+/// Lade-Symbol, das nur 4× pro Sekunde neu gezeichnet wird. egui-`Spinner` fordert ununterbrochen
+/// neue Bilder an – bei langen Suchen kostet das spürbar Akku (#10).
+pub(crate) fn spinner(ui: &mut egui::Ui, size: f32) -> egui::Response {
+    const FRAME: Duration = Duration::from_millis(250);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.ctx().request_repaint_after(FRAME);
+        let step = (ui.input(|i| i.time) * 4.0).floor();
+        let start = step * std::f64::consts::FRAC_PI_4;
+        let radius = (size / 2.0) - 1.5;
+        let points: Vec<egui::Pos2> = (0..=16)
+            .map(|n| {
+                let a = start + f64::from(n) / 16.0 * std::f64::consts::PI * 1.5;
+                rect.center() + radius * egui::vec2(a.cos() as f32, a.sin() as f32)
+            })
+            .collect();
+        let color = ui.visuals().strong_text_color();
+        ui.painter()
+            .add(egui::Shape::line(points, egui::Stroke::new(2.0_f32, color)));
+    }
+    response
 }
 
 /// Auswahl für „Alle Updates installieren“ aus dem Tray: Was der Nutzer selbst an- oder abgehakt hat,
@@ -1182,7 +1246,7 @@ fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: 
             _ => {
                 ui.label(&to);
                 if row.loading_versions {
-                    ui.add(egui::Spinner::new().size(12.0));
+                    spinner(ui, 12.0);
                 } else if row.versions.as_ref().is_some_and(Vec::is_empty) {
                     ui.label(RichText::new("(keine weiteren Versionen)").weak().small());
                 }
@@ -1193,7 +1257,7 @@ fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: 
     // Status
     match row.state {
         RowState::Running => {
-            ui.add(egui::Spinner::new().size(14.0));
+            spinner(ui, 14.0);
         }
         RowState::Ok => {
             ui.label(RichText::new("✓ aktualisiert").color(GREEN));
@@ -1406,6 +1470,20 @@ pub(crate) mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_search_waits_for_power() {
+        let h = |n: u64| Some(Some(Duration::from_secs(n * 3600)));
+        assert!(background_search_due(None, false), "noch nie gesucht");
+        assert!(!background_search_due(None, true), "Akku: später");
+        assert!(!background_search_due(h(5), false));
+        assert!(background_search_due(h(6), false));
+        assert!(
+            !background_search_due(h(30), true),
+            "Akku: nachholen, sobald das Netzteil dran ist"
+        );
+        assert!(background_search_due(Some(None), false), "Uhr zurückgestellt");
+    }
 
     #[test]
     fn tray_keeps_users_choice() {

@@ -187,7 +187,7 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
   ```
 
 - Ein **oranger Punkt** am Symbol zeigt verfügbare Updates (oder einen nötigen Neustart); der Tooltip nennt den Status.
-- Im Hintergrund wird **alle 6 Stunden** gesucht (installiert wird nur auf Klick).
+- Im Hintergrund wird **alle 6 Stunden** gesucht (installiert wird nur auf Klick). Im Akkubetrieb wartet die Suche, bis das Netzteil wieder dran ist; auch beim Hochfahren mit Akku wird erst dann gesucht. Eine Suche per Klick läuft immer.
 - „Neu starten“ ist nur aktiv, wenn Windows oder ein Installer einen Neustart verlangt und gerade nichts installiert wird.
 - **„Mit Windows starten“** (*Einstellungen → Allgemein → Start*) trägt den Agenten in den Autostart ein; er startet dann unsichtbar im Tray (`update-agent gui --tray`).
 - Es läuft immer nur **eine Instanz** – ein zweiter Start holt das vorhandene Fenster nach vorn.
