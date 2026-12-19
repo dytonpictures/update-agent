@@ -18,6 +18,7 @@ pub fn run(script: &str) -> Result<String> {
 /// Führt ein PowerShell-Skript mit eigenem Zeitlimit aus.
 /// Das Skript wird als -EncodedCommand übergeben, damit es keine Quoting-Probleme gibt.
 pub fn run_timeout(script: &str, timeout: Duration) -> Result<String> {
+    crate::debug::trace(|| format!("PowerShell-Skript:\n{}", crate::debug::clip(script.trim(), 3000)));
     let full = format!(
         "$ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; \
          [Console]::OutputEncoding=[System.Text.Encoding]::UTF8;\n{script}"

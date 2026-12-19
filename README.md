@@ -329,6 +329,15 @@ Smart App Control blockiert auch lokale Rust-Builds (Cargo erzeugt und startet u
   git push origin v0.1.0
   ```
 
+**Debug-Build zum Ausprobieren:** Jeder Push auf einen Branch `claude/…` (oder *Actions → Debug-Build →
+Run workflow*) baut zusätzlich eine Debug-Fassung (`.github/workflows/debug-build.yml`). Download unter dem
+Lauf → *Artifacts* → `update-agent-debug`. Sie schreibt ein ausführliches Protokoll
+(`%LOCALAPPDATA%\update-agent\update-agent-debug.log`: jeder gestartete Prozess mit Argumenten, Dauer,
+Exit-Code und Ausgabe, PowerShell-Skripte, Aufgaben, Tray-Aktionen), zeigt mit **F12** ein Diagnose-Fenster
+(Bilder pro Sekunde, Zustand, letzte Protokollzeilen) und bringt Debug-Symbole (`.pdb`) für WinDbg oder
+Visual Studio mit. `update-agent-debug.exe --version` zeigt `…+debug`. Dieser Build wird **nie** als
+Release veröffentlicht und nie per Selbst-Update verteilt.
+
 **Lokal bauen** (nur auf PCs ohne Smart App Control):
 
 ```powershell
@@ -361,6 +370,7 @@ src/
 ├── office.rs     Microsoft 365/Office: Registry, Release-Feed, OfficeC2RClient
 ├── store.rs      Konfiguration (atomar) und Log (mit Rotation)
 ├── sys.rs        Sichere Pfade, Prozesse mit Zeitlimit, Installations-Sperre, Admin-Prüfung, UAC-Start
+├── debug.rs      Nur im Debug-Build (`--features debug-tools`): ausführliches Protokoll, Diagnose-Fenster (F12)
 ├── text.rs       Textbausteine (Mehrzahl „1 Update / 3 Updates“, Hinweis zur Windows-Abfrage)
 └── ps.rs         PowerShell-Hilfen (Skripte ausführen, Neustart planen)
 ```

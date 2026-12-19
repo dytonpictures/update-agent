@@ -322,6 +322,7 @@ pub fn run_as_admin(exe: &Path, args: &[String]) -> Result<i32> {
     let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
     let verb = wide("runas");
     let file = wide(&exe.display().to_string());
+    crate::debug::trace(|| format!("UAC-Start: {} {}", exe.display(), command_line(args)));
     let params = wide(&command_line(args));
     let mut info = ShellExecuteInfoW {
         cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
@@ -425,6 +426,31 @@ fn wait_with_deadline(child: &mut std::process::Child, timeout: Duration, what: 
 
 /// Wie `Command::output`, aber mit Zeitlimit. Hängt der Prozess, wird er beendet.
 pub fn output(cmd: &mut Command, timeout: Duration, what: &str) -> Result<Output> {
+    let started = std::time::Instant::now();
+    crate::debug::trace(|| {
+        format!(
+            "Start {what} (Limit {} s): {}",
+            timeout.as_secs(),
+            crate::debug::command_text(cmd)
+        )
+    });
+    let result = output_inner(cmd, timeout, what);
+    crate::debug::trace(|| match &result {
+        Ok(o) => format!(
+            "Ende {what} nach {} ms: {} – stdout {} Bytes, stderr {} Bytes\n  stdout: {}\n  stderr: {}",
+            started.elapsed().as_millis(),
+            o.status,
+            o.stdout.len(),
+            o.stderr.len(),
+            crate::debug::clip(&String::from_utf8_lossy(&o.stdout), 1500),
+            crate::debug::clip(&String::from_utf8_lossy(&o.stderr), 800),
+        ),
+        Err(e) => format!("Fehler {what} nach {} ms: {e:#}", started.elapsed().as_millis()),
+    });
+    result
+}
+
+fn output_inner(cmd: &mut Command, timeout: Duration, what: &str) -> Result<Output> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd
         .spawn()
@@ -453,10 +479,23 @@ pub fn output(cmd: &mut Command, timeout: Duration, what: &str) -> Result<Output
 
 /// Wie `Command::status` (Ausgabe sichtbar im Terminal), aber mit Zeitlimit.
 pub fn status(cmd: &mut Command, timeout: Duration, what: &str) -> Result<ExitStatus> {
-    let mut child = cmd
+    let started = std::time::Instant::now();
+    crate::debug::trace(|| {
+        format!(
+            "Start {what} (Limit {} s): {}",
+            timeout.as_secs(),
+            crate::debug::command_text(cmd)
+        )
+    });
+    let result = cmd
         .spawn()
-        .with_context(|| format!("{what} konnte nicht gestartet werden"))?;
-    wait_with_deadline(&mut child, timeout, what)
+        .with_context(|| format!("{what} konnte nicht gestartet werden"))
+        .and_then(|mut child| wait_with_deadline(&mut child, timeout, what));
+    crate::debug::trace(|| match &result {
+        Ok(st) => format!("Ende {what} nach {} ms: {st}", started.elapsed().as_millis()),
+        Err(e) => format!("Fehler {what} nach {} ms: {e:#}", started.elapsed().as_millis()),
+    });
+    result
 }
 
 // ---------------------------------------------------------------------------

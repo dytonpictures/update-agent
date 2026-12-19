@@ -1,6 +1,7 @@
 mod apps;
 mod autostart;
 mod choco;
+mod debug;
 mod elevated;
 mod gui;
 mod icon;
@@ -25,10 +26,17 @@ use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 use store::{log, Config};
 
+/// Versionsanzeige; der Debug-Build ist daran erkennbar.
+const VERSION: &str = if debug::ON {
+    concat!(env!("CARGO_PKG_VERSION"), "+debug")
+} else {
+    env!("CARGO_PKG_VERSION")
+};
+
 #[derive(Parser)]
 #[command(
     name = "update-agent",
-    version,
+    version = VERSION,
     about = "Einfacher Update-Agent für Windows- und Programm-Updates"
 )]
 struct Cli {

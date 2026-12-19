@@ -103,8 +103,43 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// Zustand in Kurzform für das Diagnose-Fenster des Debug-Builds.
+    pub fn debug_summary(&self) -> String {
+        let apps: Vec<String> = self
+            .apps
+            .iter()
+            .map(|r| {
+                format!(
+                    "  [{}] {} {} → {}{}{}",
+                    if r.selected { "x" } else { " " },
+                    r.up.id,
+                    r.up.version,
+                    r.target_version(),
+                    if r.excluded { " (ausgeschlossen)" } else { "" },
+                    if r.fail_count > 0 {
+                        format!(" (Fehler: {})", r.fail_count)
+                    } else {
+                        String::new()
+                    },
+                )
+            })
+            .collect();
+        format!(
+            "busy: {:?}\nsearched: {}  apps: {}  win: {} (ausgewählt: {})  reboot: {}\nletzte Suche: {:?}\n{}",
+            self.busy,
+            self.searched,
+            self.apps.len(),
+            self.win.len(),
+            self.win_selected,
+            self.reboot_pending,
+            self.last_search,
+            apps.join("\n")
+        )
+    }
+
     pub fn log(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
+        crate::debug::trace(|| format!("Verlauf: {msg}"));
         #[cfg(not(test))] // Tests schreiben nicht in die echte Logdatei.
         store::log(&msg);
         let ts = sys::local_now().hms();
@@ -399,13 +434,23 @@ where
         g.busy = Some("Starte …".into());
     }
     let (s, ctx) = (s.clone(), ctx.clone());
+    let name = std::any::type_name::<F>();
     thread::spawn(move || {
+        let started = std::time::Instant::now();
+        crate::debug::trace(|| format!("Job Start: {name}"));
         // Stürzt eine Aufgabe ab, bleibt die Oberfläche bedienbar ("beschäftigt" wird zurückgesetzt).
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&s, &ctx, admin)));
         let mut g = lock(&s);
         if result.is_err() {
             g.log("Unerwarteter Fehler – bitte erneut versuchen. Details stehen in der Logdatei.");
         }
+        crate::debug::trace(|| {
+            format!(
+                "Job Ende nach {} ms (Absturz: {}): {name}",
+                started.elapsed().as_millis(),
+                result.is_err()
+            )
+        });
         g.busy = None;
         g.progress = None;
         g.searching_apps = false;
@@ -417,6 +462,7 @@ where
 }
 
 fn set_busy(s: &State, ctx: &egui::Context, msg: &str) {
+    crate::debug::trace(|| format!("Status: {msg}"));
     lock(s).busy = Some(msg.to_string());
     ctx.request_repaint();
 }

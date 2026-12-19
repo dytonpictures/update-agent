@@ -22,7 +22,7 @@ pub struct Env {
     pub hwnd: isize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Action {
     Open,
     Search,
@@ -192,6 +192,7 @@ pub fn install(env: Env) -> anyhow::Result<()> {
 }
 
 fn perform(action: Action, env: &Env) {
+    crate::debug::trace(|| format!("Tray-Aktion: {action:?}"));
     let busy = env.s.lock().unwrap_or_else(PoisonError::into_inner).busy.is_some();
     let (s, ctx, admin) = (&env.s, &env.ctx, env.admin);
     // start_job prüft selbst noch einmal atomar, ob schon etwas läuft.

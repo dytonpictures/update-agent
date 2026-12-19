@@ -1,0 +1,67 @@
+# Debug-Build zum Ausprobieren: ausführliches Protokoll, Diagnose-Fenster (F12), Debug-Symbole (.pdb).
+# Ergebnis nur als Download unter "Actions" -> Lauf -> Artifacts ("update-agent-debug", 14 Tage).
+# Bewusst KEIN Release, kein Manifest, keine Signatur: installierte Agenten bekommen diesen Build nie
+# per Selbst-Update. Der Workflow darf das Repository nur lesen.
+name: Debug-Build
+
+on:
+  push:
+    branches: ["claude/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  debug-build:
+    runs-on: windows-latest
+    env:
+      # Debug-Symbole für WinDbg / Visual Studio (Absturzanalyse), Optimierung bleibt wie im Release.
+      CARGO_PROFILE_RELEASE_DEBUG: "true"
+      CARGO_PROFILE_RELEASE_STRIP: "none"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: debug-tools
+
+      - name: Tests (mit Debug-Werkzeugen)
+        run: cargo test --release --features debug-tools
+
+      - name: Build (x64)
+        run: cargo build --release --features debug-tools
+
+      - name: Build (ARM64)
+        shell: pwsh
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+          cargo build --release --features debug-tools --target aarch64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "ARM64-Build fehlgeschlagen" }
+
+      - name: Dateien zusammenstellen
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item target/release/update-agent.exe out/update-agent-debug.exe
+          Copy-Item target/release/update_agent.pdb out/update-agent-debug.pdb -ErrorAction SilentlyContinue
+          Copy-Item target/aarch64-pc-windows-msvc/release/update-agent.exe out/update-agent-debug-arm64.exe
+          Copy-Item target/aarch64-pc-windows-msvc/release/update_agent.pdb out/update-agent-debug-arm64.pdb -ErrorAction SilentlyContinue
+          Get-ChildItem out -Filter *.exe | ForEach-Object {
+            (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() + "  " + $_.Name | Out-File "$($_.FullName).sha256" -Encoding ascii
+          }
+          @"
+          DEBUG-BUILD – nicht zum Verteilen.
+          Commit: ${{ github.sha }}  Branch: ${{ github.ref_name }}
+          Start: update-agent-debug.exe  (F12 = Diagnose-Fenster)
+          Protokoll: %LOCALAPPDATA%\update-agent\update-agent-debug.log
+          Die .pdb-Dateien sind die Debug-Symbole für WinDbg / Visual Studio.
+          "@ | Out-File out/LIESMICH.txt -Encoding utf8
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update-agent-debug
+          path: out/
+          retention-days: 14

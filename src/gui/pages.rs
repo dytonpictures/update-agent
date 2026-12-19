@@ -78,6 +78,11 @@ impl ScheduleChange {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::debug::frame();
+        if crate::debug::ON {
+            let summary = lock(&self.s).debug_summary();
+            crate::debug::window(ctx, &summary);
+        }
         // Fenster schließen = in den Tray minimieren.
         if tray::active() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
