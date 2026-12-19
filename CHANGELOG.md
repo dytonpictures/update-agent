@@ -4,6 +4,20 @@ Jede Version hat hier einen Abschnitt `## <Version>`. Beim Release (Tag `vX.Y.Z`
 genau diesen Abschnitt als Release-Notizen – der Agent zeigt ihn nach dem Update unter „Was ist neu?“.
 Fehlt der Abschnitt, bricht das Release ab.
 
+## 0.4.6
+
+### Neu: Fehler melden
+- **„Fehler melden“** unter *Einstellungen → Info*: Der Agent stellt einen Bericht zusammen (Version, Windows-Version, fehlgeschlagene Updates, letzte Log-Zeilen). Benutzername, PC-Name und Benutzerordner sind durch Platzhalter ersetzt. Du siehst den Text vorher und kannst ihn ändern; dann öffnet sich eine vorausgefüllte Meldung auf GitHub. Abgeschickt wird sie erst dort, von dir.
+- **Fehler werden erkannt:** Nach einem Absturz, einer fehlgeschlagenen Suche oder fehlgeschlagenen Updates zeigt das Fenster „Es ist ein Fehler passiert“ mit „Fehler melden …“ und „Nicht melden“. Ohne Klick wird nichts gesendet.
+- Jeder Bericht trägt eine **anonyme Kennung** (eine Zufallsnummer). Sie zeigt nur, welche Berichte vom selben PC kommen – nicht, wer du bist. Sie lässt sich zurücksetzen.
+
+### Behoben
+- **Optionale Windows-Updates** (Treiber, Vorschau-Updates) fehlten in der Liste, und als optional markierte Updates wurden ungefragt mitinstalliert. Jetzt stehen sie extra unter „Optionale Updates“, sind nicht vorausgewählt und werden nur installiert, wenn du sie anhakst. Automatische Updates installieren sie nie.
+- **Häkchen wurden nicht beachtet:** „Alle Updates installieren“ im Infobereich hat abgewählte Programme und „Windows-Updates mitinstallieren“ wieder angehakt. Jetzt gilt, was du angehakt hast.
+- **Hoher Stromverbrauch im Akkubetrieb:** Das Lade-Symbol hat das Fenster ununterbrochen neu gezeichnet, auch während einer langen Windows-Update-Suche. Jetzt nur noch 4-mal pro Sekunde. Die Suche im Hintergrund wartet im Akkubetrieb, bis das Netzteil wieder dran ist.
+- **Das Fenster ging von selbst auf:** Nach der Installation und nach einem Update startet der Agent jetzt nur im Infobereich, eine Benachrichtigung sagt Bescheid. Das Fenster öffnet sich, wenn du den Agenten selbst startest oder auf das Symbol klickst.
+- **Task-Manager und Explorer** zeigen jetzt „Update-Agent“ mit Herausgeber und Version statt nur `update-agent.exe`.
+
 ## 0.4.5
 
 ### Neu: Selbst-Update ohne GitHub CLI

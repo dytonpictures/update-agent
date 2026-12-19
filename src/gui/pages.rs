@@ -155,11 +155,12 @@ impl eframe::App for App {
             Page::General => self.page_general(ui, &mut g, busy, &mut acts),
             Page::Schedule => self.page_schedule(ui, &mut g, busy, &mut acts),
             Page::Exclusions => self.page_exclusions(ui, busy, &mut acts),
-            Page::About => self.page_about(ui, &g, busy, &mut acts),
+            Page::About => self.page_about(ui, &mut g, busy, &mut acts),
         });
 
         self.install_dialog(ctx, busy, &mut acts);
         self.uninstall_dialog(ctx, busy, &mut acts);
+        self.report_dialog(ctx, &mut g);
 
         drop(g);
         self.run_actions(ctx, acts);
@@ -170,6 +171,60 @@ impl App {
     // ------------------------------------------------------------------
     // Installieren / Deinstallieren
     // ------------------------------------------------------------------
+
+    fn report_dialog(&mut self, ctx: &egui::Context, g: &mut Shared) {
+        let Some(text) = &mut self.report_text else {
+            return;
+        };
+        let (mut close, mut send) = (false, false);
+        egui::Window::new("Fehler melden")
+            .collapsible(false)
+            .resizable(true)
+            .default_width(640.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    "Das steht im Bericht. Du kannst alles ändern oder löschen. Benutzername, PC-Name und \
+                     dein Benutzerordner sind schon durch Platzhalter ersetzt.",
+                );
+                ui.label(
+                    RichText::new(
+                        "„Im Browser öffnen“ öffnet eine neue Meldung auf GitHub. Abgeschickt wird sie erst, wenn \
+                         du dort auf „Create“ klickst. Dafür brauchst du ein GitHub-Konto.",
+                    )
+                    .weak()
+                    .small(),
+                );
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(text)
+                            .code_editor()
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(16),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    send = ui.button("Im Browser öffnen").clicked();
+                    close = ui.button("Abbrechen").clicked();
+                });
+            });
+        if send {
+            match crate::report::open_in_browser(text) {
+                Ok(()) => {
+                    crate::report::clear_problem();
+                    g.problem = None;
+                    g.log("Fehlerbericht im Browser geöffnet.");
+                    close = true;
+                }
+                Err(e) => g.log(format!("Fehlerbericht: {e:#}")),
+            }
+        }
+        if close {
+            self.report_text = None;
+        }
+    }
 
     fn install_dialog(&mut self, ctx: &egui::Context, busy: bool, acts: &mut Actions) {
         let Some(form) = &mut self.install_form else {
@@ -399,6 +454,19 @@ impl App {
                 ui.label(RichText::new(format!("Update-Agent {}", installer::VERSION)).weak());
             });
         });
+        // Erkannter Fehler: anbieten, ihn zu melden (#14). Gesendet wird nichts ohne Klick.
+        if let Some(p) = g.problem.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("Es ist ein Fehler passiert: {p}")).color(ORANGE));
+                if ui.small_button("Fehler melden …").clicked() {
+                    self.report_text = Some(crate::report::collect(g.failure_lines()));
+                }
+                if ui.small_button("Nicht melden").clicked() {
+                    crate::report::clear_problem();
+                    g.problem = None;
+                }
+            });
+        }
         if let Some((done, total)) = g.progress {
             if total > 0 {
                 ui.add(
@@ -971,7 +1039,7 @@ impl App {
     // Einstellungen: Info
     // ------------------------------------------------------------------
 
-    fn page_about(&mut self, ui: &mut egui::Ui, g: &Shared, busy: bool, acts: &mut Actions) {
+    fn page_about(&mut self, ui: &mut egui::Ui, g: &mut Shared, busy: bool, acts: &mut Actions) {
         page_title(ui, "Info");
         let exe = std::env::current_exe().unwrap_or_default();
         let protected = sys::exe_is_protected(&exe);
@@ -1065,6 +1133,31 @@ impl App {
                                 .small(),
                         );
                     }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Fehler melden").weak());
+                ui.vertical(|ui| {
+                    if ui.button("Fehlerbericht erstellen …").clicked() {
+                        self.report_text = Some(crate::report::collect(g.failure_lines()));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("Anonyme Kennung: {}", self.report_id))
+                                .weak()
+                                .small(),
+                        )
+                        .on_hover_text(
+                            "Eine Zufallsnummer. Sie zeigt nur, welche Berichte vom selben PC kommen – \
+                             nicht, wer du bist.",
+                        );
+                        if ui.small_button("Zurücksetzen").clicked() {
+                            match crate::report::reset_id() {
+                                Ok(id) => self.report_id = id,
+                                Err(e) => g.log(format!("Kennung konnte nicht erneuert werden: {e:#}")),
+                            }
+                        }
+                    });
                 });
                 ui.end_row();
 

@@ -77,6 +77,8 @@ pub(crate) struct Shared {
     pub win_user_choice: bool,
     /// Angehakte optionale Windows-Updates (UpdateIDs). Nie vorausgewählt (#9).
     pub win_optional: Vec<String>,
+    /// Erkannter Fehler für den Hinweis „Fehler melden“ (#14).
+    pub problem: Option<String>,
     pub log: Vec<String>,
     pub reboot_pending: bool,
     /// Ein Installer hat in dieser Sitzung einen Neustart verlangt (steht nicht immer in der Registry).
@@ -112,6 +114,26 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// Fehler merken: Hinweis „Fehler melden“ im Fenster, auch nach einem Neustart.
+    pub fn note_problem(&mut self, what: impl Into<String>) {
+        let what = what.into();
+        #[cfg(not(test))]
+        crate::report::note_problem(&what);
+        self.problem = Some(what);
+    }
+
+    /// Fehlgeschlagene Updates für den Fehlerbericht.
+    pub fn failure_lines(&self) -> Vec<String> {
+        self.apps
+            .iter()
+            .filter(|r| r.state == RowState::Failed || r.fail_count > 0)
+            .map(|r| {
+                let why = r.error.as_deref().unwrap_or("Fehler beim letzten Versuch");
+                format!("{} ({}, {}): {why}", r.up.name, r.up.id, r.up.source.label())
+            })
+            .collect()
+    }
+
     /// Zustand in Kurzform für das Diagnose-Fenster des Debug-Builds.
     pub fn debug_summary(&self) -> String {
         let apps: Vec<String> = self
@@ -297,6 +319,10 @@ pub struct App {
     install_form: Option<InstallForm>,
     /// Offene Rückfrage "Wirklich deinstallieren?"
     confirm_uninstall: bool,
+    /// Offener Dialog „Fehler melden“ mit dem (änderbaren) Berichtstext.
+    report_text: Option<String>,
+    /// Anonyme Kennung für Fehlerberichte.
+    report_id: String,
     /// Installierte Version (beim Start ermittelt), `None` = nicht installiert.
     installed: Option<String>,
     /// Läuft gerade die installierte EXE?
@@ -378,10 +404,13 @@ impl App {
             page: Page::Updates,
             install_form: None,
             confirm_uninstall: false,
+            report_text: None,
+            report_id: crate::report::anon_id(),
             installed: crate::installer::installed_version(),
             running_installed: sys::running_installed(),
         };
         lock(&app.s).hwnd = app.hwnd;
+        lock(&app.s).problem = crate::report::pending_problem();
 
         // Ohne Fenster-Handle könnten wir das Fenster nicht zurückholen – dann kein Tray.
         if app.hwnd != 0 {
@@ -554,6 +583,9 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
         for e in &found.errors {
             g.log(format!("Fehler: {e}"));
         }
+        if let Some(e) = found.errors.first() {
+            g.note_problem(format!("Fehler bei der Suche: {e}"));
+        }
         g.choco = found.choco_available;
         g.office = found.office_available;
         let old = std::mem::take(&mut g.apps);
@@ -621,6 +653,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
             g.win.clear();
             g.win_optional.clear();
             g.log(format!("Fehler bei Windows Update: {e:#}"));
+            g.note_problem(format!("Fehler bei der Suche nach Windows-Updates: {e:#}"));
         }
     }
     g.searching_win = false;
@@ -1104,6 +1137,9 @@ fn finish_install(s: &State, ok: usize, failed: usize) {
         g.refresh_reboot(reboot);
         g.notified_total = g.pending_total();
         g.log(format!("Fertig: {ok} erfolgreich, {failed} fehlgeschlagen."));
+        if failed > 0 {
+            g.note_problem(format!("{} fehlgeschlagen", crate::text::count(failed, "Update")));
+        }
     }
     notify_finished(s, ok, failed);
 }

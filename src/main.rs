@@ -10,6 +10,7 @@ mod notify;
 mod office;
 mod ota;
 mod ps;
+mod report;
 mod restore;
 mod schedule;
 mod selfupdate;
@@ -272,6 +273,7 @@ fn main() -> ExitCode {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         log(&format!("ABSTURZ: {info}"));
+        report::note_problem(&format!("Absturz: {info}"));
         default_hook(info);
     }));
 
@@ -281,6 +283,7 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("Fehler: {e:#}");
             log(&format!("FEHLER: {e:#}"));
+            report::note_problem(&format!("Fehler: {e:#}"));
             ExitCode::from(2)
         }
     }

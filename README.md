@@ -267,6 +267,20 @@ Datei: `%APPDATA%\update-agent\config.json` – wird bei Bedarf automatisch ange
 | `disable_restore_point` | `true` = keinen Wiederherstellungspunkt vor Updates mit Adminrechten anlegen. |
 | `disable_agent_auto_update` | `true` = der geplante Task installiert neue Agent-Versionen nicht selbst (Hinweis kommt trotzdem). |
 
+## Fehler melden
+
+*Einstellungen → Info → Fehlerbericht erstellen …* stellt einen Bericht zusammen: Version, Windows-Version,
+x64/ARM64, fehlgeschlagene Updates und die letzten 100 Log-Zeilen. Benutzername, PC-Name und der
+Benutzerordner werden durch Platzhalter ersetzt. Der Text lässt sich vorher ändern; **Im Browser öffnen**
+öffnet eine vorausgefüllte Meldung auf GitHub (Konto nötig). Abgeschickt wird erst dort.
+
+Nach einem Absturz, einer fehlgeschlagenen Suche oder fehlgeschlagenen Updates zeigt das Fenster
+„Es ist ein Fehler passiert“ mit **Fehler melden …** und **Nicht melden**. Ohne Klick geht nichts raus.
+
+Jeder Bericht trägt eine **anonyme Kennung** (`ua-` + 32 Zufallszeichen in
+`%LOCALAPPDATA%\update-agent\report-id.txt`). Sie entsteht nicht aus Benutzer, PC oder Hardware und zeigt nur,
+welche Berichte vom selben PC kommen; *Zurücksetzen* erzeugt eine neue.
+
 ## Log
 
 Datei: `%LOCALAPPDATA%\update-agent\update-agent.log`
@@ -373,6 +387,7 @@ src/
 ├── store.rs      Konfiguration (atomar) und Log (mit Rotation)
 ├── sys.rs        Sichere Pfade, Prozesse mit Zeitlimit, Installations-Sperre, Admin-Prüfung, UAC-Start
 ├── debug.rs      Nur im Debug-Build (`--features debug-tools`): ausführliches Protokoll, Diagnose-Fenster (F12)
+├── report.rs     Fehlerberichte: anonyme Kennung, Platzhalter für Persönliches, vorausgefülltes GitHub-Issue
 ├── text.rs       Textbausteine (Mehrzahl „1 Update / 3 Updates“, Hinweis zur Windows-Abfrage)
 └── ps.rs         PowerShell-Hilfen (Skripte ausführen, Neustart planen)
 ```
