@@ -1,8 +1,8 @@
 //! Fensteraufbau: Navigationsbaum links, Seiten rechts.
 
 use super::{
-    banner, draw_header, draw_row, install, load_versions, lock, open_path, search, start_job, win, App, InstallForm,
-    Page, RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_UNKNOWN, SCHED_YES, TITLE,
+    banner, draw_header, draw_row, install, load_versions, lock, open_path, search, spinner, start_job, win, App,
+    InstallForm, Page, RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_UNKNOWN, SCHED_YES, TITLE,
 };
 use crate::store::{self, Config};
 use crate::{autostart, installer, ps, schedule, sys, tray};
@@ -78,6 +78,11 @@ impl ScheduleChange {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::debug::frame();
+        if crate::debug::ON {
+            let summary = lock(&self.s).debug_summary();
+            crate::debug::window(ctx, &summary);
+        }
         // Fenster schließen = in den Tray minimieren.
         if tray::active() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -98,6 +103,7 @@ impl eframe::App for App {
         if g.relaunch_installed {
             // Nur einmal versuchen – sonst bei jedem Neuzeichnen erneut (Log-Flut).
             g.relaunch_installed = false;
+            let welcome = std::mem::take(&mut g.relaunch_welcome);
             drop(g);
             win::release_instance();
             tray::remove();
@@ -106,6 +112,9 @@ impl eframe::App for App {
                     "{e:#} – bitte dieses Fenster schließen und „Update-Agent“ über das Startmenü öffnen."
                 ));
                 return;
+            }
+            if welcome {
+                installer::welcome_toast();
             }
             std::process::exit(0);
         }
@@ -146,11 +155,12 @@ impl eframe::App for App {
             Page::General => self.page_general(ui, &mut g, busy, &mut acts),
             Page::Schedule => self.page_schedule(ui, &mut g, busy, &mut acts),
             Page::Exclusions => self.page_exclusions(ui, busy, &mut acts),
-            Page::About => self.page_about(ui, &g, busy, &mut acts),
+            Page::About => self.page_about(ui, &mut g, busy, &mut acts),
         });
 
         self.install_dialog(ctx, busy, &mut acts);
         self.uninstall_dialog(ctx, busy, &mut acts);
+        self.report_dialog(ctx, &mut g);
 
         drop(g);
         self.run_actions(ctx, acts);
@@ -161,6 +171,60 @@ impl App {
     // ------------------------------------------------------------------
     // Installieren / Deinstallieren
     // ------------------------------------------------------------------
+
+    fn report_dialog(&mut self, ctx: &egui::Context, g: &mut Shared) {
+        let Some(text) = &mut self.report_text else {
+            return;
+        };
+        let (mut close, mut send) = (false, false);
+        egui::Window::new("Fehler melden")
+            .collapsible(false)
+            .resizable(true)
+            .default_width(640.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    "Das steht im Bericht. Du kannst alles ändern oder löschen. Benutzername, PC-Name und \
+                     dein Benutzerordner sind schon durch Platzhalter ersetzt.",
+                );
+                ui.label(
+                    RichText::new(
+                        "„Im Browser öffnen“ öffnet eine neue Meldung auf GitHub. Abgeschickt wird sie erst, wenn \
+                         du dort auf „Create“ klickst. Dafür brauchst du ein GitHub-Konto.",
+                    )
+                    .weak()
+                    .small(),
+                );
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(text)
+                            .code_editor()
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(16),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    send = ui.button("Im Browser öffnen").clicked();
+                    close = ui.button("Abbrechen").clicked();
+                });
+            });
+        if send {
+            match crate::report::open_in_browser(text) {
+                Ok(()) => {
+                    crate::report::clear_problem();
+                    g.problem = None;
+                    g.log("Fehlerbericht im Browser geöffnet.");
+                    close = true;
+                }
+                Err(e) => g.log(format!("Fehlerbericht: {e:#}")),
+            }
+        }
+        if close {
+            self.report_text = None;
+        }
+    }
 
     fn install_dialog(&mut self, ctx: &egui::Context, busy: bool, acts: &mut Actions) {
         let Some(form) = &mut self.install_form else {
@@ -361,21 +425,20 @@ impl App {
     fn page_updates(&mut self, ui: &mut egui::Ui, g: &mut Shared, busy: bool, acts: &mut Actions) {
         let admin = self.admin;
         let pending_total = g.pending_total();
-        let selected_count =
-            g.apps.iter().filter(|r| r.selected && r.pending()).count() + if g.win_selected { g.win.len() } else { 0 };
+        let selected_count = g.apps.iter().filter(|r| r.selected && r.pending()).count() + g.win_choice().count(&g.win);
         // Braucht die Auswahl eine UAC-Abfrage? (Chocolatey/Windows ohne Adminrechte)
         let needs_uac = !admin
             && (g
                 .apps
                 .iter()
                 .any(|r| r.selected && r.pending() && r.needs_elevation(admin))
-                || (g.win_selected && !g.win.is_empty()));
+                || !g.win_choice().is_empty());
 
         // Statuszeile
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if let Some(msg) = &g.busy {
-                ui.add(egui::Spinner::new());
+                spinner(ui, 16.0);
                 ui.label(msg);
             } else if !g.searched {
                 ui.label(RichText::new("Noch nicht gesucht").weak());
@@ -391,6 +454,19 @@ impl App {
                 ui.label(RichText::new(format!("Update-Agent {}", installer::VERSION)).weak());
             });
         });
+        // Erkannter Fehler: anbieten, ihn zu melden (#14). Gesendet wird nichts ohne Klick.
+        if let Some(p) = g.problem.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("Es ist ein Fehler passiert: {p}")).color(ORANGE));
+                if ui.small_button("Fehler melden …").clicked() {
+                    self.report_text = Some(crate::report::collect(g.failure_lines()));
+                }
+                if ui.small_button("Nicht melden").clicked() {
+                    crate::report::clear_problem();
+                    g.problem = None;
+                }
+            });
+        }
         if let Some((done, total)) = g.progress {
             if total > 0 {
                 ui.add(
@@ -526,7 +602,7 @@ impl App {
                 .show(ui, |ui| {
                     if g.searching_apps {
                         ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().size(12.0));
+                            spinner(ui, 12.0);
                             ui.label(RichText::new("Suche läuft …").weak());
                         });
                     } else if !g.searched && g.apps.is_empty() {
@@ -541,11 +617,13 @@ impl App {
                                 if ui.small_button("Alle auswählen").clicked() {
                                     for r in g.apps.iter_mut() {
                                         r.selected = r.pending();
+                                        r.user_choice = true;
                                     }
                                 }
                                 if ui.small_button("Keine").clicked() {
                                     for r in g.apps.iter_mut() {
                                         r.selected = false;
+                                        r.user_choice = true;
                                     }
                                 }
                             });
@@ -594,13 +672,20 @@ impl App {
 
             // ----- Windows Update -----
             let n_win = g.win.len();
-            egui::CollapsingHeader::new(RichText::new(format!("Windows Update ({n_win})")).strong())
+            let n_reg = g.win_regular_count();
+            let n_opt = n_win - n_reg;
+            let head = if n_opt > 0 {
+                format!("Windows Update ({n_reg}) · {n_opt} optional")
+            } else {
+                format!("Windows Update ({n_reg})")
+            };
+            egui::CollapsingHeader::new(RichText::new(head).strong())
                 .id_salt("windows")
                 .default_open(true)
                 .show(ui, |ui| {
                     if g.searching_win {
                         ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().size(12.0));
+                            spinner(ui, 12.0);
                             ui.label(RichText::new("Suche läuft – das kann etwas dauern …").weak());
                         });
                     } else if !g.searched && n_win == 0 {
@@ -608,10 +693,19 @@ impl App {
                     } else if n_win == 0 {
                         ui.label(RichText::new("✓ Windows ist aktuell.").color(GREEN));
                     } else {
-                        ui.add_enabled(
-                            !busy,
-                            egui::Checkbox::new(&mut g.win_selected, "Windows-Updates mitinstallieren"),
-                        );
+                        if n_reg > 0 {
+                            if ui
+                                .add_enabled(
+                                    !busy,
+                                    egui::Checkbox::new(&mut g.win_selected, "Windows-Updates mitinstallieren"),
+                                )
+                                .changed()
+                            {
+                                g.win_user_choice = true;
+                            }
+                        } else {
+                            ui.label(RichText::new("✓ Alle wichtigen Updates sind installiert.").color(GREEN));
+                        }
                         if !admin {
                             ui.label(
                                 RichText::new("Windows fragt beim Installieren nach Administratorrechten.")
@@ -619,9 +713,43 @@ impl App {
                                     .small(),
                             );
                         }
-                        for u in &g.win {
+                        for u in g.win.iter().filter(|u| !u.optional) {
                             // Lange Namen umbrechen statt rechts abschneiden.
                             ui.add(egui::Label::new(win_line(&u.title, &u.kb)).wrap());
+                        }
+                        if n_opt > 0 {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(format!("Optionale Updates ({n_opt})")).strong());
+                            ui.label(
+                                RichText::new(
+                                    "Treiber und Vorschau-Updates. Sie werden nur installiert, wenn du sie \
+                                     anhakst – nie automatisch.",
+                                )
+                                .weak()
+                                .small(),
+                            );
+                            let optional: Vec<(String, String)> = g
+                                .win
+                                .iter()
+                                .filter(|u| u.optional)
+                                .map(|u| (u.id.clone(), win_line(&u.title, &u.kb)))
+                                .collect();
+                            for (id, line) in optional {
+                                ui.horizontal(|ui| {
+                                    let mut on = g.win_optional.contains(&id);
+                                    let can_pick = !busy && winupdate_id_ok(&id);
+                                    if ui
+                                        .add_enabled(can_pick, egui::Checkbox::without_text(&mut on))
+                                        .changed()
+                                    {
+                                        g.win_optional.retain(|x| x != &id);
+                                        if on {
+                                            g.win_optional.push(id.clone());
+                                        }
+                                    }
+                                    ui.add(egui::Label::new(line).wrap());
+                                });
+                            }
                         }
                     }
                 });
@@ -780,7 +908,7 @@ impl App {
             }
             _ => {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(12.0));
+                    spinner(ui, 12.0);
                     ui.label(RichText::new("wird geprüft …").weak());
                 });
             }
@@ -911,7 +1039,7 @@ impl App {
     // Einstellungen: Info
     // ------------------------------------------------------------------
 
-    fn page_about(&mut self, ui: &mut egui::Ui, g: &Shared, busy: bool, acts: &mut Actions) {
+    fn page_about(&mut self, ui: &mut egui::Ui, g: &mut Shared, busy: bool, acts: &mut Actions) {
         page_title(ui, "Info");
         let exe = std::env::current_exe().unwrap_or_default();
         let protected = sys::exe_is_protected(&exe);
@@ -1005,6 +1133,31 @@ impl App {
                                 .small(),
                         );
                     }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Fehler melden").weak());
+                ui.vertical(|ui| {
+                    if ui.button("Fehlerbericht erstellen …").clicked() {
+                        self.report_text = Some(crate::report::collect(g.failure_lines()));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("Anonyme Kennung: {}", self.report_id))
+                                .weak()
+                                .small(),
+                        )
+                        .on_hover_text(
+                            "Eine Zufallsnummer. Sie zeigt nur, welche Berichte vom selben PC kommen – \
+                             nicht, wer du bist.",
+                        );
+                        if ui.small_button("Zurücksetzen").clicked() {
+                            match crate::report::reset_id() {
+                                Ok(id) => self.report_id = id,
+                                Err(e) => g.log(format!("Kennung konnte nicht erneuert werden: {e:#}")),
+                            }
+                        }
+                    });
                 });
                 ui.end_row();
 
@@ -1109,6 +1262,7 @@ impl App {
                             sys::installed_exe().display()
                         ));
                         g.relaunch_installed = true;
+                        g.relaunch_welcome = true;
                     }
                     Ok(code) => g.log(format!(
                         "Installation fehlgeschlagen (Fehlercode {code}) – Details in der Logdatei."
@@ -1269,6 +1423,11 @@ fn hint(ui: &mut egui::Ui, text: &str) {
 }
 
 /// Zeile für ein Windows-Update. Die KB-Nummer nur anhängen, wenn sie nicht schon im Titel steht.
+/// Nur Updates mit gültiger ID lassen sich anhaken (ältere Suchergebnisse haben keine).
+fn winupdate_id_ok(id: &str) -> bool {
+    crate::winupdate::is_update_id(id)
+}
+
 fn win_line(title: &str, kb: &str) -> String {
     let kb = kb.trim();
     if kb.is_empty() || title.contains(kb) {

@@ -22,7 +22,7 @@ pub struct Env {
     pub hwnd: isize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Action {
     Open,
     Search,
@@ -192,6 +192,7 @@ pub fn install(env: Env) -> anyhow::Result<()> {
 }
 
 fn perform(action: Action, env: &Env) {
+    crate::debug::trace(|| format!("Tray-Aktion: {action:?}"));
     let busy = env.s.lock().unwrap_or_else(PoisonError::into_inner).busy.is_some();
     let (s, ctx, admin) = (&env.s, &env.ctx, env.admin);
     // start_job prüft selbst noch einmal atomar, ob schon etwas läuft.
@@ -202,14 +203,14 @@ fn perform(action: Action, env: &Env) {
         }
         Action::InstallAll => {
             gui::start_job(s, ctx, admin, |s, c, a| {
-                gui::select_all(s, a, true);
+                gui::select_all(s, true);
                 gui::install(s, c, a);
             });
         }
         Action::InstallApps => {
             gui::start_job(s, ctx, admin, |s, c, a| {
-                gui::select_all(s, a, false);
-                gui::install(s, c, a);
+                gui::select_all(s, false);
+                gui::install_with(s, c, a, false);
             });
         }
         Action::InstallOne(id) => {
@@ -318,7 +319,7 @@ impl Tray {
                 g.busy.clone(),
                 g.searched,
                 g.reboot_pending,
-                g.win.len(),
+                g.win_regular_count(),
                 pending,
                 g.agent_update.as_ref().map(|r| r.version.clone()),
                 g.agent_update_note.clone(),

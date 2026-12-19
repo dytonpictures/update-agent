@@ -4,17 +4,83 @@ use crate::ps;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-const CRITERIA: &str = "IsInstalled=0 and IsHidden=0 and Type='Software'";
+/// Alle nicht installierten, nicht ausgeblendeten Updates – auch Treiber. Was davon optional ist
+/// (Treiber, „BrowseOnly“ wie Vorschau-Updates), installiert der Agent nur, wenn es angehakt ist (#9).
+const CRITERIA: &str = "IsInstalled=0 and IsHidden=0";
+
+/// PowerShell-Ausdruck: Ist `$u` ein optionales Update (Windows zeigt es unter „Optionale Updates“)?
+const PS_OPTIONAL: &str = "($u.BrowseOnly -or $u.Type -eq 2)";
 
 /// Die Suche dauert meist Sekunden, bei langsamer Verbindung auch mal länger.
 const SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
 /// Große kumulative Updates brauchen inkl. Download teils sehr lange.
 const INSTALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct WinUpdate {
     pub title: String,
     pub kb: String,
+    /// UpdateID (GUID) – damit der Admin-Teil genau die angehakten optionalen Updates installiert.
+    #[serde(default)]
+    pub id: String,
+    /// Optional (Treiber oder „BrowseOnly“): nie vorausgewählt, nie automatisch installiert.
+    #[serde(default)]
+    pub optional: bool,
+}
+
+/// Welche Windows-Updates installiert werden sollen.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct WinChoice {
+    /// Alle normalen (nicht optionalen) Updates.
+    pub regular: bool,
+    /// Angehakte optionale Updates (UpdateIDs).
+    pub optional_ids: Vec<String>,
+}
+
+impl WinChoice {
+    /// Nur die normalen Updates – so arbeiten geplanter Task und `update`.
+    pub fn regular() -> Self {
+        Self {
+            regular: true,
+            optional_ids: Vec::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.regular && self.optional_ids.is_empty()
+    }
+
+    /// Wie viele Einträge der Liste `ups` diese Wahl betrifft.
+    pub fn count(&self, ups: &[WinUpdate]) -> usize {
+        ups.iter()
+            .filter(|u| {
+                if u.optional {
+                    self.optional_ids.contains(&u.id)
+                } else {
+                    self.regular
+                }
+            })
+            .count()
+    }
+}
+
+/// Ist `s` eine UpdateID (GUID `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`)? Nur solche kommen ins Skript.
+pub fn is_update_id(s: &str) -> bool {
+    let groups: Vec<&str> = s.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// PowerShell-Liste `@('id1','id2')` – nur aus geprüften UpdateIDs (keine Anführungszeichen möglich).
+fn ps_id_list(ids: &[String]) -> Result<String> {
+    if let Some(bad) = ids.iter().find(|id| !is_update_id(id)) {
+        anyhow::bail!("Ungültige Update-ID: {bad}");
+    }
+    let quoted: Vec<String> = ids.iter().map(|id| format!("'{id}'")).collect();
+    Ok(format!("@({})", quoted.join(",")))
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -49,34 +115,60 @@ pub struct InstallSummary {
 
 /// Sucht nach verfügbaren Windows-Updates (benötigt keine Adminrechte).
 pub fn search() -> Result<Vec<WinUpdate>> {
-    let script = format!(
+    let script = search_script();
+    let json = ps::run_timeout(&script, SEARCH_TIMEOUT).context("Windows-Update-Suche fehlgeschlagen")?;
+    serde_json::from_str(&json).with_context(|| format!("Unerwartete Ausgabe: {json}"))
+}
+
+fn search_script() -> String {
+    format!(
         r#"
 $s = New-Object -ComObject Microsoft.Update.Session
 $r = $s.CreateUpdateSearcher().Search("{CRITERIA}")
 $list = @(foreach ($u in $r.Updates) {{
     if ($u.InstallationBehavior.CanRequestUserInput) {{ continue }}
     [pscustomobject]@{{
-        title   = $u.Title
-        kb      = (@($u.KBArticleIDs) | ForEach-Object {{ "KB$_" }}) -join ','
+        title    = $u.Title
+        kb       = (@($u.KBArticleIDs) | ForEach-Object {{ "KB$_" }}) -join ','
+        id       = $u.Identity.UpdateID
+        optional = [bool]{PS_OPTIONAL}
     }}
 }})
 ConvertTo-Json -InputObject $list -Compress
 "#
-    );
-    let json = ps::run_timeout(&script, SEARCH_TIMEOUT).context("Windows-Update-Suche fehlgeschlagen")?;
+    )
+}
+
+/// Lädt alle normalen (nicht optionalen) Windows-Updates herunter und installiert sie (Adminrechte nötig).
+/// So arbeiten der geplante Task und `update`: optionale Updates nie ungefragt.
+pub fn install_all() -> Result<InstallSummary> {
+    install(&WinChoice::regular())
+}
+
+/// Installiert die gewählten Windows-Updates (Adminrechte nötig). Es wird frisch gesucht; optionale
+/// Updates nur, wenn ihre ID angehakt ist.
+pub fn install(choice: &WinChoice) -> Result<InstallSummary> {
+    let script = install_script(choice)?;
+    let json = ps::run_timeout(&script, INSTALL_TIMEOUT).context("Windows-Update-Installation fehlgeschlagen")?;
     serde_json::from_str(&json).with_context(|| format!("Unerwartete Ausgabe: {json}"))
 }
 
-/// Lädt alle verfügbaren Windows-Updates herunter und installiert sie (Adminrechte nötig).
-pub fn install_all() -> Result<InstallSummary> {
+fn install_script(choice: &WinChoice) -> Result<String> {
+    let want = ps_id_list(&choice.optional_ids)?;
+    let regular = if choice.regular { "$true" } else { "$false" };
     let script = format!(
         r#"
+$want = {want}
+$regular = {regular}
 $s = New-Object -ComObject Microsoft.Update.Session
 $r = $s.CreateUpdateSearcher().Search("{CRITERIA}")
 $coll = New-Object -ComObject Microsoft.Update.UpdateColl
 foreach ($u in $r.Updates) {{
     # Updates mit Benutzereingabe würden unbeaufsichtigt ewig warten -> überspringen.
     if ($u.InstallationBehavior.CanRequestUserInput) {{ continue }}
+    if ({PS_OPTIONAL}) {{
+        if ($want -notcontains $u.Identity.UpdateID) {{ continue }}
+    }} elseif (-not $regular) {{ continue }}
     if (-not $u.EulaAccepted) {{ $u.AcceptEula() }}
     [void]$coll.Add($u)
 }}
@@ -95,8 +187,7 @@ $results = @(for ($n = 0; $n -lt $coll.Count; $n++) {{
 ConvertTo-Json -InputObject @{{ results = $results; reboot_required = [bool]$res.RebootRequired }} -Compress -Depth 4
 "#
     );
-    let json = ps::run_timeout(&script, INSTALL_TIMEOUT).context("Windows-Update-Installation fehlgeschlagen")?;
-    serde_json::from_str(&json).with_context(|| format!("Unerwartete Ausgabe: {json}"))
+    Ok(script)
 }
 
 /// Lesbarer Grund zu einem Windows-Update-Fehlercode; `None` ohne Fehlercode.
@@ -133,6 +224,60 @@ pub fn code_text(code: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_only_update_ids() {
+        assert!(is_update_id("8a6a4f4e-1c2b-4d5e-9f00-0123456789ab"));
+        assert!(!is_update_id("8a6a4f4e-1c2b-4d5e-9f00-0123456789a"));
+        assert!(!is_update_id("8a6a4f4e-1c2b-4d5e-9f00-0123456789ag"));
+        assert!(!is_update_id("'); Remove-Item C:\\ -Recurse; ('"));
+        assert!(!is_update_id(""));
+        assert_eq!(ps_id_list(&[]).unwrap(), "@()");
+        let id = "8a6a4f4e-1c2b-4d5e-9f00-0123456789ab".to_string();
+        assert_eq!(ps_id_list(std::slice::from_ref(&id)).unwrap(), format!("@('{id}')"));
+        assert!(ps_id_list(&["x'y".into()]).is_err());
+    }
+
+    #[test]
+    fn install_script_filters_optional_updates() {
+        let id = "8a6a4f4e-1c2b-4d5e-9f00-0123456789ab";
+        let task = install_script(&WinChoice::regular()).unwrap();
+        assert!(task.contains("$want = @()") && task.contains("$regular = $true"));
+        let picked = install_script(&WinChoice {
+            regular: false,
+            optional_ids: vec![id.into()],
+        })
+        .unwrap();
+        assert!(picked.contains(&format!("$want = @('{id}')")) && picked.contains("$regular = $false"));
+        assert!(install_script(&WinChoice {
+            regular: true,
+            optional_ids: vec!["x'; Remove-Item".into()],
+        })
+        .is_err());
+        assert!(search_script().contains("optional = [bool]($u.BrowseOnly -or $u.Type -eq 2)"));
+    }
+
+    #[test]
+    fn choice_counts_regular_and_picked_optional() {
+        let u = |id: &str, optional| WinUpdate {
+            title: id.into(),
+            kb: String::new(),
+            id: id.into(),
+            optional,
+        };
+        let ups = [u("a", false), u("b", false), u("c", true), u("d", true)];
+        assert_eq!(WinChoice::regular().count(&ups), 2);
+        let c = WinChoice {
+            regular: false,
+            optional_ids: vec!["d".into()],
+        };
+        assert_eq!(c.count(&ups), 1);
+        assert!(!c.is_empty());
+        assert!(WinChoice::default().is_empty());
+        // Ältere Suchergebnisse ohne id/optional gelten als normale Updates.
+        let old: WinUpdate = serde_json::from_str(r#"{"title":"T","kb":"KB1"}"#).unwrap();
+        assert!(!old.optional);
+    }
 
     #[test]
     fn explains_windows_update_errors() {

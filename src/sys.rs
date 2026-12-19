@@ -55,6 +55,58 @@ extern "system" {
     fn WaitForSingleObject(h: isize, ms: u32) -> u32;
     fn ReleaseMutex(h: isize) -> i32;
     fn CloseHandle(h: isize) -> i32;
+    fn GetSystemPowerStatus(status: *mut PowerStatus) -> i32;
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct PowerStatus {
+    ac_line_status: u8,
+    battery_flag: u8,
+    battery_life_percent: u8,
+    system_status_flag: u8,
+    battery_life_time: u32,
+    battery_full_life_time: u32,
+}
+
+/// Eine https-Adresse im Standardbrowser öffnen (über die Shell, kein Programm über PATH).
+pub fn open_url(url: &str) -> Result<()> {
+    if !url.starts_with("https://") {
+        anyhow::bail!("Nur https-Adressen");
+    }
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
+    let (verb, file) = (wide("open"), wide(url));
+    let mut info = ShellExecuteInfoW {
+        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+        mask: 0,
+        hwnd: 0,
+        verb: verb.as_ptr(),
+        file: file.as_ptr(),
+        parameters: std::ptr::null(),
+        directory: std::ptr::null(),
+        show: 1, // SW_SHOWNORMAL
+        inst_app: 0,
+        id_list: std::ptr::null_mut(),
+        class: std::ptr::null(),
+        hkey_class: 0,
+        hot_key: 0,
+        icon_or_monitor: 0,
+        process: 0,
+    };
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        anyhow::bail!("Browser konnte nicht geöffnet werden");
+    }
+    Ok(())
+}
+
+/// Läuft der PC gerade über den Akku (oder ist der Energiesparmodus an)? Unbekannt = nein.
+pub fn on_battery() -> bool {
+    let mut st = PowerStatus::default();
+    if unsafe { GetSystemPowerStatus(&mut st) } == 0 {
+        return false;
+    }
+    // ACLineStatus: 0 = Akku, 1 = Netzteil, 255 = unbekannt; SystemStatusFlag 1 = Energiesparmodus.
+    st.ac_line_status == 0 || st.system_status_flag == 1
 }
 
 /// Ordner über die Windows-API (nicht über Umgebungsvariablen, die jeder Benutzer ändern kann).
@@ -212,6 +264,70 @@ extern "system" {
     fn FreeSid(sid: *mut c_void) -> *mut c_void;
     fn RegOpenKeyExW(key: isize, sub_key: *const u16, options: u32, sam: u32, out: *mut isize) -> i32;
     fn RegCloseKey(key: isize) -> i32;
+    fn RegGetValueW(
+        key: isize,
+        sub_key: *const u16,
+        value: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut c_void,
+        len: *mut u32,
+    ) -> i32;
+}
+
+/// Text-Wert unter `HKEY_LOCAL_MACHINE` (64-Bit-Ansicht), z. B. die Windows-Version.
+pub fn hklm_string(sub_key: &str, value: &str) -> Option<String> {
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;
+    const RRF_RT_REG_SZ: u32 = 0x2;
+    const RRF_SUBKEY_WOW6464KEY: u32 = 0x1_0000;
+    let key: Vec<u16> = sub_key.encode_utf16().chain(Some(0)).collect();
+    let name: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
+    let mut buf = vec![0u16; 256];
+    let mut len = (buf.len() * 2) as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let n = (len as usize / 2).min(buf.len());
+    Some(String::from_utf16_lossy(&buf[..n]).trim_end_matches('\0').to_string())
+}
+
+/// Windows-Version für Fehlerberichte, z. B. „Windows 11 Pro 24H2 (Build 26100)“.
+pub fn windows_version() -> String {
+    const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    let get = |v| hklm_string(KEY, v).unwrap_or_default();
+    windows_version_text(&get("ProductName"), &get("DisplayVersion"), &get("CurrentBuild"))
+}
+
+/// Windows 11 meldet in `ProductName` noch „Windows 10“ – an der Build-Nummer erkennen.
+pub fn windows_version_text(product: &str, display: &str, build: &str) -> String {
+    let mut product = product.to_string();
+    if build.parse::<u32>().is_ok_and(|b| b >= 22000) {
+        product = product.replace("Windows 10", "Windows 11");
+    }
+    let mut s = if product.is_empty() {
+        "Windows".to_string()
+    } else {
+        product
+    };
+    if !display.is_empty() {
+        s.push(' ');
+        s.push_str(display);
+    }
+    if !build.is_empty() {
+        s.push_str(&format!(" (Build {build})"));
+    }
+    s
 }
 
 /// Läuft der Prozess mit Administratorrechten (Mitglied der Administratoren mit aktivem Token)?
@@ -322,6 +438,7 @@ pub fn run_as_admin(exe: &Path, args: &[String]) -> Result<i32> {
     let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
     let verb = wide("runas");
     let file = wide(&exe.display().to_string());
+    crate::debug::trace(|| format!("UAC-Start: {} {}", exe.display(), command_line(args)));
     let params = wide(&command_line(args));
     let mut info = ShellExecuteInfoW {
         cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
@@ -425,6 +542,31 @@ fn wait_with_deadline(child: &mut std::process::Child, timeout: Duration, what: 
 
 /// Wie `Command::output`, aber mit Zeitlimit. Hängt der Prozess, wird er beendet.
 pub fn output(cmd: &mut Command, timeout: Duration, what: &str) -> Result<Output> {
+    let started = std::time::Instant::now();
+    crate::debug::trace(|| {
+        format!(
+            "Start {what} (Limit {} s): {}",
+            timeout.as_secs(),
+            crate::debug::command_text(cmd)
+        )
+    });
+    let result = output_inner(cmd, timeout, what);
+    crate::debug::trace(|| match &result {
+        Ok(o) => format!(
+            "Ende {what} nach {} ms: {} – stdout {} Bytes, stderr {} Bytes\n  stdout: {}\n  stderr: {}",
+            started.elapsed().as_millis(),
+            o.status,
+            o.stdout.len(),
+            o.stderr.len(),
+            crate::debug::clip(&String::from_utf8_lossy(&o.stdout), 1500),
+            crate::debug::clip(&String::from_utf8_lossy(&o.stderr), 800),
+        ),
+        Err(e) => format!("Fehler {what} nach {} ms: {e:#}", started.elapsed().as_millis()),
+    });
+    result
+}
+
+fn output_inner(cmd: &mut Command, timeout: Duration, what: &str) -> Result<Output> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd
         .spawn()
@@ -453,10 +595,23 @@ pub fn output(cmd: &mut Command, timeout: Duration, what: &str) -> Result<Output
 
 /// Wie `Command::status` (Ausgabe sichtbar im Terminal), aber mit Zeitlimit.
 pub fn status(cmd: &mut Command, timeout: Duration, what: &str) -> Result<ExitStatus> {
-    let mut child = cmd
+    let started = std::time::Instant::now();
+    crate::debug::trace(|| {
+        format!(
+            "Start {what} (Limit {} s): {}",
+            timeout.as_secs(),
+            crate::debug::command_text(cmd)
+        )
+    });
+    let result = cmd
         .spawn()
-        .with_context(|| format!("{what} konnte nicht gestartet werden"))?;
-    wait_with_deadline(&mut child, timeout, what)
+        .with_context(|| format!("{what} konnte nicht gestartet werden"))
+        .and_then(|mut child| wait_with_deadline(&mut child, timeout, what));
+    crate::debug::trace(|| match &result {
+        Ok(st) => format!("Ende {what} nach {} ms: {st}", started.elapsed().as_millis()),
+        Err(e) => format!("Fehler {what} nach {} ms: {e:#}", started.elapsed().as_millis()),
+    });
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -570,6 +725,19 @@ pub const BUSY_ELSEWHERE: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_windows_version() {
+        assert_eq!(
+            windows_version_text("Windows 10 Pro", "24H2", "26100"),
+            "Windows 11 Pro 24H2 (Build 26100)"
+        );
+        assert_eq!(
+            windows_version_text("Windows 10 Home", "22H2", "19045"),
+            "Windows 10 Home 22H2 (Build 19045)"
+        );
+        assert_eq!(windows_version_text("", "", ""), "Windows");
+    }
 
     #[test]
     fn command_line_quotes_like_windows_expects() {

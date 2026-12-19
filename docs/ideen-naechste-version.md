@@ -144,7 +144,7 @@ Zeilenangaben beziehen sich auf den Stand vom 17.12.2026. `cargo test`: 49/49 gr
 - **Nutzen:** Kein langes Hängen, andere Updates laufen weiter.
 - **Aufwand:** M · **Priorität:** mittel
 
-### S5 – Windows Update installiert vermutlich auch optionale Vorschau-Updates (Verdacht)
+### S5 – Windows Update installiert vermutlich auch optionale Vorschau-Updates (Verdacht) – erledigt (#9)
 - **Warum:** Die Suchkriterien lauten `IsInstalled=0 and IsHidden=0 and Type='Software'` (`src/winupdate.rs:7`), ohne `BrowseOnly=0`. Die Windows-Update-API liefert damit nach unserem Verständnis auch optionale Updates, die Windows selbst nur auf Wunsch installiert, z. B. Vorschau-Updates („Preview“). `install_all` installiert alles Gefundene (Zeilen 60-65). Nicht auf einem Testsystem nachgeprüft.
 - **Vorschlag:** In der Suche die Eigenschaft `BrowseOnly` mit ausgeben und prüfen. Bestätigt sich der Verdacht, standardmäßig `BrowseOnly=0` setzen und optionale Updates über eine Einstellung („auch optionale Updates“) anbieten.
 - **Nutzen:** Der Agent installiert nicht mehr als Windows selbst, also keine Vorschau-Updates ohne Zustimmung.

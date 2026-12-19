@@ -422,10 +422,19 @@ pub fn run_elevated_exe(exe: &Path, args: &[String]) -> Result<i32> {
     sys::run_as_admin(exe, args)
 }
 
-/// Startet die installierte EXE (Oberfläche) – aus einem nicht erhöhten Prozess heraus
-/// läuft sie dann auch ohne Adminrechte.
+/// Startet die installierte EXE nach einer Installation oder einem Update – nur im Infobereich,
+/// ohne dass sich das Fenster öffnet (#12). Aus einem nicht erhöhten Prozess heraus läuft sie dann
+/// auch ohne Adminrechte. Das Fenster öffnet sich nur auf ausdrücklichen Wunsch (Startmenü, Symbol).
 pub fn launch_installed() -> Result<()> {
-    launch_installed_with(false)
+    launch_installed_with(true)
+}
+
+/// Hinweis nach der ersten Installation: Wo ist der Agent jetzt?
+pub fn welcome_toast() {
+    crate::notify::toast(
+        "Update-Agent ist bereit",
+        "Er läuft jetzt im Infobereich unten rechts. Ein Klick auf das Symbol öffnet das Fenster.",
+    );
 }
 
 /// Startet die installierte Version, mit `tray` nur im Infobereich (ohne Fenster).

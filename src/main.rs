@@ -1,6 +1,7 @@
 mod apps;
 mod autostart;
 mod choco;
+mod debug;
 mod elevated;
 mod gui;
 mod icon;
@@ -9,6 +10,7 @@ mod notify;
 mod office;
 mod ota;
 mod ps;
+mod report;
 mod restore;
 mod schedule;
 mod selfupdate;
@@ -25,10 +27,17 @@ use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 use store::{log, Config};
 
+/// Versionsanzeige; der Debug-Build ist daran erkennbar.
+const VERSION: &str = if debug::ON {
+    concat!(env!("CARGO_PKG_VERSION"), "+debug")
+} else {
+    env!("CARGO_PKG_VERSION")
+};
+
 #[derive(Parser)]
 #[command(
     name = "update-agent",
-    version,
+    version = VERSION,
     about = "Einfacher Update-Agent für Windows- und Programm-Updates"
 )]
 struct Cli {
@@ -213,9 +222,12 @@ enum Cmd {
         /// Chocolatey-Paket: "id" oder "id=version"
         #[arg(long)]
         choco: Vec<String>,
-        /// Windows-Updates installieren
+        /// Windows-Updates installieren (die normalen, ohne optionale)
         #[arg(long)]
         windows: bool,
+        /// Optionales Windows-Update (UpdateID), nur wenn angehakt
+        #[arg(long = "windows-optional")]
+        windows_optional: Vec<String>,
         /// Ergebnisdatei (JSON)
         #[arg(long)]
         result: std::path::PathBuf,
@@ -261,6 +273,7 @@ fn main() -> ExitCode {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         log(&format!("ABSTURZ: {info}"));
+        report::note_problem(&format!("Absturz: {info}"));
         default_hook(info);
     }));
 
@@ -270,6 +283,7 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("Fehler: {e:#}");
             log(&format!("FEHLER: {e:#}"));
+            report::note_problem(&format!("Fehler: {e:#}"));
             ExitCode::from(2)
         }
     }
@@ -416,8 +430,17 @@ fn run(cli: Cli) -> Result<bool> {
             println!("Signatur gültig: Version {} ({} Datei(en))", m.version, m.files.len());
             Ok(true)
         }
-        Cmd::ElevatedInstall { choco, windows, result } => {
-            elevated::run(&choco, windows, &result)?;
+        Cmd::ElevatedInstall {
+            choco,
+            windows,
+            windows_optional,
+            result,
+        } => {
+            let choice = winupdate::WinChoice {
+                regular: windows,
+                optional_ids: windows_optional,
+            };
+            elevated::run(&choco, &choice, &result)?;
             Ok(true)
         }
         Cmd::InstallVerified {
@@ -514,7 +537,7 @@ fn check(scope: Scope) -> Result<bool> {
             println!("  Alles aktuell.");
         }
         for u in &ups {
-            println!("  {} [{}]", u.title, u.kb);
+            println!("  {}", win_cli_line(u));
         }
         println!();
     }
@@ -522,6 +545,15 @@ fn check(scope: Scope) -> Result<bool> {
         println!("!! Windows wartet auf einen Neustart, um Updates abzuschließen.");
     }
     Ok(true)
+}
+
+/// Zeile für `check`/`update`: Titel, KB und Hinweis bei optionalen Updates.
+fn win_cli_line(u: &winupdate::WinUpdate) -> String {
+    let mut s = format!("{} [{}]", u.title, u.kb);
+    if u.optional {
+        s.push_str("  (optional – wird nicht automatisch installiert)");
+    }
+    s
 }
 
 fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
@@ -589,12 +621,13 @@ fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
         // Ein Fehler hier darf die Programm-Updates nicht verhindern (geplanter Task).
         match winupdate::search() {
             Ok(ups) => {
-                win_count = ups.len();
+                // Optionale Updates (Treiber, Vorschau) installiert `update` nie – nur in der Oberfläche.
+                win_count = ups.iter().filter(|u| !u.optional).count();
                 if ups.is_empty() {
                     println!("  Alles aktuell.");
                 }
                 for u in &ups {
-                    println!("  {} [{}]", u.title, u.kb);
+                    println!("  {}", win_cli_line(u));
                 }
             }
             Err(e) => {
@@ -891,6 +924,7 @@ fn install_self(opts: &installer::Options, launch: bool) -> Result<bool> {
     }
     if launch {
         installer::launch_installed()?;
+        installer::welcome_toast();
     }
     Ok(true)
 }

@@ -229,9 +229,150 @@ pub fn icon_res(images: &[(u32, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
+const RT_VERSION: u16 = 16;
+
+/// Zahlenteile einer Version `1.2.3` (Rest wie `-beta` wird ignoriert, fehlende Teile = 0).
+fn version_parts(version: &str) -> [u16; 3] {
+    let mut parts = [0u16; 3];
+    for (slot, piece) in parts.iter_mut().zip(version.split('.')) {
+        let digits: String = piece.chars().take_while(|c| c.is_ascii_digit()).collect();
+        *slot = digits.parse().unwrap_or(0);
+    }
+    parts
+}
+
+fn utf16z(s: &str) -> Vec<u8> {
+    s.encode_utf16().chain(Some(0)).flat_map(|u| u.to_le_bytes()).collect()
+}
+
+fn pad4(v: &mut Vec<u8>) {
+    while !v.len().is_multiple_of(4) {
+        v.push(0);
+    }
+}
+
+/// Ein Knoten der Versionsressource: Länge, Wertlänge, Typ, Schlüssel, Wert, Kinder.
+fn version_node(key: &str, value: &[u8], value_len: u16, text: bool, children: &[Vec<u8>]) -> Vec<u8> {
+    let mut n = vec![0, 0];
+    n.extend_from_slice(&value_len.to_le_bytes());
+    n.extend_from_slice(&u16::from(text).to_le_bytes());
+    n.extend_from_slice(&utf16z(key));
+    pad4(&mut n);
+    n.extend_from_slice(value);
+    for child in children {
+        pad4(&mut n);
+        n.extend_from_slice(child);
+    }
+    let len = n.len() as u16;
+    n[..2].copy_from_slice(&len.to_le_bytes());
+    pad4(&mut n);
+    n
+}
+
+fn version_string(key: &str, value: &str) -> Vec<u8> {
+    let chars = value.encode_utf16().count() as u16 + 1;
+    version_node(key, &utf16z(value), chars, true, &[])
+}
+
+/// Versionsressource (VERSIONINFO): Name und Herausgeber „Update-Agent“ für Task-Manager, Explorer
+/// und Apps & Features. Wird an die Symbol-Ressource angehängt.
+#[allow(dead_code)]
+pub fn version_res(version: &str, description: &str) -> Vec<u8> {
+    let [major, minor, patch] = version_parts(version);
+    let ms = (u32::from(major) << 16) | u32::from(minor);
+    let ls = u32::from(patch) << 16;
+    let fixed: Vec<u8> = [
+        0xFEEF_04BD, // Signatur
+        0x0001_0000, // Strukturversion
+        ms,
+        ls, // Dateiversion
+        ms,
+        ls,      // Produktversion
+        0x3F,    // FileFlagsMask
+        0,       // FileFlags
+        0x40004, // VOS_NT_WINDOWS32
+        1,       // VFT_APP
+        0,
+        0,
+        0,
+    ]
+    .iter()
+    .flat_map(|v: &u32| v.to_le_bytes())
+    .collect();
+    let strings = [
+        ("CompanyName", "Update-Agent"),
+        ("FileDescription", description),
+        ("FileVersion", version),
+        ("InternalName", "update-agent"),
+        ("OriginalFilename", "update-agent.exe"),
+        ("ProductName", "Update-Agent"),
+        ("ProductVersion", version),
+    ]
+    .map(|(k, v)| version_string(k, v));
+    // 0x0407 = Deutsch, 0x04B0 = Unicode (Codepage 1200)
+    let table = version_node("040704B0", &[], 0, true, &strings);
+    let string_info = version_node("StringFileInfo", &[], 0, true, &[table]);
+    let translation: Vec<u8> = [0x0407u16, 0x04B0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let var = version_node("Translation", &translation, 4, false, &[]);
+    let var_info = version_node("VarFileInfo", &[], 0, true, &[var]);
+    let root = version_node("VS_VERSION_INFO", &fixed, 52, false, &[string_info, var_info]);
+    let mut out = Vec::new();
+    res_entry(&mut out, RT_VERSION, 1, 0x0030, &root);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_version_parts() {
+        assert_eq!(version_parts("0.4.6"), [0, 4, 6]);
+        assert_eq!(version_parts("1.2.3-beta"), [1, 2, 3]);
+        assert_eq!(version_parts("2"), [2, 0, 0]);
+    }
+
+    #[test]
+    fn builds_version_resource() {
+        let res = version_res("0.4.6", "Update-Agent");
+        let u32_at = |i: usize| u32::from_le_bytes(res[i..i + 4].try_into().unwrap());
+        let u16_at = |i: usize| u16::from_le_bytes(res[i..i + 2].try_into().unwrap());
+        assert_eq!(res.len() % 4, 0);
+        let data_len = u32_at(0) as usize;
+        assert_eq!(u16_at(10), RT_VERSION);
+        assert_eq!(u16_at(14), 1, "Ressourcen-ID 1");
+        let root = &res[32..32 + data_len];
+        assert_eq!(
+            u16::from_le_bytes([root[0], root[1]]) as usize,
+            data_len,
+            "Länge des Wurzelknotens"
+        );
+        assert_eq!(u16::from_le_bytes([root[2], root[3]]), 52, "VS_FIXEDFILEINFO");
+        // Kopf (6) + "VS_VERSION_INFO\0" (32) = 38, auf 40 ausgerichtet
+        let fixed = &root[40..92];
+        assert_eq!(u32::from_le_bytes(fixed[0..4].try_into().unwrap()), 0xFEEF_04BD);
+        assert_eq!(
+            u32::from_le_bytes(fixed[8..12].try_into().unwrap()),
+            4,
+            "0.4 → MS = 0x00000004"
+        );
+        assert_eq!(
+            u32::from_le_bytes(fixed[12..16].try_into().unwrap()),
+            6 << 16,
+            ".6 → LS"
+        );
+        let contains = |s: &str| root.windows(utf16z(s).len()).any(|w| w == utf16z(s).as_slice());
+        for s in [
+            "CompanyName",
+            "Update-Agent",
+            "ProductVersion",
+            "0.4.6",
+            "040704B0",
+            "Translation",
+        ] {
+            assert!(contains(s), "{s} fehlt");
+        }
+    }
 
     fn px(img: &[u8], size: u32, x: u32, y: u32) -> [u8; 4] {
         let i = ((y * size + x) * 4) as usize;
