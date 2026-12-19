@@ -546,11 +546,13 @@ impl App {
                                 if ui.small_button("Alle auswählen").clicked() {
                                     for r in g.apps.iter_mut() {
                                         r.selected = r.pending();
+                                        r.user_choice = true;
                                     }
                                 }
                                 if ui.small_button("Keine").clicked() {
                                     for r in g.apps.iter_mut() {
                                         r.selected = false;
+                                        r.user_choice = true;
                                     }
                                 }
                             });
@@ -613,10 +615,15 @@ impl App {
                     } else if n_win == 0 {
                         ui.label(RichText::new("✓ Windows ist aktuell.").color(GREEN));
                     } else {
-                        ui.add_enabled(
-                            !busy,
-                            egui::Checkbox::new(&mut g.win_selected, "Windows-Updates mitinstallieren"),
-                        );
+                        if ui
+                            .add_enabled(
+                                !busy,
+                                egui::Checkbox::new(&mut g.win_selected, "Windows-Updates mitinstallieren"),
+                            )
+                            .changed()
+                        {
+                            g.win_user_choice = true;
+                        }
                         if !admin {
                             ui.label(
                                 RichText::new("Windows fragt beim Installieren nach Administratorrechten.")

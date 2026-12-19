@@ -203,14 +203,14 @@ fn perform(action: Action, env: &Env) {
         }
         Action::InstallAll => {
             gui::start_job(s, ctx, admin, |s, c, a| {
-                gui::select_all(s, a, true);
+                gui::select_all(s, true);
                 gui::install(s, c, a);
             });
         }
         Action::InstallApps => {
             gui::start_job(s, ctx, admin, |s, c, a| {
-                gui::select_all(s, a, false);
-                gui::install(s, c, a);
+                gui::select_all(s, false);
+                gui::install_with(s, c, a, false);
             });
         }
         Action::InstallOne(id) => {

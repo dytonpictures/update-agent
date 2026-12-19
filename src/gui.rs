@@ -38,6 +38,9 @@ pub(crate) struct AppRow {
     pub error: Option<String>,
     /// Wie oft das Update zuletzt hintereinander fehlgeschlagen ist (über Programmstarts hinweg).
     pub fail_count: u32,
+    /// Der Nutzer hat das Häkchen selbst gesetzt oder entfernt – dann gilt seine Wahl, auch für
+    /// „Alle Updates installieren“ im Tray (#11).
+    pub user_choice: bool,
 }
 
 impl AppRow {
@@ -70,6 +73,8 @@ pub(crate) struct Shared {
     pub apps: Vec<AppRow>,
     pub win: Vec<WinUpdate>,
     pub win_selected: bool,
+    /// „Windows-Updates mitinstallieren“ wurde vom Nutzer selbst geändert.
+    pub win_user_choice: bool,
     pub log: Vec<String>,
     pub reboot_pending: bool,
     /// Ein Installer hat in dieser Sitzung einen Neustart verlangt (steht nicht immer in der Registry).
@@ -516,6 +521,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
                     loading_versions: false,
                     error: None,
                     fail_count,
+                    user_choice: false,
                 };
                 // Auswahl und gewählte Version behalten, solange sich am Paket nichts geändert hat.
                 if let Some(prev) = old.iter().find(|p| {
@@ -525,6 +531,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
                         && p.state != RowState::Ok
                 }) {
                     row.selected = prev.selected && !excluded;
+                    row.user_choice = prev.user_choice;
                     row.target = prev.target.clone();
                     row.versions = prev.versions.clone();
                 }
@@ -544,7 +551,12 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
     match result {
         Ok(ups) => {
             g.log(format!("{} gefunden", crate::text::count(ups.len(), "Windows-Update")));
-            g.win_selected = win_selection_after_search(g.win_selected, &g.win, &ups);
+            let selected = win_selection_after_search(g.win_selected, &g.win, &ups);
+            if selected != g.win_selected || ups.is_empty() {
+                // Neue Updates (oder keine mehr): die frühere Entscheidung des Nutzers gilt nicht mehr.
+                g.win_user_choice = false;
+            }
+            g.win_selected = selected;
             g.win = ups;
         }
         Err(e) => {
@@ -640,13 +652,26 @@ pub(crate) fn update_agent(s: &State, ctx: &egui::Context, _admin: bool) {
     ctx.request_repaint();
 }
 
-/// Wählt alle Programme aus (für "Alle installieren" aus dem Tray).
-pub(crate) fn select_all(s: &State, _admin: bool, with_windows: bool) {
+/// Auswahl für „Alle Updates installieren“ aus dem Tray: Was der Nutzer selbst an- oder abgehakt hat,
+/// bleibt so; sonst die Vorauswahl (anstehend und nicht wiederholt fehlgeschlagen).
+pub(crate) fn tray_selection(selected: bool, pending: bool, user_choice: bool, fail_count: u32) -> bool {
+    pending
+        && if user_choice {
+            selected
+        } else {
+            fail_count < FAIL_HINT_AFTER
+        }
+}
+
+/// Auswahl vor „Alle Updates installieren“ aus dem Tray (Programme; Windows nur, wenn `with_windows`).
+pub(crate) fn select_all(s: &State, with_windows: bool) {
     let mut g = lock(s);
     for r in g.apps.iter_mut() {
-        r.selected = r.pending();
+        r.selected = tray_selection(r.selected, r.pending(), r.user_choice, r.fail_count);
     }
-    g.win_selected = with_windows && !g.win.is_empty();
+    if with_windows && !g.win_user_choice {
+        g.win_selected = !g.win.is_empty();
+    }
 }
 
 /// Ab so vielen Fehlschlägen hintereinander wird empfohlen, das Programm auszuschließen.
@@ -988,6 +1013,11 @@ fn finish_install(s: &State, ok: usize, failed: usize) {
 }
 
 pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) {
+    install_with(s, ctx, admin, true);
+}
+
+/// Wie `install`; mit `windows = false` bleiben Windows-Updates aus, ohne das Häkchen zu ändern.
+pub(crate) fn install_with(s: &State, ctx: &egui::Context, admin: bool, windows: bool) {
     let Some(_work) = acquire_work_lock(s) else {
         return;
     };
@@ -1000,7 +1030,7 @@ pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) {
             .filter(|(_, r)| r.selected && r.pending())
             .map(|(i, r)| (i, r.up.clone(), r.target.clone()))
             .collect();
-        let want_windows = g.win_selected && !g.win.is_empty();
+        let want_windows = windows && g.win_selected && !g.win.is_empty();
         g.progress = Some((0, todo.len() + usize::from(want_windows)));
         (todo, want_windows)
     };
@@ -1104,7 +1134,12 @@ pub(crate) fn draw_header(ui: &mut egui::Ui) {
 fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: &mut RowActions) {
     let elevate = row.needs_elevation(admin);
 
-    ui.add_enabled(!busy && row.pending(), egui::Checkbox::without_text(&mut row.selected));
+    if ui
+        .add_enabled(!busy && row.pending(), egui::Checkbox::without_text(&mut row.selected))
+        .changed()
+    {
+        row.user_choice = true;
+    }
 
     // Name, Quelle
     let name = RichText::new(&row.up.name);
@@ -1138,6 +1173,7 @@ fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: 
                     row.target = (v != row.up.available).then_some(v);
                     if row.pending() {
                         row.selected = true;
+                        row.user_choice = true;
                     }
                 }
             }
@@ -1368,6 +1404,19 @@ pub(crate) mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_keeps_users_choice() {
+        // Abgewählt vom Nutzer: bleibt abgewählt (#11).
+        assert!(!tray_selection(false, true, true, 0));
+        // Vom Nutzer angehakt, obwohl es zuletzt fehlschlug: bleibt angehakt.
+        assert!(tray_selection(true, true, true, 5));
+        // Nicht angefasst: Vorauswahl, wiederholt fehlgeschlagene nicht.
+        assert!(tray_selection(false, true, false, 0));
+        assert!(!tray_selection(true, true, false, FAIL_HINT_AFTER));
+        // Erledigt oder ausgeschlossen: nie.
+        assert!(!tray_selection(true, false, true, 0));
+    }
 
     #[test]
     fn win_selection_keeps_deliberate_deselection() {
