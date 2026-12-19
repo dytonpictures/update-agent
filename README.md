@@ -60,7 +60,7 @@ Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlu
 
 Die EXE installiert sich selbst – es gibt keinen separaten Installer.
 
-**Per Oberfläche:** `update-agent.exe` doppelklicken → Hinweis *„Nicht installiert“* → **„Auf diesem PC installieren …“** → Optionen wählen → Windows fragt nach Administratorrechten → die installierte Version startet.
+**Per Oberfläche:** `update-agent.exe` doppelklicken → Hinweis *„Nicht installiert“* → **„Auf diesem PC installieren …“** → Optionen wählen → Windows fragt nach Administratorrechten → die installierte Version startet im Infobereich (unten rechts), eine Benachrichtigung sagt Bescheid. Ein Klick auf das Symbol öffnet das Fenster.
 
 **Per Befehl** (auch für mehrere PCs, ohne Klicks):
 
@@ -166,6 +166,7 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
 ### Infobereich (Tray)
 
 - **Fenster schließen** = der Agent läuft im Infobereich (unten rechts) weiter.
+- **Beim Start** öffnet sich das Fenster nur, wenn man den Agenten selbst startet (Startmenü, Desktop, Doppelklick). Beim Hochfahren, nach der Installation und nach einem Update startet er nur im Infobereich.
 - **Linksklick** auf das Symbol öffnet das Fenster wieder.
 - **Rechtsklick** öffnet das **Schnellmenü** – für die meisten Fälle braucht man das Fenster gar nicht:
 

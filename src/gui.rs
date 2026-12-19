@@ -87,6 +87,8 @@ pub(crate) struct Shared {
     pub notified_total: usize,
     /// Installation fertig: installierte Version starten und diese Kopie beenden.
     pub relaunch_installed: bool,
+    /// Beim Neustart nach einer Erstinstallation den Hinweis „läuft im Infobereich“ zeigen.
+    pub relaunch_welcome: bool,
     /// Deinstallation fertig: Programm beenden.
     pub exit_requested: bool,
     /// Neuere Agent-Version (Selbst-Update), falls gefunden.

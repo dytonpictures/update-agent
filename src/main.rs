@@ -899,6 +899,7 @@ fn install_self(opts: &installer::Options, launch: bool) -> Result<bool> {
     }
     if launch {
         installer::launch_installed()?;
+        installer::welcome_toast();
     }
     Ok(true)
 }

@@ -103,6 +103,7 @@ impl eframe::App for App {
         if g.relaunch_installed {
             // Nur einmal versuchen – sonst bei jedem Neuzeichnen erneut (Log-Flut).
             g.relaunch_installed = false;
+            let welcome = std::mem::take(&mut g.relaunch_welcome);
             drop(g);
             win::release_instance();
             tray::remove();
@@ -111,6 +112,9 @@ impl eframe::App for App {
                     "{e:#} – bitte dieses Fenster schließen und „Update-Agent“ über das Startmenü öffnen."
                 ));
                 return;
+            }
+            if welcome {
+                installer::welcome_toast();
             }
             std::process::exit(0);
         }
@@ -1121,6 +1125,7 @@ impl App {
                             sys::installed_exe().display()
                         ));
                         g.relaunch_installed = true;
+                        g.relaunch_welcome = true;
                     }
                     Ok(code) => g.log(format!(
                         "Installation fehlgeschlagen (Fehlercode {code}) – Details in der Logdatei."
