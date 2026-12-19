@@ -370,15 +370,14 @@ impl App {
     fn page_updates(&mut self, ui: &mut egui::Ui, g: &mut Shared, busy: bool, acts: &mut Actions) {
         let admin = self.admin;
         let pending_total = g.pending_total();
-        let selected_count =
-            g.apps.iter().filter(|r| r.selected && r.pending()).count() + if g.win_selected { g.win.len() } else { 0 };
+        let selected_count = g.apps.iter().filter(|r| r.selected && r.pending()).count() + g.win_choice().count(&g.win);
         // Braucht die Auswahl eine UAC-Abfrage? (Chocolatey/Windows ohne Adminrechte)
         let needs_uac = !admin
             && (g
                 .apps
                 .iter()
                 .any(|r| r.selected && r.pending() && r.needs_elevation(admin))
-                || (g.win_selected && !g.win.is_empty()));
+                || !g.win_choice().is_empty());
 
         // Statuszeile
         ui.add_space(6.0);
@@ -605,7 +604,14 @@ impl App {
 
             // ----- Windows Update -----
             let n_win = g.win.len();
-            egui::CollapsingHeader::new(RichText::new(format!("Windows Update ({n_win})")).strong())
+            let n_reg = g.win_regular_count();
+            let n_opt = n_win - n_reg;
+            let head = if n_opt > 0 {
+                format!("Windows Update ({n_reg}) · {n_opt} optional")
+            } else {
+                format!("Windows Update ({n_reg})")
+            };
+            egui::CollapsingHeader::new(RichText::new(head).strong())
                 .id_salt("windows")
                 .default_open(true)
                 .show(ui, |ui| {
@@ -619,14 +625,18 @@ impl App {
                     } else if n_win == 0 {
                         ui.label(RichText::new("✓ Windows ist aktuell.").color(GREEN));
                     } else {
-                        if ui
-                            .add_enabled(
-                                !busy,
-                                egui::Checkbox::new(&mut g.win_selected, "Windows-Updates mitinstallieren"),
-                            )
-                            .changed()
-                        {
-                            g.win_user_choice = true;
+                        if n_reg > 0 {
+                            if ui
+                                .add_enabled(
+                                    !busy,
+                                    egui::Checkbox::new(&mut g.win_selected, "Windows-Updates mitinstallieren"),
+                                )
+                                .changed()
+                            {
+                                g.win_user_choice = true;
+                            }
+                        } else {
+                            ui.label(RichText::new("✓ Alle wichtigen Updates sind installiert.").color(GREEN));
                         }
                         if !admin {
                             ui.label(
@@ -635,9 +645,43 @@ impl App {
                                     .small(),
                             );
                         }
-                        for u in &g.win {
+                        for u in g.win.iter().filter(|u| !u.optional) {
                             // Lange Namen umbrechen statt rechts abschneiden.
                             ui.add(egui::Label::new(win_line(&u.title, &u.kb)).wrap());
+                        }
+                        if n_opt > 0 {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(format!("Optionale Updates ({n_opt})")).strong());
+                            ui.label(
+                                RichText::new(
+                                    "Treiber und Vorschau-Updates. Sie werden nur installiert, wenn du sie \
+                                     anhakst – nie automatisch.",
+                                )
+                                .weak()
+                                .small(),
+                            );
+                            let optional: Vec<(String, String)> = g
+                                .win
+                                .iter()
+                                .filter(|u| u.optional)
+                                .map(|u| (u.id.clone(), win_line(&u.title, &u.kb)))
+                                .collect();
+                            for (id, line) in optional {
+                                ui.horizontal(|ui| {
+                                    let mut on = g.win_optional.contains(&id);
+                                    let can_pick = !busy && winupdate_id_ok(&id);
+                                    if ui
+                                        .add_enabled(can_pick, egui::Checkbox::without_text(&mut on))
+                                        .changed()
+                                    {
+                                        g.win_optional.retain(|x| x != &id);
+                                        if on {
+                                            g.win_optional.push(id.clone());
+                                        }
+                                    }
+                                    ui.add(egui::Label::new(line).wrap());
+                                });
+                            }
                         }
                     }
                 });
@@ -1286,6 +1330,11 @@ fn hint(ui: &mut egui::Ui, text: &str) {
 }
 
 /// Zeile für ein Windows-Update. Die KB-Nummer nur anhängen, wenn sie nicht schon im Titel steht.
+/// Nur Updates mit gültiger ID lassen sich anhaken (ältere Suchergebnisse haben keine).
+fn winupdate_id_ok(id: &str) -> bool {
+    crate::winupdate::is_update_id(id)
+}
+
 fn win_line(title: &str, kb: &str) -> String {
     let kb = kb.trim();
     if kb.is_empty() || title.contains(kb) {

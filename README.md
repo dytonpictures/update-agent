@@ -39,7 +39,7 @@ Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlu
 | Programm-Updates (Chocolatey) | Wird automatisch erkannt. Mit `choco pin` gesperrte Pakete werden übersprungen. |
 | Keine Doppel-Updates | Kennen winget und Chocolatey dasselbe Programm (z. B. `Mozilla.Firefox` / `firefox`), aktualisiert nur Chocolatey. |
 | Microsoft 365 / Office | Erkennt Click-to-Run-Office, vergleicht mit Microsofts offiziellem Release-Feed des installierten Kanals und aktualisiert über `OfficeC2RClient.exe`. Sind Office-Programme geöffnet, fragt Office selbst nach. Auch eine bestimmte/ältere Version ist wählbar. |
-| Windows Update | Sucht, lädt und installiert Software-Updates (keine Treiber). |
+| Windows Update | Sucht, lädt und installiert die normalen Windows-Updates. **Optionale Updates** (Treiber, Vorschau-Updates) zeigt der Agent extra an; sie werden nur installiert, wenn man sie anhakt – nie automatisch. |
 | Neustart-Erkennung | Erkennt, wenn Windows auf einen Neustart wartet; optional automatischer Neustart mit 5 Minuten Vorwarnung. |
 | Wiederherstellungspunkt | Vor Windows-, Chocolatey-Updates und dem geplanten Task wird ein Systemwiederherstellungspunkt angelegt (höchstens einer pro 24 Stunden, abschaltbar). Schlägt das fehl, laufen die Updates trotzdem. |
 | Klare Fehlergründe | Schlägt ein Update fehl, steht der Grund im Tooltip, im Verlauf und im Log – bei winget die offizielle Beschreibung des Fehlercodes (z. B. „Die Anwendung wird zurzeit ausgeführt …“). Updates, die nur noch einen Neustart brauchen, zählen als erfolgreich. |
@@ -298,6 +298,7 @@ Der Agent läuft oft mit Administratorrechten. Deshalb gilt:
 - **Absturzschutz:** Fehler in Hintergrundaufgaben legen die Oberfläche nicht lahm. Abstürze werden ins Log geschrieben.
 - **Log-Rotation:** Ab 1 MB wird das Log nach `update-agent.log.1` verschoben.
 - **Windows-Updates, die eine Benutzereingabe verlangen,** werden übersprungen, damit die Installation nicht hängen bleibt.
+- **Optionale Windows-Updates** installiert nur die Oberfläche, und nur angehakte. Der Teil mit Adminrechten bekommt dafür die Update-IDs, prüft sie streng (nur GUIDs) und installiert nur, was eine frische Suche findet. Der geplante Task und `update` installieren nie optionale Updates.
 
 **Bekannte Restrisiken:**
 

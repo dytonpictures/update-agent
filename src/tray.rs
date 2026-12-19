@@ -319,7 +319,7 @@ impl Tray {
                 g.busy.clone(),
                 g.searched,
                 g.reboot_pending,
-                g.win.len(),
+                g.win_regular_count(),
                 pending,
                 g.agent_update.as_ref().map(|r| r.version.clone()),
                 g.agent_update_note.clone(),

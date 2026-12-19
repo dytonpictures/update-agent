@@ -6,10 +6,11 @@
 //!
 //! Sicherheit: Es werden nur Chocolatey-Pakete aktualisiert, die laut einer frischen
 //! Abfrage tatsächlich veraltet sind – der Befehl taugt nicht dazu, beliebige Pakete
-//! mit Adminrechten zu installieren.
+//! mit Adminrechten zu installieren. Ebenso Windows Update: optionale Updates nur mit geprüfter
+//! UpdateID, die eine frische Suche findet.
 
 use crate::apps::Installed;
-use crate::winupdate::{self, InstallSummary};
+use crate::winupdate::{self, InstallSummary, WinChoice};
 use crate::{choco, ps};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -72,14 +73,18 @@ pub fn split_spec(spec: &str) -> (&str, Option<&str>) {
 }
 
 /// Argumente für `elevated-install` bauen.
-pub fn args(choco: &[String], windows: bool, result: &Path) -> Vec<String> {
+pub fn args(choco: &[String], windows: &WinChoice, result: &Path) -> Vec<String> {
     let mut a = vec!["elevated-install".to_string()];
     for spec in choco {
         a.push("--choco".into());
         a.push(spec.clone());
     }
-    if windows {
+    if windows.regular {
         a.push("--windows".into());
+    }
+    for id in &windows.optional_ids {
+        a.push("--windows-optional".into());
+        a.push(id.clone());
     }
     a.push("--result".into());
     a.push(result.display().to_string());
@@ -87,12 +92,15 @@ pub fn args(choco: &[String], windows: bool, result: &Path) -> Vec<String> {
 }
 
 /// Wird mit Adminrechten ausgeführt und schreibt das Ergebnis nach `result`.
-pub fn run(choco_specs: &[String], windows: bool, result: &Path) -> Result<()> {
+pub fn run(choco_specs: &[String], windows: &WinChoice, result: &Path) -> Result<()> {
     if !ps::is_admin() {
         bail!("elevated-install braucht Administratorrechte");
     }
+    if let Some(bad) = windows.optional_ids.iter().find(|id| !winupdate::is_update_id(id)) {
+        bail!("Ungültige Update-ID: {bad}");
+    }
     let mut report = Report::default();
-    if !choco_specs.is_empty() || windows {
+    if !choco_specs.is_empty() || !windows.is_empty() {
         // Protokolliert wird in der Oberfläche (sie liest den Report), sonst stünde es doppelt im Log.
         report.restore = crate::restore::before_updates(&crate::store::Config::load().unwrap_or_default());
     }
@@ -124,8 +132,8 @@ pub fn run(choco_specs: &[String], windows: bool, result: &Path) -> Result<()> {
         }
     }
 
-    if windows {
-        match winupdate::install_all() {
+    if !windows.is_empty() {
+        match winupdate::install(windows) {
             Ok(s) => report.windows = Some(s),
             Err(e) => report.windows_error = Some(format!("{e:#}")),
         }
@@ -163,7 +171,10 @@ mod tests {
     fn builds_args() {
         let a = args(
             &["vlc".into(), "python=3.15.0".into()],
-            true,
+            &WinChoice {
+                regular: true,
+                optional_ids: vec!["8a6a4f4e-1c2b-4d5e-9f00-0123456789ab".into()],
+            },
             Path::new(r"C:\Temp\r.json"),
         );
         assert_eq!(
@@ -175,6 +186,8 @@ mod tests {
                 "--choco",
                 "python=3.15.0",
                 "--windows",
+                "--windows-optional",
+                "8a6a4f4e-1c2b-4d5e-9f00-0123456789ab",
                 "--result",
                 r"C:\Temp\r.json"
             ]

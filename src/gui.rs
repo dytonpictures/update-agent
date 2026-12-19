@@ -2,7 +2,7 @@
 
 use crate::apps::{self, Installed, Upgrade};
 use crate::store::{self, Config};
-use crate::winupdate::{self, WinUpdate};
+use crate::winupdate::{self, WinChoice, WinUpdate};
 use crate::{autostart, notify, ps, sys, tray};
 use eframe::egui::{self, Color32, RichText};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -75,6 +75,8 @@ pub(crate) struct Shared {
     pub win_selected: bool,
     /// „Windows-Updates mitinstallieren“ wurde vom Nutzer selbst geändert.
     pub win_user_choice: bool,
+    /// Angehakte optionale Windows-Updates (UpdateIDs). Nie vorausgewählt (#9).
+    pub win_optional: Vec<String>,
     pub log: Vec<String>,
     pub reboot_pending: bool,
     /// Ein Installer hat in dieser Sitzung einen Neustart verlangt (steht nicht immer in der Registry).
@@ -132,12 +134,13 @@ impl Shared {
             })
             .collect();
         format!(
-            "busy: {:?}\nsearched: {}  apps: {}  win: {} (ausgewählt: {})  reboot: {}\nletzte Suche: {:?}\n{}",
+            "busy: {:?}\nsearched: {}  apps: {}  win: {} (normale ausgewählt: {}, optionale: {:?})  reboot: {}\nletzte Suche: {:?}\n{}",
             self.busy,
             self.searched,
             self.apps.len(),
             self.win.len(),
             self.win_selected,
+            self.win_optional,
             self.reboot_pending,
             self.last_search,
             apps.join("\n")
@@ -220,8 +223,27 @@ impl Shared {
     }
 
     /// Offene Updates: nicht ausgeschlossene Programme + Windows-Updates.
+    /// Anstehende Updates – optionale Windows-Updates zählen nicht mit (sie sollen nicht drängen).
     pub fn pending_total(&self) -> usize {
-        self.apps.iter().filter(|r| r.pending()).count() + self.win.len()
+        self.apps.iter().filter(|r| r.pending()).count() + self.win_regular_count()
+    }
+
+    /// Zahl der normalen (nicht optionalen) Windows-Updates.
+    pub fn win_regular_count(&self) -> usize {
+        self.win.iter().filter(|u| !u.optional).count()
+    }
+
+    /// Welche Windows-Updates die aktuelle Auswahl installieren würde.
+    pub fn win_choice(&self) -> WinChoice {
+        WinChoice {
+            regular: self.win_selected && self.win_regular_count() > 0,
+            optional_ids: self
+                .win
+                .iter()
+                .filter(|u| u.optional && self.win_optional.contains(&u.id))
+                .map(|u| u.id.clone())
+                .collect(),
+        }
     }
 }
 
@@ -582,8 +604,12 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
     match result {
         Ok(ups) => {
             g.log(format!("{} gefunden", crate::text::count(ups.len(), "Windows-Update")));
-            let selected = win_selection_after_search(g.win_selected, &g.win, &ups);
-            if selected != g.win_selected || ups.is_empty() {
+            let regular = |l: &[WinUpdate]| -> Vec<WinUpdate> { l.iter().filter(|u| !u.optional).cloned().collect() };
+            let (old_regular, new_regular) = (regular(&g.win), regular(&ups));
+            let selected = win_selection_after_search(g.win_selected, &old_regular, &new_regular);
+            g.win_optional
+                .retain(|id| ups.iter().any(|u| u.optional && &u.id == id));
+            if selected != g.win_selected || new_regular.is_empty() {
                 // Neue Updates (oder keine mehr): die frühere Entscheidung des Nutzers gilt nicht mehr.
                 g.win_user_choice = false;
             }
@@ -593,6 +619,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
         Err(e) => {
             // Keine Liste von der vorigen Suche stehen lassen – sie würde sonst mitinstalliert.
             g.win.clear();
+            g.win_optional.clear();
             g.log(format!("Fehler bei Windows Update: {e:#}"));
         }
     }
@@ -855,9 +882,11 @@ fn apply_windows_result(g: &mut Shared, result: Result<winupdate::InstallSummary
                     failed += 1;
                 }
             }
-            if sum.results.iter().all(|r| r.code == 2) {
-                g.win.clear();
-            }
+            // Erfolgreich installierte aus der Liste nehmen, den Rest (auch nicht gewählte) stehen lassen.
+            g.win
+                .retain(|u| !sum.results.iter().any(|r| r.code == 2 && r.title == u.title));
+            let Shared { win, win_optional, .. } = g;
+            win_optional.retain(|id| win.iter().any(|u| &u.id == id));
         }
         Err(e) => {
             failed += 1;
@@ -872,7 +901,7 @@ fn apply_windows_result(g: &mut Shared, result: Result<winupdate::InstallSummary
 
 /// Führt die Admin-Teile (Chocolatey, Windows Update) mit EINER UAC-Abfrage aus.
 /// Gibt (erfolgreich, fehlgeschlagen) zurück.
-fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: bool) -> (usize, usize) {
+fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: &WinChoice) -> (usize, usize) {
     {
         let mut g = lock(s);
         for (i, _, _) in items {
@@ -917,7 +946,7 @@ fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: bo
                 }
             }
             if let Some((done, total)) = g.progress {
-                g.progress = Some((done + items.len() + usize::from(windows), total));
+                g.progress = Some((done + items.len() + usize::from(!windows.is_empty()), total));
             }
             g.log(format!("Chocolatey- und Windows-Updates übersprungen: {e:#}"));
         }
@@ -927,7 +956,7 @@ fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: bo
                 finish_row(&mut g, *i, up, &to, Err(NO_RESULT.into()));
                 failed += 1;
             }
-            if windows {
+            if !windows.is_empty() {
                 failed += apply_windows_result(&mut g, Err(NO_RESULT.into())).1;
             }
         }
@@ -950,7 +979,7 @@ fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: bo
                     failed += 1;
                 }
             }
-            if windows {
+            if !windows.is_empty() {
                 let result = match (report.windows, report.windows_error) {
                     (Some(sum), _) => Ok(sum),
                     (None, Some(e)) => Err(e),
@@ -1031,7 +1060,8 @@ fn notify_finished(s: &State, ok: usize, failed: usize) {
 
 /// Führt eine Liste von Zeilen aus: Benutzer-Teile direkt, Admin-Teile gesammelt
 /// mit einer UAC-Abfrage. Gibt (erfolgreich, fehlgeschlagen) zurück.
-fn run_items(s: &State, ctx: &egui::Context, admin: bool, todo: Vec<Item>, want_windows: bool) -> (usize, usize) {
+fn run_items(s: &State, ctx: &egui::Context, admin: bool, todo: Vec<Item>, windows: WinChoice) -> (usize, usize) {
+    let want_windows = !windows.is_empty();
     let (elevated, direct): (Vec<Item>, Vec<Item>) = todo
         .into_iter()
         .partition(|(_, up, _)| !admin && up.source.needs_admin());
@@ -1055,12 +1085,12 @@ fn run_items(s: &State, ctx: &egui::Context, admin: bool, todo: Vec<Item>, want_
 
     if admin && want_windows {
         set_busy(s, ctx, "Windows-Updates werden installiert (kann lange dauern) …");
-        let result = winupdate::install_all().map_err(|e| format!("{e:#}"));
+        let result = winupdate::install(&windows).map_err(|e| format!("{e:#}"));
         let (o, f) = apply_windows_result(&mut lock(s), result);
         ok += o;
         failed += f;
     } else if !elevated.is_empty() || want_windows {
-        let (o, f) = run_elevated_part(s, ctx, &elevated, want_windows && !admin);
+        let (o, f) = run_elevated_part(s, ctx, &elevated, &windows); // als Admin ist windows hier leer
         ok += o;
         failed += f;
     }
@@ -1096,8 +1126,8 @@ pub(crate) fn install_with(s: &State, ctx: &egui::Context, admin: bool, windows:
             .filter(|(_, r)| r.selected && r.pending())
             .map(|(i, r)| (i, r.up.clone(), r.target.clone()))
             .collect();
-        let want_windows = windows && g.win_selected && !g.win.is_empty();
-        g.progress = Some((0, todo.len() + usize::from(want_windows)));
+        let want_windows = if windows { g.win_choice() } else { WinChoice::default() };
+        g.progress = Some((0, todo.len() + usize::from(!want_windows.is_empty())));
         (todo, want_windows)
     };
     let (ok, failed) = run_items(s, ctx, admin, todo, want_windows);
@@ -1119,7 +1149,7 @@ pub(crate) fn install_one(s: &State, ctx: &egui::Context, admin: bool, id: &str)
     let Some(item) = found else {
         return;
     };
-    let (ok, failed) = run_items(s, ctx, admin, vec![item], false);
+    let (ok, failed) = run_items(s, ctx, admin, vec![item], WinChoice::default());
     finish_install(s, ok, failed);
 }
 
@@ -1503,6 +1533,8 @@ mod tests {
         let up = |kb: &str| winupdate::WinUpdate {
             title: format!("Update {kb}"),
             kb: kb.into(),
+            id: String::new(),
+            optional: false,
         };
         let one = || vec![up("KB1")];
         // Erste Suche: ausgewählt.
