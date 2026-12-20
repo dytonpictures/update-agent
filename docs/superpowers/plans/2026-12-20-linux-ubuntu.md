@@ -1,8 +1,11 @@
 # Update-Agent für Ubuntu – Stufe 1 (Kommandozeile) – Plan
 
 **Issue:** #16. **Branch:** `claude/linux-ubuntu`, baut auf PR #15 auf (0.4.6 bleibt davon unberührt).
-**Vorgaben des Nutzers (20.12.2026):** Ubuntu zuerst; Desktop mit Tray, Kommandozeile auch für Server;
-Quellen apt, Snap und Flatpak, wenn vorhanden; macOS nur vorbereiten (kein Apple-Entwicklerkonto).
+**Vorgaben des Nutzers (20.12.2026):** Ubuntu zuerst; reine Desktop-Anwendung mit Fenster und Tray, **keine
+eigene Serverversion**; Quellen apt, Snap und Flatpak, wenn vorhanden; macOS nur vorbereiten (kein
+Apple-Entwicklerkonto). Die Kommandozeile dieser Stufe ist die Grundlage für Stufe 2 (Oberfläche und Tray
+nutzen dieselben Funktionen) und bleibt wie unter Windows als Zusatz erhalten, wird aber nicht als
+Serverprodukt ausgebaut.
 
 ## Ziel dieser Stufe
 Eine Linux-Version derselben EXE-Codebasis, die unter Ubuntu Updates findet und installiert – zuerst als
