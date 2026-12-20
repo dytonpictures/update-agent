@@ -127,8 +127,6 @@ pub fn release_notes(version: &str) -> Option<String> {
 #[derive(Debug, Clone)]
 pub struct Downloaded {
     pub exe: PathBuf,
-    /// Erwarteter SHA256 (aus dem Release) – wird vor der Installation im geschützten Ordner erneut geprüft.
-    pub sha256: String,
 }
 
 /// Lädt die passende EXE in einen frischen Temp-Ordner und prüft sie gegen das signierte Manifest.
@@ -142,10 +140,7 @@ pub fn download(r: &Release) -> Result<Downloaded> {
     std::fs::create_dir(&dir).context("Download-Ordner konnte nicht angelegt werden")?;
     let exe = dir.join("update-agent.exe");
     match ota::download_exe(&r.manifest, &exe) {
-        Ok(entry) => Ok(Downloaded {
-            exe,
-            sha256: entry.sha256,
-        }),
+        Ok(_) => Ok(Downloaded { exe }),
         Err(e) => {
             let _ = std::fs::remove_dir_all(&dir);
             Err(e)
@@ -154,33 +149,47 @@ pub fn download(r: &Release) -> Result<Downloaded> {
 }
 
 /// Argumente für `install-verified` (ausgeführt von der installierten, geschützten Kopie).
-pub fn verified_args(from: &Path, sha256: &str, opts: &Options) -> Vec<String> {
-    let mut a = vec![
-        "install-verified".to_string(),
-        "--from".into(),
-        from.display().to_string(),
-        "--sha256".into(),
-        sha256.to_string(),
-    ];
+/// Bewusst ohne Prüfsumme: Was installiert werden darf, entscheidet allein das signierte Manifest,
+/// das der Admin-Teil selbst lädt – nie eine Angabe des Aufrufers ohne Adminrechte.
+pub fn verified_args(from: &Path, opts: &Options) -> Vec<String> {
+    let mut a = vec!["install-verified".to_string(), "--from".into(), from.display().to_string()];
     // Dieselben Optionen wie install-self (ohne den Befehlsnamen).
     a.extend(opts.to_args().into_iter().skip(1));
     a
 }
 
-/// Läuft mit Adminrechten in der INSTALLIERTEN Kopie: neue EXE in den geschützten Programmordner
-/// kopieren, dort den Hash erneut prüfen und erst dann installieren. So hilft es nichts, die Datei
-/// im Temp-Ordner zwischen Prüfung und UAC-Abfrage auszutauschen.
-pub fn install_verified(from: &Path, sha256: &str, opts: &Options) -> Result<()> {
+/// Welche Datei darf der Admin-Teil installieren? Nur eine NEUERE Version als die installierte und
+/// nur die Datei für diesen PC – Größe und SHA256 kommen aus dem signierten Manifest.
+pub fn expected_entry(m: &ota::Manifest, current: &str, native: &str) -> Result<ota::FileEntry> {
+    if !is_newer(&m.version, current) {
+        bail!(
+            "Version {} ist nicht neuer als die installierte Version {current} – Update verworfen.",
+            m.version
+        );
+    }
+    ota::pick_file(m, native)
+        .cloned()
+        .context("Für diesen PC gibt es keine passende Datei")
+}
+
+/// Läuft mit Adminrechten in der INSTALLIERTEN Kopie: lädt und prüft das signierte Manifest selbst
+/// (eingestellter Kanal), kopiert die neue EXE in den geschützten Programmordner und prüft dort Größe
+/// und SHA256 gegen das Manifest. Eine fremde Datei oder eine ältere Version wird so nie installiert,
+/// auch nicht, wenn ein Programm ohne Adminrechte die UAC-Abfrage mit eigenen Angaben auslöst.
+pub fn install_verified(from: &Path, opts: &Options) -> Result<()> {
     if !sys::running_installed() {
         bail!("install-verified nur aus der installierten Version");
     }
+    if ota::public_key().is_none() {
+        bail!(ota::NOT_CONFIGURED);
+    }
+    let manifest = ota::latest_for(channel() == Channel::Beta).context("Signiertes Manifest nicht verfügbar")?;
+    let entry = expected_entry(&manifest, installer::VERSION, ota::native_arch())?;
     let staged = sys::install_dir().join("update-agent.new.exe");
     let _ = std::fs::remove_file(&staged);
     std::fs::copy(from, &staged).context("Neue Version konnte nicht bereitgestellt werden")?;
     let result = (|| -> Result<()> {
-        if !ota::file_sha256(&staged)?.eq_ignore_ascii_case(sha256) {
-            bail!("Die neue Version ist beschädigt oder verändert – Update verworfen.");
-        }
+        ota::check_file(&staged, &entry)?;
         installer::install_from(&staged, opts).map(|_| ())
     })();
     let _ = std::fs::remove_file(&staged);
@@ -197,7 +206,7 @@ pub fn install(d: &Downloaded) -> Result<()> {
         skip_user: true,
         ..Options::current()
     };
-    let result = installer::run_elevated_exe(&sys::installed_exe(), &verified_args(&d.exe, &d.sha256, &opts));
+    let result = installer::run_elevated_exe(&sys::installed_exe(), &verified_args(&d.exe, &opts));
     if let Some(dir) = d.exe.parent() {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -239,15 +248,12 @@ mod tests {
             skip_user: true,
             stop_running: true,
         };
-        let h = "c".repeat(64);
         assert_eq!(
-            verified_args(Path::new(r"C:\Temp\x y\update-agent.exe"), &h, &opts),
+            verified_args(Path::new(r"C:\Temp\x y\update-agent.exe"), &opts),
             vec![
                 "install-verified".to_string(),
                 "--from".into(),
                 r"C:\Temp\x y\update-agent.exe".into(),
-                "--sha256".into(),
-                h.clone(),
                 "--autostart".into(),
                 "--no-start-menu".into(),
                 "--keep-pid".into(),
@@ -268,6 +274,30 @@ mod tests {
         assert_eq!(classify(m("0.4.1"), "0.5.0"), Check::UpToDate);
         assert_eq!(classify(m("0.5.0"), "0.5.0"), Check::UpToDate);
         assert!(matches!(classify(m("0.5.1"), "0.5.0"), Check::Available(r) if r.version == "0.5.1"));
+    }
+
+    #[test]
+    fn admin_part_only_installs_newer_signed_file_for_this_pc() {
+        let entry = |arch: &str| ota::FileEntry {
+            arch: arch.into(),
+            file: format!("update-agent-{arch}.exe"),
+            sha256: "a".repeat(64),
+            size: 7,
+        };
+        let m = |v: &str| ota::Manifest {
+            product: ota::PRODUCT.into(),
+            version: v.into(),
+            notes: String::new(),
+            files: vec![entry("x64")],
+        };
+        // Angriff: gleiche oder ältere (verwundbare) Version unterschieben.
+        assert!(expected_entry(&m("0.4.6"), "0.4.6", "x64").is_err());
+        assert!(expected_entry(&m("0.4.0"), "0.4.6", "x64").is_err());
+        // Neuere Version: Größe und Prüfsumme kommen aus dem Manifest.
+        assert_eq!(expected_entry(&m("0.4.7"), "0.4.6", "x64").unwrap(), entry("x64"));
+        // ARM64 nimmt notfalls x64; eine unbekannte Architektur bekommt nichts.
+        assert_eq!(expected_entry(&m("0.4.7"), "0.4.6", "arm64").unwrap(), entry("x64"));
+        assert!(expected_entry(&m("0.4.7"), "0.4.6", "x86").is_err());
     }
 
     #[test]
