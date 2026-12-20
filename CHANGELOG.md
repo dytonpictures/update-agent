@@ -4,24 +4,33 @@ Jede Version hat hier einen Abschnitt `## <Version>`. Beim Release (Tag `vX.Y.Z`
 genau diesen Abschnitt als Release-Notizen – der Agent zeigt ihn nach dem Update unter „Was ist neu?“.
 Fehlt der Abschnitt, bricht das Release ab.
 
+Aufbau für Nutzer (einfache Sprache, ohne Emojis – die kann das Fenster unter „Was ist neu?“ nicht anzeigen):
+`### Neu`, `### Verbessert`, `### Behoben`, `### Geplant (noch nicht in dieser Version)`. Jeder Punkt sagt,
+was sich für dich ändert.
+
 ## 0.4.6
 
-### Neu: Vorabversionen testen (Beta)
-- Unter *Einstellungen → Allgemein → Update-Agent selbst* lässt sich **„Vorabversionen testen (Beta)“** einschalten. Dann bekommt dieser PC neue Versionen, bevor sie für alle freigegeben sind. Beim Umschalten fragt Windows nach Administratorrechten.
-- Wenn in einer Vorabversion etwas nicht klappt, bitte über *Einstellungen → Info → Fehlerbericht erstellen* melden. Der Bericht nennt dann auch „Beta“.
-- Neue Versionen erscheinen ab jetzt zuerst als Vorabversion und gehen erst nach dem Testen an alle PCs.
+### Neu
+- **Vorabversionen testen (Beta):** Wer neue Versionen vor allen anderen ausprobieren möchte, hakt unter *Einstellungen → Allgemein → Update-Agent selbst* „Vorabversionen testen (Beta)“ an. Windows fragt dabei nach Administratorrechten. Ohne Häkchen bekommst du wie bisher nur Versionen, die fertig getestet sind.
+- **Fehler mit einem Klick melden:** Unter *Einstellungen → Info → Fehlerbericht erstellen* stellt der Agent alles zusammen, was beim Beheben hilft. Name, PC-Name und Benutzerordner werden vorher entfernt. Du siehst den Text, kannst ihn ändern und schickst ihn selbst auf GitHub ab – ohne deinen Klick wird nichts gesendet.
+- **Hinweis bei Fehlern:** Geht etwas schief (Absturz, Suche oder Update fehlgeschlagen), zeigt das Fenster „Es ist ein Fehler passiert“ und bietet „Fehler melden …“ an.
 
-### Neu: Fehler melden
-- **„Fehlerbericht erstellen“** unter *Einstellungen → Info*: Der Agent stellt einen Bericht zusammen (Version, Windows-Version, fehlgeschlagene Updates, letzte Log-Zeilen). Benutzername, PC-Name und Benutzerordner sind durch Platzhalter ersetzt. Du siehst den Text vorher und kannst ihn ändern; dann öffnet sich eine vorausgefüllte Meldung auf GitHub. Abgeschickt wird sie erst dort, von dir.
-- **Fehler werden erkannt:** Nach einem Absturz, einer fehlgeschlagenen Suche oder fehlgeschlagenen Updates zeigt das Fenster „Es ist ein Fehler passiert“ mit „Fehler melden …“ und „Nicht melden“. Ohne Klick wird nichts gesendet.
-- Jeder Bericht trägt eine **anonyme Kennung** (eine Zufallsnummer). Sie zeigt nur, welche Berichte vom selben PC kommen – nicht, wer du bist. Sie lässt sich zurücksetzen.
+### Verbessert
+- **Akku hält länger:** Das Fenster verbraucht während einer Suche deutlich weniger Strom. Im Akkubetrieb sucht der Agent im Hintergrund nicht mehr, sondern wartet, bis das Netzteil wieder dran ist.
+- **Optionale Windows-Updates** (Treiber, Vorschau-Updates) stehen jetzt in einer eigenen Liste. Sie sind nicht angehakt – du entscheidest selbst, ob sie installiert werden.
+- **Ruhiger Start:** Nach der Installation und nach einem Update startet der Agent still im Infobereich und sagt per Benachrichtigung Bescheid, statt das Fenster zu öffnen.
+- **Erkennbar im Task-Manager:** Dort und im Explorer steht jetzt „Update-Agent“ mit Version statt nur „update-agent.exe“.
+- **Sicherer verteilen:** Neue Versionen gehen erst an alle, wenn sie als Vorabversion getestet wurden.
 
 ### Behoben
-- **Optionale Windows-Updates** (Treiber, Vorschau-Updates) fehlten in der Liste, und als optional markierte Updates wurden ungefragt mitinstalliert. Jetzt stehen sie extra unter „Optionale Updates“, sind nicht vorausgewählt und werden nur installiert, wenn du sie anhakst. Automatische Updates installieren sie nie.
-- **Häkchen wurden nicht beachtet:** „Alle Updates installieren“ im Infobereich hat abgewählte Programme und „Windows-Updates mitinstallieren“ wieder angehakt. Jetzt gilt, was du angehakt hast.
-- **Hoher Stromverbrauch im Akkubetrieb:** Das Lade-Symbol hat das Fenster ununterbrochen neu gezeichnet, auch während einer langen Windows-Update-Suche. Jetzt nur noch 4-mal pro Sekunde. Die Suche im Hintergrund wartet im Akkubetrieb, bis das Netzteil wieder dran ist.
-- **Das Fenster ging von selbst auf:** Nach der Installation und nach einem Update startet der Agent jetzt nur im Infobereich, eine Benachrichtigung sagt Bescheid. Das Fenster öffnet sich, wenn du den Agenten selbst startest oder auf das Symbol klickst.
-- **Task-Manager und Explorer** zeigen jetzt „Update-Agent“ mit Herausgeber und Version statt nur `update-agent.exe`.
+- Optionale Windows-Updates wurden teils ungefragt mitinstalliert.
+- „Alle Updates installieren“ im Infobereich hat Programme wieder angehakt, die du abgewählt hattest.
+- Das Fenster ging nach der Installation oder einem Update von selbst auf.
+
+### Geplant (noch nicht in dieser Version)
+- Menü links zum Einklappen, damit mehr Platz für die Update-Liste bleibt.
+- Update-Agent für Linux (Ubuntu) mit Fenster und Symbol im Infobereich.
+- Übersicht über mehrere PCs an einer Stelle (Serverversion).
 
 ## 0.4.5
 

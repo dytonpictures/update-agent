@@ -1225,7 +1225,14 @@ impl App {
                 .id_salt("release_notes")
                 .max_height(220.0)
                 .show(ui, |ui| {
-                    ui.label(notes);
+                    for (heading, line) in notes_lines(notes) {
+                        if heading {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(line).strong());
+                        } else if !line.is_empty() {
+                            ui.label(line);
+                        }
+                    }
                 });
         }
     }
@@ -1460,6 +1467,25 @@ fn log_view(ui: &mut egui::Ui, lines: &[String]) {
         });
 }
 
+/// Release-Notizen (Markdown aus CHANGELOG.md) lesbar machen: `### Neu` → Überschrift,
+/// `- Punkt` → `• Punkt`, Sternchen und Backticks weg. Gibt (Überschrift?, Text) je Zeile zurück.
+fn notes_lines(notes: &str) -> Vec<(bool, String)> {
+    notes
+        .lines()
+        .map(|l| {
+            let l = l.trim();
+            let clean = |t: &str| t.replace("**", "").replace(['*', '`'], "");
+            if let Some(h) = l.strip_prefix("### ").or_else(|| l.strip_prefix("## ")) {
+                (true, clean(h))
+            } else if let Some(item) = l.strip_prefix("- ") {
+                (false, format!("•  {}", clean(item)))
+            } else {
+                (false, clean(l))
+            }
+        })
+        .collect()
+}
+
 fn page_title(ui: &mut egui::Ui, title: &str) {
     ui.add_space(8.0);
     ui.heading(title);
@@ -1495,6 +1521,15 @@ fn win_line(title: &str, kb: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn release_notes_are_readable() {
+        let lines = super::notes_lines("### Neu\n- **Beta:** unter *Info* `kanal.txt`\n\nText");
+        assert_eq!(lines[0], (true, "Neu".to_string()));
+        assert_eq!(lines[1], (false, "•  Beta: unter Info kanal.txt".to_string()));
+        assert_eq!(lines[2], (false, String::new()));
+        assert_eq!(lines[3], (false, "Text".to_string()));
+    }
+
     #[test]
     fn win_line_shows_kb_only_once() {
         assert_eq!(
