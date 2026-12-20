@@ -72,6 +72,49 @@ pub fn split_spec(spec: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Gewünschte Chocolatey-Version: nur Ziffern, Buchstaben, `.`, `+`, `-` und nicht mit `-` am Anfang
+/// (sonst käme sie bei choco als Option an).
+pub fn is_safe_version(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 64
+        && !v.starts_with('-')
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
+}
+
+/// Name der Ergebnisdatei, wie die Oberfläche ihn anlegt: `update-agent-<pid>-<zahl>.json`.
+/// Der Admin-Teil legt keine Datei unter einem anderen Namen an.
+pub fn is_result_name(name: &str) -> bool {
+    name.strip_prefix("update-agent-")
+        .and_then(|r| r.strip_suffix(".json"))
+        .is_some_and(|mid| {
+            let mut parts = mid.split('-');
+            let digits = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+            digits(parts.next()) && digits(parts.next()) && parts.next().is_none()
+        })
+}
+
+/// Ergebnispfad prüfen: richtiger Dateiname, absoluter Pfad und kein Ordner auf dem Weg ist eine
+/// Verknüpfung (Junction/Symlink) – sonst ließe sich die Datei z. B. nach System32 umlenken.
+fn check_result_path(path: &Path) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let name_ok = path.file_name().and_then(|n| n.to_str()).is_some_and(is_result_name);
+    if !name_ok || !path.is_absolute() {
+        bail!("Ungültige Ergebnisdatei: {}", path.display());
+    }
+    for dir in path.ancestors().skip(1) {
+        if dir.parent().is_none() {
+            break; // Laufwerk selbst
+        }
+        let meta = std::fs::symlink_metadata(dir).with_context(|| format!("{} nicht lesbar", dir.display()))?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            bail!("Ergebnisdatei liegt hinter einer Verknüpfung: {}", dir.display());
+        }
+    }
+    Ok(())
+}
+
 /// Argumente für `elevated-install` bauen.
 pub fn args(choco: &[String], windows: &WinChoice, result: &Path) -> Vec<String> {
     let mut a = vec!["elevated-install".to_string()];
@@ -96,8 +139,15 @@ pub fn run(choco_specs: &[String], windows: &WinChoice, result: &Path) -> Result
     if !ps::is_admin() {
         bail!("elevated-install braucht Administratorrechte");
     }
+    check_result_path(result)?;
     if let Some(bad) = windows.optional_ids.iter().find(|id| !winupdate::is_update_id(id)) {
         bail!("Ungültige Update-ID: {bad}");
+    }
+    if let Some(bad) = choco_specs
+        .iter()
+        .find(|s| split_spec(s).1.is_some_and(|v| !is_safe_version(v)))
+    {
+        bail!("Ungültige Paketversion: {bad}");
     }
     let mut report = Report::default();
     if !choco_specs.is_empty() || !windows.is_empty() {
@@ -192,6 +242,51 @@ mod tests {
                 r"C:\Temp\r.json"
             ]
         );
+    }
+
+    #[test]
+    fn only_plain_versions_reach_choco() {
+        assert!(is_safe_version("3.15.0"));
+        assert!(is_safe_version("1.2.3-beta+4"));
+        assert!(!is_safe_version("--source=https://evil.example"));
+        assert!(!is_safe_version("-1"));
+        assert!(!is_safe_version("1.0 --force"));
+        assert!(!is_safe_version(""));
+    }
+
+    #[test]
+    fn result_file_only_under_expected_name() {
+        assert!(is_result_name("update-agent-1234-1734700000000000000.json"));
+        assert!(!is_result_name("update-agent-1234.json"));
+        assert!(!is_result_name("evil.dll"));
+        assert!(!is_result_name("update-agent-1-2-3.json"));
+        assert!(!is_result_name("update-agent-x-2.json"));
+        // Echter Temp-Ordner: erlaubt; anderer Name oder relativer Pfad: abgelehnt.
+        let tmp = std::env::temp_dir();
+        assert!(check_result_path(&tmp.join("update-agent-1-2.json")).is_ok());
+        assert!(check_result_path(&tmp.join("system.ini")).is_err());
+        assert!(check_result_path(Path::new("update-agent-1-2.json")).is_err());
+    }
+
+    #[test]
+    fn result_file_never_behind_a_junction() {
+        let base = std::env::temp_dir().join(format!("update-agent-test-junction-{}", std::process::id()));
+        let (real, link) = (base.join("real"), base.join("link"));
+        std::fs::create_dir_all(&real).unwrap();
+        // Junctions brauchen keine Adminrechte – genau das könnte ein Angreifer im eigenen Temp-Ordner tun.
+        let ok = std::process::Command::new(crate::sys::system_tool("cmd.exe"))
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&real)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "Junction konnte nicht angelegt werden");
+        assert!(check_result_path(&real.join("update-agent-1-2.json")).is_ok());
+        assert!(check_result_path(&link.join("update-agent-1-2.json")).is_err());
+        std::fs::remove_dir(&link).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
