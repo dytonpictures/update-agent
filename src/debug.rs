@@ -54,6 +54,9 @@ pub fn trace(msg: impl FnOnce() -> String) {
         ring.push_back(line.clone());
     }
     let path = log_path();
+    if !crate::sys::safe_to_write(&path) || !crate::sys::safe_to_write(&path.with_extension("log.1")) {
+        return;
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

@@ -8,6 +8,22 @@ Aufbau für Nutzer (einfache Sprache, ohne Emojis – die kann das Fenster unter
 `### Neu`, `### Verbessert`, `### Behoben`, `### Geplant (noch nicht in dieser Version)`. Jeder Punkt sagt,
 was sich für dich ändert.
 
+## 0.4.7
+
+Diese Version schließt Sicherheitslücken. Bitte installiere sie bald. Neue Funktionen gibt es keine.
+
+### Behoben
+- **Selbst-Update sicherer:** Ein schädliches Programm auf dem PC hätte die Abfrage nach Administratorrechten im Namen des Update-Agents auslösen und dabei eine fremde Datei als neue Version unterschieben können. Jetzt prüft der Update-Agent selbst, dass die neue Version von uns signiert und neuer als die installierte ist.
+- **Automatische Updates sicherer:** Bei den automatischen Updates mit Administratorrechten startet der Update-Agent winget jetzt nur noch aus einem geschützten Windows-Ordner. Vorher hätte ein Programm ohne Administratorrechte winget austauschen können.
+- **Keine fremden Dateien mehr verändern:** Mit Administratorrechten schreibt der Update-Agent sein Protokoll und seine Hinweise nur noch in seinen eigenen Ordner. Über eine umgelenkte Ordner-Verknüpfung ließ sich das vorher auf andere Dateien umbiegen.
+- **Chocolatey sicherer:** Für Chocolatey-Updates nimmt der Update-Agent nur noch gültige Versionsnummern an.
+- **Fehlerbericht:** Enthielt der Bericht bestimmte Sonderzeichen (zum Beispiel ein „İ“), wurden dein Name und dein Benutzerordner nicht entfernt. Das ist behoben. Außerdem wird jetzt auch der Name deines Netzwerks oder deiner Firma (Domäne) entfernt.
+
+### Geplant (noch nicht in dieser Version)
+- Weitere Sicherheitsprüfungen, zum Beispiel für den Chocolatey-Ordner.
+- Menü links zum Einklappen, damit mehr Platz für die Update-Liste bleibt.
+- Update-Agent für Linux (Ubuntu) mit Fenster und Symbol im Infobereich.
+
 ## 0.4.6
 
 ### Neu

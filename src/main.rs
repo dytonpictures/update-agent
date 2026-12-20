@@ -161,8 +161,6 @@ enum Cmd {
         #[arg(long)]
         from: std::path::PathBuf,
         #[arg(long)]
-        sha256: String,
-        #[arg(long)]
         autostart: bool,
         #[arg(long)]
         no_start_menu: bool,
@@ -451,7 +449,6 @@ fn run(cli: Cli) -> Result<bool> {
         }
         Cmd::InstallVerified {
             from,
-            sha256,
             autostart,
             no_start_menu,
             no_desktop,
@@ -467,7 +464,7 @@ fn run(cli: Cli) -> Result<bool> {
                 skip_user,
                 stop_running: true,
             };
-            let result = selfupdate::install_verified(&from, &sha256, &opts);
+            let result = selfupdate::install_verified(&from, &opts);
             match &result {
                 // VERSION wäre hier die alte, prüfende Kopie – die neue meldet sich beim ersten Start selbst.
                 Ok(()) => log(&format!(
