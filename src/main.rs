@@ -179,6 +179,12 @@ enum Cmd {
         #[arg(long)]
         check: bool,
     },
+    /// Update-Kanal des Agenten anzeigen oder ändern: stable (Standard) oder beta (auch Vorabversionen)
+    Channel {
+        /// Neuer Kanal (ändern braucht Administratorrechte)
+        #[arg(value_parser = ["stable", "beta"])]
+        kanal: Option<String>,
+    },
     /// (intern) Admin-Teile einer Installation aus der Oberfläche ausführen
     /// Signierschlüssel für Agent-Updates erzeugen (einmalig, auf dem eigenen PC)
     #[command(hide = true)]
@@ -473,6 +479,19 @@ fn run(cli: Cli) -> Result<bool> {
             result.map(|_| true)
         }
         Cmd::SelfUpdate { check } => self_update(check),
+        Cmd::Channel { kanal } => {
+            use selfupdate::Channel;
+            if let Some(k) = kanal {
+                let c = if k == "beta" { Channel::Beta } else { Channel::Stable };
+                selfupdate::set_channel(c)?;
+                log(&format!("Update-Kanal: {k}"));
+            }
+            match selfupdate::channel() {
+                Channel::Beta => println!("Update-Kanal: beta (auch Vorabversionen)"),
+                Channel::Stable => println!("Update-Kanal: stable (nur freigegebene Versionen)"),
+            }
+            Ok(true)
+        }
         Cmd::TestNotification => {
             notify::test()?;
             println!("Testbenachrichtigung gesendet.");
@@ -820,7 +839,7 @@ fn unattended_agent_update_allowed(cfg: &Config, admin: bool, quiet: bool) -> bo
 /// Gibt die installierte Version zurück; Fehler landen nur im Log.
 fn self_update_unattended() -> Option<String> {
     let result = (|| -> Result<Option<String>> {
-        let m = ota::latest()?;
+        let m = ota::latest_for(selfupdate::channel() == selfupdate::Channel::Beta)?;
         if !selfupdate::is_newer(&m.version, installer::VERSION) {
             return Ok(None);
         }

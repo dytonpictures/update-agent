@@ -127,6 +127,7 @@ Danach hält sich der Agent selbst aktuell (siehe [Selbst-Update](#selbst-update
 - **Mit automatischen Updates** (geplanter Task) installiert der nächste Lauf die neue Version selbst, ohne Rückfrage – abschaltbar unter *Einstellungen → Update-Agent selbst* (`disable_agent_auto_update`). Die Oberfläche startet sich danach von allein neu, sobald nichts mehr läuft.
 - **Ohne Task:** Hinweis „Update-Agent X ist bereit“ mit „Jetzt installieren“ (Windows fragt nach Administratorrechten) oder `update-agent self-update`.
 - Ein Build ohne eingebauten Schlüssel meldet „Agent-Updates sind in diesem Build nicht eingerichtet“ und installiert nie etwas.
+- **Beta (Vorabversionen testen):** Unter *Einstellungen → Allgemein → Update-Agent selbst* oder mit `update-agent channel beta` (bzw. `stable`). Dann bekommt der PC auch Vorabversionen, bevor sie für alle freigegeben sind – Probleme bitte über „Fehlerbericht erstellen“ melden (der Bericht nennt „Beta“). Die Einstellung liegt im geschützten Programmordner (`kanal.txt`), Ändern fragt deshalb nach Administratorrechten. Die Liste der Releases kommt von der öffentlichen GitHub-API; Signatur, Prüfsumme und „nur höhere Version“ gelten genauso. Zurück auf „stable“: Der PC bleibt auf seiner Version, bis eine freigegebene Version sie überholt.
 
 > Hinweis: Auf PCs mit aktivem **Smart App Control** wird die (noch unsignierte) EXE blockiert – siehe [Smart App Control & Signierung](#smart-app-control--signierung).
 

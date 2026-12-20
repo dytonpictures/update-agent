@@ -111,6 +111,8 @@ pub(crate) struct Shared {
     pub release_notes: Option<String>,
     /// Läuft gerade eine Agent-Update-Prüfung (eigener Thread, blockiert keine Installation)?
     agent_checking: bool,
+    /// Bekommt dieser PC auch Vorabversionen des Agenten (Beta-Kanal, #18)?
+    pub beta: bool,
 }
 
 impl Shared {
@@ -411,6 +413,7 @@ impl App {
         };
         lock(&app.s).hwnd = app.hwnd;
         lock(&app.s).problem = crate::report::pending_problem();
+        lock(&app.s).beta = crate::selfupdate::channel() == crate::selfupdate::Channel::Beta;
 
         // Ohne Fenster-Handle könnten wir das Fenster nicht zurückholen – dann kein Tray.
         if app.hwnd != 0 {

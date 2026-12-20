@@ -6,6 +6,10 @@ Fehlt der Abschnitt, bricht das Release ab.
 
 ## 0.4.6
 
+### Neu: Vorabversionen testen (Beta)
+- Unter *Einstellungen → Allgemein → Update-Agent selbst* lässt sich **„Vorabversionen testen (Beta)“** einschalten. Dann bekommt dieser PC neue Versionen, bevor sie für alle freigegeben sind. Wenn etwas nicht klappt, bitte über „Fehlerbericht erstellen“ melden.
+- Neue Versionen erscheinen zuerst als Vorabversion und gehen erst nach dem Testen an alle PCs.
+
 ### Neu: Fehler melden
 - **„Fehler melden“** unter *Einstellungen → Info*: Der Agent stellt einen Bericht zusammen (Version, Windows-Version, fehlgeschlagene Updates, letzte Log-Zeilen). Benutzername, PC-Name und Benutzerordner sind durch Platzhalter ersetzt. Du siehst den Text vorher und kannst ihn ändern; dann öffnet sich eine vorausgefüllte Meldung auf GitHub. Abgeschickt wird sie erst dort, von dir.
 - **Fehler werden erkannt:** Nach einem Absturz, einer fehlgeschlagenen Suche oder fehlgeschlagenen Updates zeigt das Fenster „Es ist ein Fehler passiert“ mit „Fehler melden …“ und „Nicht melden“. Ohne Klick wird nichts gesendet.

@@ -35,6 +35,8 @@ struct Actions {
     update_agent: bool,
     /// Geplanten Task einrichten/ändern oder entfernen
     schedule: Option<ScheduleChange>,
+    /// Update-Kanal ändern: `true` = Beta (auch Vorabversionen)
+    channel: Option<bool>,
 }
 
 enum ScheduleChange {
@@ -544,7 +546,10 @@ impl App {
             });
         }
         if let Some(prev) = g.updated_from.clone() {
-            let text = format!("Update-Agent wurde von {prev} auf {} aktualisiert.", installer::VERSION);
+            let mut text = format!("Update-Agent wurde von {prev} auf {} aktualisiert.", installer::VERSION);
+            if g.beta {
+                text.push_str(" Du testest eine Vorabversion – wenn etwas nicht klappt, melde es bitte.");
+            }
             let (mut info, mut ok) = (false, false);
             banner(ui, &text, |ui| {
                 if g.release_notes.is_some() {
@@ -835,6 +840,22 @@ impl App {
                 "Neue Versionen werden bei den automatischen Updates installiert, ohne Rückfrage. \
                  Es wird nur installiert, was nachweislich vom Hersteller stammt (signiert).",
             );
+            let mut beta = g.beta;
+            let r = ui
+                .add_enabled(
+                    !busy && self.running_installed,
+                    egui::Checkbox::new(&mut beta, "Vorabversionen testen (Beta)"),
+                )
+                .on_hover_text("Windows fragt dabei nach Administratorrechten.")
+                .on_disabled_hover_text("Nur für die installierte Version");
+            if r.changed() {
+                acts.channel = Some(beta);
+            }
+            hint(
+                ui,
+                "Du bekommst neue Versionen, bevor sie für alle freigegeben sind. \
+                 Wenn etwas nicht klappt, melde es bitte über „Info → Fehlerbericht erstellen“.",
+            );
         });
 
         section(ui, "Paketquellen", |ui| {
@@ -1049,7 +1070,11 @@ impl App {
             .spacing([16.0, 8.0])
             .show(ui, |ui| {
                 ui.label(RichText::new("Version").weak());
-                ui.label(installer::VERSION);
+                if g.beta {
+                    ui.label(format!("{} (Beta – Vorabversionen)", installer::VERSION));
+                } else {
+                    ui.label(installer::VERSION);
+                }
                 ui.end_row();
 
                 ui.label(RichText::new("Agent-Update").weak());
@@ -1300,6 +1325,37 @@ impl App {
                     .store(SCHED_UNKNOWN, std::sync::atomic::Ordering::SeqCst);
                 ctx2.request_repaint();
             }
+        }
+        if let Some(beta) = acts.channel {
+            start_job(&self.s, ctx, admin, move |s, ctx, admin| {
+                lock(s).busy = Some(crate::text::confirm_uac("Einstellung wird gespeichert"));
+                ctx.request_repaint();
+                let channel = if beta {
+                    crate::selfupdate::Channel::Beta
+                } else {
+                    crate::selfupdate::Channel::Stable
+                };
+                let result = if admin {
+                    crate::selfupdate::set_channel(channel)
+                } else {
+                    let arg = if beta { "beta" } else { "stable" };
+                    match installer::run_elevated(&["channel".to_string(), arg.to_string()]) {
+                        Ok(0) => Ok(()),
+                        Ok(code) => Err(anyhow::anyhow!("Fehlercode {code} – Details in der Logdatei")),
+                        Err(e) => Err(e),
+                    }
+                };
+                let mut g = lock(s);
+                // Was wirklich gilt, steht in der Datei im Programmordner.
+                g.beta = crate::selfupdate::channel() == crate::selfupdate::Channel::Beta;
+                g.log(match result {
+                    Ok(()) if beta => "Beta eingeschaltet: Du bekommst jetzt auch Vorabversionen.".to_string(),
+                    Ok(()) => "Beta ausgeschaltet: Ab jetzt nur noch freigegebene Versionen.".to_string(),
+                    Err(e) => format!("Einstellung nicht geändert: {e:#}"),
+                });
+                drop(g);
+                ctx.request_repaint();
+            });
         }
         if acts.update_agent {
             start_job(&self.s, ctx, admin, crate::gui::update_agent);

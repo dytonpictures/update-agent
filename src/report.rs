@@ -254,7 +254,10 @@ fn log_tail() -> Vec<String> {
 /// Bericht aus dem aktuellen Zustand zusammenstellen.
 pub fn collect(failures: Vec<String>) -> String {
     let facts = Facts {
-        version: crate::VERSION.to_string(),
+        version: match crate::selfupdate::channel() {
+            crate::selfupdate::Channel::Beta => format!("{} (Beta)", crate::VERSION),
+            crate::selfupdate::Channel::Stable => crate::VERSION.to_string(),
+        },
         windows: crate::sys::windows_version(),
         arch: crate::ota::native_arch().to_string(),
         id: anon_id(),
