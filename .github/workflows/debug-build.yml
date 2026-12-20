@@ -20,7 +20,7 @@ jobs:
       CARGO_PROFILE_RELEASE_DEBUG: "true"
       CARGO_PROFILE_RELEASE_STRIP: "none"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
