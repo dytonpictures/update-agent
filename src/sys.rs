@@ -264,6 +264,16 @@ extern "system" {
     fn FreeSid(sid: *mut c_void) -> *mut c_void;
     fn RegOpenKeyExW(key: isize, sub_key: *const u16, options: u32, sam: u32, out: *mut isize) -> i32;
     fn RegCloseKey(key: isize) -> i32;
+    fn RegEnumKeyExW(
+        key: isize,
+        index: u32,
+        name: *mut u16,
+        name_len: *mut u32,
+        reserved: *mut u32,
+        class: *mut u16,
+        class_len: *mut u32,
+        last_write: *mut u64,
+    ) -> i32;
     fn RegGetValueW(
         key: isize,
         sub_key: *const u16,
@@ -382,6 +392,50 @@ pub fn hklm_key_exists(sub_key: &str) -> bool {
         RegCloseKey(key);
     }
     true
+}
+
+/// Namen der Unterschlüssel unter `HKEY_LOCAL_MACHINE` (64-Bit-Ansicht); leer, wenn es ihn nicht gibt.
+pub fn hklm_subkeys(sub_key: &str) -> Vec<String> {
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;
+    const KEY_READ: u32 = 0x2_0019;
+    const KEY_WOW64_64KEY: u32 = 0x0100;
+    let name: Vec<u16> = sub_key.encode_utf16().chain(Some(0)).collect();
+    let mut key = 0isize;
+    let mut names = Vec::new();
+    unsafe {
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            name.as_ptr(),
+            0,
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut key,
+        ) != 0
+        {
+            return names;
+        }
+        // Schlüsselnamen sind höchstens 255 Zeichen lang.
+        let mut buf = [0u16; 256];
+        for index in 0.. {
+            let mut len = buf.len() as u32;
+            let rc = RegEnumKeyExW(
+                key,
+                index,
+                buf.as_mut_ptr(),
+                &mut len,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+            // 0 = weiterer Eintrag; ERROR_NO_MORE_ITEMS (259) oder ein Fehler beendet die Liste.
+            if rc != 0 {
+                break;
+            }
+            names.push(String::from_utf16_lossy(&buf[..len as usize]));
+        }
+        RegCloseKey(key);
+    }
+    names
 }
 
 #[repr(C)]

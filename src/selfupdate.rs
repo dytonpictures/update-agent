@@ -152,7 +152,11 @@ pub fn download(r: &Release) -> Result<Downloaded> {
 /// Bewusst ohne Prüfsumme: Was installiert werden darf, entscheidet allein das signierte Manifest,
 /// das der Admin-Teil selbst lädt – nie eine Angabe des Aufrufers ohne Adminrechte.
 pub fn verified_args(from: &Path, opts: &Options) -> Vec<String> {
-    let mut a = vec!["install-verified".to_string(), "--from".into(), from.display().to_string()];
+    let mut a = vec![
+        "install-verified".to_string(),
+        "--from".into(),
+        from.display().to_string(),
+    ];
     // Dieselben Optionen wie install-self (ohne den Befehlsnamen).
     a.extend(opts.to_args().into_iter().skip(1));
     a

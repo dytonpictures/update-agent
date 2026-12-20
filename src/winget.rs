@@ -21,9 +21,53 @@ const UPGRADE_ARGS: [&str; 5] = [
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
-/// winget liegt als App-Alias im lokalen App-Ordner des Benutzers.
-/// Der Pfad wird über die Windows-API ermittelt, nicht über PATH.
+/// Paketliste von Windows (nur von Administratoren beschreibbar).
+const PACKAGES_KEY: &str =
+    r"SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\PackageRepository\Packages";
+/// Herausgeber-Kennung von Microsoft im Paketnamen.
+const PUBLISHER_ID: &str = "8wekyb3d8bbwe";
+
+/// Neuestes App-Installer-Paket (enthält winget.exe) für die Architektur: Name der Form
+/// `Microsoft.DesktopAppInstaller_<Version>_<Architektur>__8wekyb3d8bbwe`. Sprach-/Bündelpakete
+/// (`neutral`) und Namen mit fremden Zeichen zählen nicht – der Name wird Teil eines Pfads.
+pub fn pick_package(names: &[String], arch: &str) -> Option<String> {
+    names
+        .iter()
+        .filter_map(|n| {
+            let rest = n.strip_prefix("Microsoft.DesktopAppInstaller_")?;
+            let rest = rest.strip_suffix(&format!("__{PUBLISHER_ID}"))?;
+            let (version, a) = rest.split_once('_')?;
+            let ok = a == arch && !version.is_empty() && version.chars().all(|c| c.is_ascii_digit() || c == '.');
+            ok.then(|| (version.to_string(), n.clone()))
+        })
+        .max_by(|(a, _), (b, _)| crate::apps::compare_versions(a, b))
+        .map(|(_, n)| n)
+}
+
+/// winget im geschützten Paketordner `Program Files\WindowsApps` – für Läufe mit Adminrechten.
+fn protected_exe() -> Result<PathBuf> {
+    let names = sys::hklm_subkeys(PACKAGES_KEY);
+    let native = crate::ota::native_arch();
+    let package = pick_package(&names, native)
+        .or_else(|| (native == "arm64").then(|| pick_package(&names, "x64")).flatten())
+        .context("winget (App Installer) ist für alle Benutzer nicht installiert")?;
+    let p = sys::program_files()
+        .join("WindowsApps")
+        .join(package)
+        .join("winget.exe");
+    if !p.is_file() {
+        anyhow::bail!("winget nicht gefunden: {}", p.display());
+    }
+    Ok(p)
+}
+
+/// Ohne Adminrechte: der App-Alias im lokalen App-Ordner des Benutzers (Pfad über die Windows-API,
+/// nicht über PATH). MIT Adminrechten nie von dort – den Alias kann jedes Programm des Benutzers
+/// austauschen, und der automatische Lauf würde es dann mit Adminrechten starten.
 fn exe() -> Result<PathBuf> {
+    if sys::is_admin() {
+        return protected_exe();
+    }
     let p = sys::local_app_data()
         .context("Lokaler App-Ordner nicht ermittelbar")?
         .join(r"Microsoft\WindowsApps\winget.exe");
@@ -218,6 +262,31 @@ pub fn parse_table(text: &str) -> Vec<Upgrade> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_newest_app_installer_package_for_arch() {
+        let names: Vec<String> = [
+            "Microsoft.DesktopAppInstaller_1.30.320.0_neutral_split.language-de_8wekyb3d8bbwe",
+            "Microsoft.DesktopAppInstaller_1.30.320.0_x64__8wekyb3d8bbwe",
+            "Microsoft.DesktopAppInstaller_1.9.25200.0_x64__8wekyb3d8bbwe",
+            "Microsoft.DesktopAppInstaller_2026.1205.334.0_neutral_~_8wekyb3d8bbwe",
+            "Microsoft.DesktopAppInstaller_1.31.0.0_arm64__8wekyb3d8bbwe",
+            // fremder Herausgeber und Pfadtricks zählen nicht
+            "Microsoft.DesktopAppInstaller_9.0.0.0_x64__abcdefghijklm",
+            r"Microsoft.DesktopAppInstaller_9.0.0.0\..\x_x64__8wekyb3d8bbwe",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            pick_package(&names, "x64").as_deref(),
+            Some("Microsoft.DesktopAppInstaller_1.30.320.0_x64__8wekyb3d8bbwe")
+        );
+        assert_eq!(
+            pick_package(&names, "arm64").as_deref(),
+            Some("Microsoft.DesktopAppInstaller_1.31.0.0_arm64__8wekyb3d8bbwe")
+        );
+        assert_eq!(pick_package(&[], "x64"), None);
+    }
 
     #[test]
     fn parses_german_output() {
