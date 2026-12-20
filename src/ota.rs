@@ -282,6 +282,44 @@ pub fn latest() -> Result<Manifest> {
     fetch_verified(&latest_url("manifest.json"), &latest_url("manifest.sig"))
 }
 
+/// Liste der Releases (öffentliche GitHub-API, ohne Anmeldung) – enthält auch Vorabversionen.
+pub fn releases_api_url() -> String {
+    format!("https://api.github.com/repos/{RELEASES_REPO}/releases?per_page=30")
+}
+
+#[derive(Deserialize)]
+struct ApiRelease {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+}
+
+/// Neueste Version aus der Release-Liste, Vorabversionen eingeschlossen. Nur Tags der Form
+/// `v1.2.3` (Ziffern und Punkte) zählen – die Version landet in einer URL.
+pub fn newest_version(json: &[u8]) -> Option<String> {
+    let list: Vec<ApiRelease> = serde_json::from_slice(json).ok()?;
+    list.into_iter()
+        .filter(|r| !r.draft)
+        .filter_map(|r| r.tag_name.strip_prefix('v').map(str::to_string))
+        .filter(|v| !v.is_empty() && v.len() <= 32 && v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        .max_by(|a, b| crate::apps::compare_versions(a, b))
+}
+
+/// Manifest der neuesten Version für den Kanal. Beta: auch Vorabversionen; klappt die Abfrage der
+/// Release-Liste nicht, gilt die neueste freigegebene Version.
+pub fn latest_for(beta: bool) -> Result<Manifest> {
+    if !beta {
+        return latest();
+    }
+    let newest = fetch(&releases_api_url(), SMALL_MAX)
+        .ok()
+        .and_then(|json| newest_version(&json));
+    match newest {
+        Some(v) => for_version(&v),
+        None => latest(),
+    }
+}
+
 /// Manifest einer bestimmten Version (z. B. für „Was ist neu?“).
 pub fn for_version(version: &str) -> Result<Manifest> {
     fetch_verified(
@@ -311,6 +349,21 @@ pub fn check_file(path: &Path, entry: &FileEntry) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn newest_version_includes_prereleases_but_not_drafts() {
+        let json = br#"[
+            {"tag_name":"v0.4.9","draft":false,"prerelease":false},
+            {"tag_name":"v0.4.10","draft":false,"prerelease":true},
+            {"tag_name":"v0.5.0","draft":true,"prerelease":false},
+            {"tag_name":"v0.6.0-rc1","draft":false},
+            {"tag_name":"v9/../../x","draft":false},
+            {"tag_name":"latest","draft":false}
+        ]"#;
+        assert_eq!(newest_version(json).as_deref(), Some("0.4.10"));
+        assert_eq!(newest_version(b"[]"), None);
+        assert_eq!(newest_version(b"kein json"), None);
+    }
+
     use super::*;
 
     const SEED: [u8; 32] = [7u8; 32];

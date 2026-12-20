@@ -60,12 +60,58 @@ pub fn classify(m: ota::Manifest, current: &str) -> Check {
     }
 }
 
-/// Gibt es eine neuere Agent-Version?
+/// Update-Kanal des Agenten: nur freigegebene Versionen oder auch Vorabversionen (Beta, #18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    Stable,
+    Beta,
+}
+
+/// Datei im geschützten Programmordner – nur mit Adminrechten änderbar. Eine Einstellung aus dem
+/// Benutzerprofil dürfte nur einschränken; „Beta an“ gibt aber mehr frei.
+const CHANNEL_FILE: &str = "kanal.txt";
+
+fn channel_from(text: Option<&str>) -> Channel {
+    match text.map(str::trim) {
+        Some(t) if t.eq_ignore_ascii_case("beta") => Channel::Beta,
+        _ => Channel::Stable,
+    }
+}
+
+pub fn channel() -> Channel {
+    channel_from(
+        std::fs::read_to_string(sys::install_dir().join(CHANNEL_FILE))
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// Kanal speichern (nur mit Adminrechten, nur für die installierte Version).
+pub fn set_channel(c: Channel) -> Result<()> {
+    if !sys::is_admin() {
+        bail!("Der Update-Kanal lässt sich nur mit Administratorrechten ändern");
+    }
+    let dir = sys::install_dir();
+    if !dir.is_dir() {
+        bail!("Der Update-Agent ist nicht installiert");
+    }
+    let path = dir.join(CHANNEL_FILE);
+    match c {
+        Channel::Beta => std::fs::write(&path, "beta\n").context("Kanal nicht gespeichert")?,
+        Channel::Stable => match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).context("Kanal nicht gespeichert"),
+            _ => {}
+        },
+    }
+    Ok(())
+}
+
+/// Gibt es eine neuere Agent-Version (im eingestellten Kanal)?
 pub fn check() -> Check {
     if ota::public_key().is_none() {
         return Check::NotConfigured;
     }
-    match ota::latest() {
+    match ota::latest_for(channel() == Channel::Beta) {
         Ok(m) => classify(m, installer::VERSION),
         Err(e) => Check::Failed(format!("{e:#}")),
     }
@@ -165,6 +211,13 @@ pub fn install(d: &Downloaded) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn channel_is_stable_unless_file_says_beta() {
+        assert_eq!(channel_from(None), Channel::Stable);
+        assert_eq!(channel_from(Some("Beta\r\n")), Channel::Beta);
+        assert_eq!(channel_from(Some("nightly")), Channel::Stable);
+    }
+
     use super::*;
 
     #[test]

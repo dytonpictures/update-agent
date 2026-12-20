@@ -39,7 +39,7 @@ Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlu
 | Programm-Updates (Chocolatey) | Wird automatisch erkannt. Mit `choco pin` gesperrte Pakete werden übersprungen. |
 | Keine Doppel-Updates | Kennen winget und Chocolatey dasselbe Programm (z. B. `Mozilla.Firefox` / `firefox`), aktualisiert nur Chocolatey. |
 | Microsoft 365 / Office | Erkennt Click-to-Run-Office, vergleicht mit Microsofts offiziellem Release-Feed des installierten Kanals und aktualisiert über `OfficeC2RClient.exe`. Sind Office-Programme geöffnet, fragt Office selbst nach. Auch eine bestimmte/ältere Version ist wählbar. |
-| Windows Update | Sucht, lädt und installiert Software-Updates (keine Treiber). |
+| Windows Update | Sucht, lädt und installiert die normalen Windows-Updates. **Optionale Updates** (Treiber, Vorschau-Updates) zeigt der Agent extra an; sie werden nur installiert, wenn man sie anhakt – nie automatisch. |
 | Neustart-Erkennung | Erkennt, wenn Windows auf einen Neustart wartet; optional automatischer Neustart mit 5 Minuten Vorwarnung. |
 | Wiederherstellungspunkt | Vor Windows-, Chocolatey-Updates und dem geplanten Task wird ein Systemwiederherstellungspunkt angelegt (höchstens einer pro 24 Stunden, abschaltbar). Schlägt das fehl, laufen die Updates trotzdem. |
 | Klare Fehlergründe | Schlägt ein Update fehl, steht der Grund im Tooltip, im Verlauf und im Log – bei winget die offizielle Beschreibung des Fehlercodes (z. B. „Die Anwendung wird zurzeit ausgeführt …“). Updates, die nur noch einen Neustart brauchen, zählen als erfolgreich. |
@@ -60,7 +60,7 @@ Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlu
 
 Die EXE installiert sich selbst – es gibt keinen separaten Installer.
 
-**Per Oberfläche:** `update-agent.exe` doppelklicken → Hinweis *„Nicht installiert“* → **„Auf diesem PC installieren …“** → Optionen wählen → Windows fragt nach Administratorrechten → die installierte Version startet.
+**Per Oberfläche:** `update-agent.exe` doppelklicken → Hinweis *„Nicht installiert“* → **„Auf diesem PC installieren …“** → Optionen wählen → Windows fragt nach Administratorrechten → die installierte Version startet im Infobereich (unten rechts), eine Benachrichtigung sagt Bescheid. Ein Klick auf das Symbol öffnet das Fenster.
 
 **Per Befehl** (auch für mehrere PCs, ohne Klicks):
 
@@ -99,6 +99,9 @@ Verteilt wird über **GitHub-Releases** dieses öffentlichen Repositories. Jedes
    ```
 
    Die Pipeline bricht ab, wenn der Tag nicht zur Version in `Cargo.toml` passt, der CHANGELOG-Abschnitt fehlt oder der Signaturschlüssel fehlt bzw. nicht zum eingebauten öffentlichen Schlüssel passt. Einmalige Einrichtung des Schlüssels: [docs/ota-einrichten.md](docs/ota-einrichten.md).
+3. Das Release entsteht als **Vorabversion** (pre-release). Installierte Agenten aktualisieren sich darauf noch **nicht** – sie holen nur die „neueste“ Version (`releases/latest`). Zum Ausprobieren die EXE aus dem Release von Hand laden.
+4. **Freigeben:** Release auf GitHub bearbeiten, „Set as a pre-release“ abwählen und „Set as the latest release“ anhaken. Ab dann aktualisieren sich alle installierten Agenten.
+   **Im Notfall zurückziehen** (solange es eine Vorabversion ist): Release und Tag löschen (`git push --delete origin v0.4.6`). Ist eine Version schon freigegeben, hilft nur eine neue, höhere Version – Agenten installieren nie eine ältere.
 
 ### Auf einem anderen PC installieren
 
@@ -124,6 +127,7 @@ Danach hält sich der Agent selbst aktuell (siehe [Selbst-Update](#selbst-update
 - **Mit automatischen Updates** (geplanter Task) installiert der nächste Lauf die neue Version selbst, ohne Rückfrage – abschaltbar unter *Einstellungen → Update-Agent selbst* (`disable_agent_auto_update`). Die Oberfläche startet sich danach von allein neu, sobald nichts mehr läuft.
 - **Ohne Task:** Hinweis „Update-Agent X ist bereit“ mit „Jetzt installieren“ (Windows fragt nach Administratorrechten) oder `update-agent self-update`.
 - Ein Build ohne eingebauten Schlüssel meldet „Agent-Updates sind in diesem Build nicht eingerichtet“ und installiert nie etwas.
+- **Beta (Vorabversionen testen):** Unter *Einstellungen → Allgemein → Update-Agent selbst* oder mit `update-agent channel beta` (bzw. `stable`). Dann bekommt der PC auch Vorabversionen, bevor sie für alle freigegeben sind – Probleme bitte über „Fehlerbericht erstellen“ melden (der Bericht nennt „Beta“). Die Einstellung liegt im geschützten Programmordner (`kanal.txt`), Ändern fragt deshalb nach Administratorrechten. Die Liste der Releases kommt von der öffentlichen GitHub-API; Signatur, Prüfsumme und „nur höhere Version“ gelten genauso. Zurück auf „stable“: Der PC bleibt auf seiner Version, bis eine freigegebene Version sie überholt.
 
 > Hinweis: Auf PCs mit aktivem **Smart App Control** wird die (noch unsignierte) EXE blockiert – siehe [Smart App Control & Signierung](#smart-app-control--signierung).
 
@@ -166,6 +170,7 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
 ### Infobereich (Tray)
 
 - **Fenster schließen** = der Agent läuft im Infobereich (unten rechts) weiter.
+- **Beim Start** öffnet sich das Fenster nur, wenn man den Agenten selbst startet (Startmenü, Desktop, Doppelklick). Beim Hochfahren, nach der Installation und nach einem Update startet er nur im Infobereich.
 - **Linksklick** auf das Symbol öffnet das Fenster wieder.
 - **Rechtsklick** öffnet das **Schnellmenü** – für die meisten Fälle braucht man das Fenster gar nicht:
 
@@ -186,7 +191,7 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
   ```
 
 - Ein **oranger Punkt** am Symbol zeigt verfügbare Updates (oder einen nötigen Neustart); der Tooltip nennt den Status.
-- Im Hintergrund wird **alle 6 Stunden** gesucht (installiert wird nur auf Klick).
+- Im Hintergrund wird **alle 6 Stunden** gesucht (installiert wird nur auf Klick). Im Akkubetrieb wartet die Suche, bis das Netzteil wieder dran ist; auch beim Hochfahren mit Akku wird erst dann gesucht. Eine Suche per Klick läuft immer.
 - „Neu starten“ ist nur aktiv, wenn Windows oder ein Installer einen Neustart verlangt und gerade nichts installiert wird.
 - **„Mit Windows starten“** (*Einstellungen → Allgemein → Start*) trägt den Agenten in den Autostart ein; er startet dann unsichtbar im Tray (`update-agent gui --tray`).
 - Es läuft immer nur **eine Instanz** – ein zweiter Start holt das vorhandene Fenster nach vorn.
@@ -266,6 +271,20 @@ Datei: `%APPDATA%\update-agent\config.json` – wird bei Bedarf automatisch ange
 | `disable_restore_point` | `true` = keinen Wiederherstellungspunkt vor Updates mit Adminrechten anlegen. |
 | `disable_agent_auto_update` | `true` = der geplante Task installiert neue Agent-Versionen nicht selbst (Hinweis kommt trotzdem). |
 
+## Fehler melden
+
+*Einstellungen → Info → Fehlerbericht erstellen …* stellt einen Bericht zusammen: Version, Windows-Version,
+x64/ARM64, fehlgeschlagene Updates und die letzten 100 Log-Zeilen. Benutzername, PC-Name und der
+Benutzerordner werden durch Platzhalter ersetzt. Der Text lässt sich vorher ändern; **Im Browser öffnen**
+öffnet eine vorausgefüllte Meldung auf GitHub (Konto nötig). Abgeschickt wird erst dort.
+
+Nach einem Absturz, einer fehlgeschlagenen Suche oder fehlgeschlagenen Updates zeigt das Fenster
+„Es ist ein Fehler passiert“ mit **Fehler melden …** und **Nicht melden**. Ohne Klick geht nichts raus.
+
+Jeder Bericht trägt eine **anonyme Kennung** (`ua-` + 32 Zufallszeichen in
+`%LOCALAPPDATA%\update-agent\report-id.txt`). Sie entsteht nicht aus Benutzer, PC oder Hardware und zeigt nur,
+welche Berichte vom selben PC kommen; *Zurücksetzen* erzeugt eine neue.
+
 ## Log
 
 Datei: `%LOCALAPPDATA%\update-agent\update-agent.log`
@@ -297,6 +316,7 @@ Der Agent läuft oft mit Administratorrechten. Deshalb gilt:
 - **Absturzschutz:** Fehler in Hintergrundaufgaben legen die Oberfläche nicht lahm. Abstürze werden ins Log geschrieben.
 - **Log-Rotation:** Ab 1 MB wird das Log nach `update-agent.log.1` verschoben.
 - **Windows-Updates, die eine Benutzereingabe verlangen,** werden übersprungen, damit die Installation nicht hängen bleibt.
+- **Optionale Windows-Updates** installiert nur die Oberfläche, und nur angehakte. Der Teil mit Adminrechten bekommt dafür die Update-IDs, prüft sie streng (nur GUIDs) und installiert nur, was eine frische Suche findet. Der geplante Task und `update` installieren nie optionale Updates.
 
 **Bekannte Restrisiken:**
 
@@ -328,6 +348,15 @@ Smart App Control blockiert auch lokale Rust-Builds (Cargo erzeugt und startet u
   git tag v0.1.0
   git push origin v0.1.0
   ```
+
+**Debug-Build zum Ausprobieren:** Jeder Push auf einen Branch `claude/…` (oder *Actions → Debug-Build →
+Run workflow*) baut zusätzlich eine Debug-Fassung (`.github/workflows/debug-build.yml`). Download unter dem
+Lauf → *Artifacts* → `update-agent-debug`. Sie schreibt ein ausführliches Protokoll
+(`%LOCALAPPDATA%\update-agent\update-agent-debug.log`: jeder gestartete Prozess mit Argumenten, Dauer,
+Exit-Code und Ausgabe, PowerShell-Skripte, Aufgaben, Tray-Aktionen), zeigt mit **F12** ein Diagnose-Fenster
+(Bilder pro Sekunde, Zustand, letzte Protokollzeilen) und bringt Debug-Symbole (`.pdb`) für WinDbg oder
+Visual Studio mit. `update-agent-debug.exe --version` zeigt `…+debug`. Dieser Build wird **nie** als
+Release veröffentlicht und nie per Selbst-Update verteilt.
 
 **Lokal bauen** (nur auf PCs ohne Smart App Control):
 
@@ -361,6 +390,8 @@ src/
 ├── office.rs     Microsoft 365/Office: Registry, Release-Feed, OfficeC2RClient
 ├── store.rs      Konfiguration (atomar) und Log (mit Rotation)
 ├── sys.rs        Sichere Pfade, Prozesse mit Zeitlimit, Installations-Sperre, Admin-Prüfung, UAC-Start
+├── debug.rs      Nur im Debug-Build (`--features debug-tools`): ausführliches Protokoll, Diagnose-Fenster (F12)
+├── report.rs     Fehlerberichte: anonyme Kennung, Platzhalter für Persönliches, vorausgefülltes GitHub-Issue
 ├── text.rs       Textbausteine (Mehrzahl „1 Update / 3 Updates“, Hinweis zur Windows-Abfrage)
 └── ps.rs         PowerShell-Hilfen (Skripte ausführen, Neustart planen)
 ```

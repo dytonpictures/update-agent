@@ -2,7 +2,7 @@
 
 use crate::apps::{self, Installed, Upgrade};
 use crate::store::{self, Config};
-use crate::winupdate::{self, WinUpdate};
+use crate::winupdate::{self, WinChoice, WinUpdate};
 use crate::{autostart, notify, ps, sys, tray};
 use eframe::egui::{self, Color32, RichText};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -38,6 +38,9 @@ pub(crate) struct AppRow {
     pub error: Option<String>,
     /// Wie oft das Update zuletzt hintereinander fehlgeschlagen ist (über Programmstarts hinweg).
     pub fail_count: u32,
+    /// Der Nutzer hat das Häkchen selbst gesetzt oder entfernt – dann gilt seine Wahl, auch für
+    /// „Alle Updates installieren“ im Tray (#11).
+    pub user_choice: bool,
 }
 
 impl AppRow {
@@ -70,6 +73,12 @@ pub(crate) struct Shared {
     pub apps: Vec<AppRow>,
     pub win: Vec<WinUpdate>,
     pub win_selected: bool,
+    /// „Windows-Updates mitinstallieren“ wurde vom Nutzer selbst geändert.
+    pub win_user_choice: bool,
+    /// Angehakte optionale Windows-Updates (UpdateIDs). Nie vorausgewählt (#9).
+    pub win_optional: Vec<String>,
+    /// Erkannter Fehler für den Hinweis „Fehler melden“ (#14).
+    pub problem: Option<String>,
     pub log: Vec<String>,
     pub reboot_pending: bool,
     /// Ein Installer hat in dieser Sitzung einen Neustart verlangt (steht nicht immer in der Registry).
@@ -82,6 +91,8 @@ pub(crate) struct Shared {
     pub notified_total: usize,
     /// Installation fertig: installierte Version starten und diese Kopie beenden.
     pub relaunch_installed: bool,
+    /// Beim Neustart nach einer Erstinstallation den Hinweis „läuft im Infobereich“ zeigen.
+    pub relaunch_welcome: bool,
     /// Deinstallation fertig: Programm beenden.
     pub exit_requested: bool,
     /// Neuere Agent-Version (Selbst-Update), falls gefunden.
@@ -100,11 +111,69 @@ pub(crate) struct Shared {
     pub release_notes: Option<String>,
     /// Läuft gerade eine Agent-Update-Prüfung (eigener Thread, blockiert keine Installation)?
     agent_checking: bool,
+    /// Bekommt dieser PC auch Vorabversionen des Agenten (Beta-Kanal, #18)?
+    pub beta: bool,
 }
 
 impl Shared {
+    /// Fehler merken: Hinweis „Fehler melden“ im Fenster, auch nach einem Neustart.
+    pub fn note_problem(&mut self, what: impl Into<String>) {
+        let what = what.into();
+        #[cfg(not(test))]
+        crate::report::note_problem(&what);
+        self.problem = Some(what);
+    }
+
+    /// Fehlgeschlagene Updates für den Fehlerbericht.
+    pub fn failure_lines(&self) -> Vec<String> {
+        self.apps
+            .iter()
+            .filter(|r| r.state == RowState::Failed || r.fail_count > 0)
+            .map(|r| {
+                let why = r.error.as_deref().unwrap_or("Fehler beim letzten Versuch");
+                format!("{} ({}, {}): {why}", r.up.name, r.up.id, r.up.source.label())
+            })
+            .collect()
+    }
+
+    /// Zustand in Kurzform für das Diagnose-Fenster des Debug-Builds.
+    pub fn debug_summary(&self) -> String {
+        let apps: Vec<String> = self
+            .apps
+            .iter()
+            .map(|r| {
+                format!(
+                    "  [{}] {} {} → {}{}{}",
+                    if r.selected { "x" } else { " " },
+                    r.up.id,
+                    r.up.version,
+                    r.target_version(),
+                    if r.excluded { " (ausgeschlossen)" } else { "" },
+                    if r.fail_count > 0 {
+                        format!(" (Fehler: {})", r.fail_count)
+                    } else {
+                        String::new()
+                    },
+                )
+            })
+            .collect();
+        format!(
+            "busy: {:?}\nsearched: {}  apps: {}  win: {} (normale ausgewählt: {}, optionale: {:?})  reboot: {}\nletzte Suche: {:?}\n{}",
+            self.busy,
+            self.searched,
+            self.apps.len(),
+            self.win.len(),
+            self.win_selected,
+            self.win_optional,
+            self.reboot_pending,
+            self.last_search,
+            apps.join("\n")
+        )
+    }
+
     pub fn log(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
+        crate::debug::trace(|| format!("Verlauf: {msg}"));
         #[cfg(not(test))] // Tests schreiben nicht in die echte Logdatei.
         store::log(&msg);
         let ts = sys::local_now().hms();
@@ -178,8 +247,27 @@ impl Shared {
     }
 
     /// Offene Updates: nicht ausgeschlossene Programme + Windows-Updates.
+    /// Anstehende Updates – optionale Windows-Updates zählen nicht mit (sie sollen nicht drängen).
     pub fn pending_total(&self) -> usize {
-        self.apps.iter().filter(|r| r.pending()).count() + self.win.len()
+        self.apps.iter().filter(|r| r.pending()).count() + self.win_regular_count()
+    }
+
+    /// Zahl der normalen (nicht optionalen) Windows-Updates.
+    pub fn win_regular_count(&self) -> usize {
+        self.win.iter().filter(|u| !u.optional).count()
+    }
+
+    /// Welche Windows-Updates die aktuelle Auswahl installieren würde.
+    pub fn win_choice(&self) -> WinChoice {
+        WinChoice {
+            regular: self.win_selected && self.win_regular_count() > 0,
+            optional_ids: self
+                .win
+                .iter()
+                .filter(|u| u.optional && self.win_optional.contains(&u.id))
+                .map(|u| u.id.clone())
+                .collect(),
+        }
     }
 }
 
@@ -233,6 +321,10 @@ pub struct App {
     install_form: Option<InstallForm>,
     /// Offene Rückfrage "Wirklich deinstallieren?"
     confirm_uninstall: bool,
+    /// Offener Dialog „Fehler melden“ mit dem (änderbaren) Berichtstext.
+    report_text: Option<String>,
+    /// Anonyme Kennung für Fehlerberichte.
+    report_id: String,
     /// Installierte Version (beim Start ermittelt), `None` = nicht installiert.
     installed: Option<String>,
     /// Läuft gerade die installierte EXE?
@@ -288,12 +380,16 @@ pub fn run(start_in_tray: bool) -> anyhow::Result<()> {
         persist_window: true,
         ..Default::default()
     };
-    eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
-        .map_err(|e| anyhow::anyhow!("GUI-Fehler: {e}"))
+    eframe::run_native(
+        TITLE,
+        options,
+        Box::new(move |cc| Ok(Box::new(App::new(cc, start_in_tray)))),
+    )
+    .map_err(|e| anyhow::anyhow!("GUI-Fehler: {e}"))
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, start_in_tray: bool) -> Self {
         let ctx = cc.egui_ctx.clone();
         install_symbol_font(&ctx);
         let app = Self {
@@ -310,10 +406,14 @@ impl App {
             page: Page::Updates,
             install_form: None,
             confirm_uninstall: false,
+            report_text: None,
+            report_id: crate::report::anon_id(),
             installed: crate::installer::installed_version(),
             running_installed: sys::running_installed(),
         };
         lock(&app.s).hwnd = app.hwnd;
+        lock(&app.s).problem = crate::report::pending_problem();
+        lock(&app.s).beta = crate::selfupdate::channel() == crate::selfupdate::Channel::Beta;
 
         // Ohne Fenster-Handle könnten wir das Fenster nicht zurückholen – dann kein Tray.
         if app.hwnd != 0 {
@@ -352,14 +452,39 @@ impl App {
             }
         }
 
-        start_job(&app.s, &ctx, app.admin, search); // beim Start direkt suchen
+        // Beim Start direkt suchen – außer beim Hochfahren im Akkubetrieb (#10): dann übernimmt das die
+        // Hintergrundsuche, sobald das Netzteil dran ist.
+        let mut last_search = None;
+        if !(start_in_tray && sys::on_battery()) && start_job(&app.s, &ctx, app.admin, search) {
+            last_search = Some(std::time::SystemTime::now());
+        }
 
-        // Regelmäßige Suche im Hintergrund.
+        // Regelmäßige Suche im Hintergrund: jede Minute nach der Uhr prüfen (ein langer Schlaf würde sich
+        // im Standby verschieben), im Akkubetrieb aussetzen und danach nachholen.
         let (s, ctx2, admin) = (app.s.clone(), ctx.clone(), app.admin);
-        thread::spawn(move || loop {
-            thread::sleep(CHECK_INTERVAL);
-            start_job(&s, &ctx2, admin, search); // läuft schon etwas, wird diese Runde übersprungen
-        });
+        thread::Builder::new()
+            .name("hintergrundsuche".into())
+            .spawn(move || {
+                let mut told_battery = false;
+                loop {
+                    thread::sleep(Duration::from_secs(60));
+                    let elapsed = last_search.map(|t: std::time::SystemTime| t.elapsed().ok());
+                    let battery = sys::on_battery();
+                    if !background_search_due(elapsed, battery) {
+                        if battery && background_search_due(elapsed, false) && !told_battery {
+                            told_battery = true;
+                            crate::debug::trace(|| "Hintergrundsuche wegen Akkubetrieb verschoben".into());
+                        }
+                        continue;
+                    }
+                    told_battery = false;
+                    // Läuft schon etwas, wird diese Runde übersprungen und in einer Minute neu geprüft.
+                    if start_job(&s, &ctx2, admin, search) {
+                        last_search = Some(std::time::SystemTime::now());
+                    }
+                }
+            })
+            .ok();
 
         app
     }
@@ -399,13 +524,23 @@ where
         g.busy = Some("Starte …".into());
     }
     let (s, ctx) = (s.clone(), ctx.clone());
+    let name = std::any::type_name::<F>();
     thread::spawn(move || {
+        let started = std::time::Instant::now();
+        crate::debug::trace(|| format!("Job Start: {name}"));
         // Stürzt eine Aufgabe ab, bleibt die Oberfläche bedienbar ("beschäftigt" wird zurückgesetzt).
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&s, &ctx, admin)));
         let mut g = lock(&s);
         if result.is_err() {
             g.log("Unerwarteter Fehler – bitte erneut versuchen. Details stehen in der Logdatei.");
         }
+        crate::debug::trace(|| {
+            format!(
+                "Job Ende nach {} ms (Absturz: {}): {name}",
+                started.elapsed().as_millis(),
+                result.is_err()
+            )
+        });
         g.busy = None;
         g.progress = None;
         g.searching_apps = false;
@@ -417,6 +552,7 @@ where
 }
 
 fn set_busy(s: &State, ctx: &egui::Context, msg: &str) {
+    crate::debug::trace(|| format!("Status: {msg}"));
     lock(s).busy = Some(msg.to_string());
     ctx.request_repaint();
 }
@@ -450,6 +586,9 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
         for e in &found.errors {
             g.log(format!("Fehler: {e}"));
         }
+        if let Some(e) = found.errors.first() {
+            g.note_problem(format!("Fehler bei der Suche: {e}"));
+        }
         g.choco = found.choco_available;
         g.office = found.office_available;
         let old = std::mem::take(&mut g.apps);
@@ -470,6 +609,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
                     loading_versions: false,
                     error: None,
                     fail_count,
+                    user_choice: false,
                 };
                 // Auswahl und gewählte Version behalten, solange sich am Paket nichts geändert hat.
                 if let Some(prev) = old.iter().find(|p| {
@@ -479,6 +619,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
                         && p.state != RowState::Ok
                 }) {
                     row.selected = prev.selected && !excluded;
+                    row.user_choice = prev.user_choice;
                     row.target = prev.target.clone();
                     row.versions = prev.versions.clone();
                 }
@@ -498,13 +639,24 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
     match result {
         Ok(ups) => {
             g.log(format!("{} gefunden", crate::text::count(ups.len(), "Windows-Update")));
-            g.win_selected = win_selection_after_search(g.win_selected, &g.win, &ups);
+            let regular = |l: &[WinUpdate]| -> Vec<WinUpdate> { l.iter().filter(|u| !u.optional).cloned().collect() };
+            let (old_regular, new_regular) = (regular(&g.win), regular(&ups));
+            let selected = win_selection_after_search(g.win_selected, &old_regular, &new_regular);
+            g.win_optional
+                .retain(|id| ups.iter().any(|u| u.optional && &u.id == id));
+            if selected != g.win_selected || new_regular.is_empty() {
+                // Neue Updates (oder keine mehr): die frühere Entscheidung des Nutzers gilt nicht mehr.
+                g.win_user_choice = false;
+            }
+            g.win_selected = selected;
             g.win = ups;
         }
         Err(e) => {
             // Keine Liste von der vorigen Suche stehen lassen – sie würde sonst mitinstalliert.
             g.win.clear();
+            g.win_optional.clear();
             g.log(format!("Fehler bei Windows Update: {e:#}"));
+            g.note_problem(format!("Fehler bei der Suche nach Windows-Updates: {e:#}"));
         }
     }
     g.searching_win = false;
@@ -594,13 +746,61 @@ pub(crate) fn update_agent(s: &State, ctx: &egui::Context, _admin: bool) {
     ctx.request_repaint();
 }
 
-/// Wählt alle Programme aus (für "Alle installieren" aus dem Tray).
-pub(crate) fn select_all(s: &State, _admin: bool, with_windows: bool) {
+/// Ist die Hintergrundsuche fällig? `elapsed`: `None` = noch nie gesucht, `Some(None)` = Uhr wurde
+/// zurückgestellt. Im Akkubetrieb nie – sie wird nachgeholt, sobald das Netzteil dran ist (#10).
+pub(crate) fn background_search_due(elapsed: Option<Option<Duration>>, on_battery: bool) -> bool {
+    if on_battery {
+        return false;
+    }
+    match elapsed {
+        None | Some(None) => true,
+        Some(Some(d)) => d >= CHECK_INTERVAL,
+    }
+}
+
+/// Lade-Symbol, das nur 4× pro Sekunde neu gezeichnet wird. egui-`Spinner` fordert ununterbrochen
+/// neue Bilder an – bei langen Suchen kostet das spürbar Akku (#10).
+pub(crate) fn spinner(ui: &mut egui::Ui, size: f32) -> egui::Response {
+    const FRAME: Duration = Duration::from_millis(250);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.ctx().request_repaint_after(FRAME);
+        let step = (ui.input(|i| i.time) * 4.0).floor();
+        let start = step * std::f64::consts::FRAC_PI_4;
+        let radius = (size / 2.0) - 1.5;
+        let points: Vec<egui::Pos2> = (0..=16)
+            .map(|n| {
+                let a = start + f64::from(n) / 16.0 * std::f64::consts::PI * 1.5;
+                rect.center() + radius * egui::vec2(a.cos() as f32, a.sin() as f32)
+            })
+            .collect();
+        let color = ui.visuals().strong_text_color();
+        ui.painter()
+            .add(egui::Shape::line(points, egui::Stroke::new(2.0_f32, color)));
+    }
+    response
+}
+
+/// Auswahl für „Alle Updates installieren“ aus dem Tray: Was der Nutzer selbst an- oder abgehakt hat,
+/// bleibt so; sonst die Vorauswahl (anstehend und nicht wiederholt fehlgeschlagen).
+pub(crate) fn tray_selection(selected: bool, pending: bool, user_choice: bool, fail_count: u32) -> bool {
+    pending
+        && if user_choice {
+            selected
+        } else {
+            fail_count < FAIL_HINT_AFTER
+        }
+}
+
+/// Auswahl vor „Alle Updates installieren“ aus dem Tray (Programme; Windows nur, wenn `with_windows`).
+pub(crate) fn select_all(s: &State, with_windows: bool) {
     let mut g = lock(s);
     for r in g.apps.iter_mut() {
-        r.selected = r.pending();
+        r.selected = tray_selection(r.selected, r.pending(), r.user_choice, r.fail_count);
     }
-    g.win_selected = with_windows && !g.win.is_empty();
+    if with_windows && !g.win_user_choice {
+        g.win_selected = !g.win.is_empty();
+    }
 }
 
 /// Ab so vielen Fehlschlägen hintereinander wird empfohlen, das Programm auszuschließen.
@@ -718,9 +918,11 @@ fn apply_windows_result(g: &mut Shared, result: Result<winupdate::InstallSummary
                     failed += 1;
                 }
             }
-            if sum.results.iter().all(|r| r.code == 2) {
-                g.win.clear();
-            }
+            // Erfolgreich installierte aus der Liste nehmen, den Rest (auch nicht gewählte) stehen lassen.
+            g.win
+                .retain(|u| !sum.results.iter().any(|r| r.code == 2 && r.title == u.title));
+            let Shared { win, win_optional, .. } = g;
+            win_optional.retain(|id| win.iter().any(|u| &u.id == id));
         }
         Err(e) => {
             failed += 1;
@@ -735,7 +937,7 @@ fn apply_windows_result(g: &mut Shared, result: Result<winupdate::InstallSummary
 
 /// Führt die Admin-Teile (Chocolatey, Windows Update) mit EINER UAC-Abfrage aus.
 /// Gibt (erfolgreich, fehlgeschlagen) zurück.
-fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: bool) -> (usize, usize) {
+fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: &WinChoice) -> (usize, usize) {
     {
         let mut g = lock(s);
         for (i, _, _) in items {
@@ -780,7 +982,7 @@ fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: bo
                 }
             }
             if let Some((done, total)) = g.progress {
-                g.progress = Some((done + items.len() + usize::from(windows), total));
+                g.progress = Some((done + items.len() + usize::from(!windows.is_empty()), total));
             }
             g.log(format!("Chocolatey- und Windows-Updates übersprungen: {e:#}"));
         }
@@ -790,7 +992,7 @@ fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: bo
                 finish_row(&mut g, *i, up, &to, Err(NO_RESULT.into()));
                 failed += 1;
             }
-            if windows {
+            if !windows.is_empty() {
                 failed += apply_windows_result(&mut g, Err(NO_RESULT.into())).1;
             }
         }
@@ -813,7 +1015,7 @@ fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: bo
                     failed += 1;
                 }
             }
-            if windows {
+            if !windows.is_empty() {
                 let result = match (report.windows, report.windows_error) {
                     (Some(sum), _) => Ok(sum),
                     (None, Some(e)) => Err(e),
@@ -894,7 +1096,8 @@ fn notify_finished(s: &State, ok: usize, failed: usize) {
 
 /// Führt eine Liste von Zeilen aus: Benutzer-Teile direkt, Admin-Teile gesammelt
 /// mit einer UAC-Abfrage. Gibt (erfolgreich, fehlgeschlagen) zurück.
-fn run_items(s: &State, ctx: &egui::Context, admin: bool, todo: Vec<Item>, want_windows: bool) -> (usize, usize) {
+fn run_items(s: &State, ctx: &egui::Context, admin: bool, todo: Vec<Item>, windows: WinChoice) -> (usize, usize) {
+    let want_windows = !windows.is_empty();
     let (elevated, direct): (Vec<Item>, Vec<Item>) = todo
         .into_iter()
         .partition(|(_, up, _)| !admin && up.source.needs_admin());
@@ -918,12 +1121,12 @@ fn run_items(s: &State, ctx: &egui::Context, admin: bool, todo: Vec<Item>, want_
 
     if admin && want_windows {
         set_busy(s, ctx, "Windows-Updates werden installiert (kann lange dauern) …");
-        let result = winupdate::install_all().map_err(|e| format!("{e:#}"));
+        let result = winupdate::install(&windows).map_err(|e| format!("{e:#}"));
         let (o, f) = apply_windows_result(&mut lock(s), result);
         ok += o;
         failed += f;
     } else if !elevated.is_empty() || want_windows {
-        let (o, f) = run_elevated_part(s, ctx, &elevated, want_windows && !admin);
+        let (o, f) = run_elevated_part(s, ctx, &elevated, &windows); // als Admin ist windows hier leer
         ok += o;
         failed += f;
     }
@@ -937,11 +1140,19 @@ fn finish_install(s: &State, ok: usize, failed: usize) {
         g.refresh_reboot(reboot);
         g.notified_total = g.pending_total();
         g.log(format!("Fertig: {ok} erfolgreich, {failed} fehlgeschlagen."));
+        if failed > 0 {
+            g.note_problem(format!("{} fehlgeschlagen", crate::text::count(failed, "Update")));
+        }
     }
     notify_finished(s, ok, failed);
 }
 
 pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) {
+    install_with(s, ctx, admin, true);
+}
+
+/// Wie `install`; mit `windows = false` bleiben Windows-Updates aus, ohne das Häkchen zu ändern.
+pub(crate) fn install_with(s: &State, ctx: &egui::Context, admin: bool, windows: bool) {
     let Some(_work) = acquire_work_lock(s) else {
         return;
     };
@@ -954,8 +1165,8 @@ pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) {
             .filter(|(_, r)| r.selected && r.pending())
             .map(|(i, r)| (i, r.up.clone(), r.target.clone()))
             .collect();
-        let want_windows = g.win_selected && !g.win.is_empty();
-        g.progress = Some((0, todo.len() + usize::from(want_windows)));
+        let want_windows = if windows { g.win_choice() } else { WinChoice::default() };
+        g.progress = Some((0, todo.len() + usize::from(!want_windows.is_empty())));
         (todo, want_windows)
     };
     let (ok, failed) = run_items(s, ctx, admin, todo, want_windows);
@@ -977,7 +1188,7 @@ pub(crate) fn install_one(s: &State, ctx: &egui::Context, admin: bool, id: &str)
     let Some(item) = found else {
         return;
     };
-    let (ok, failed) = run_items(s, ctx, admin, vec![item], false);
+    let (ok, failed) = run_items(s, ctx, admin, vec![item], WinChoice::default());
     finish_install(s, ok, failed);
 }
 
@@ -1058,7 +1269,12 @@ pub(crate) fn draw_header(ui: &mut egui::Ui) {
 fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: &mut RowActions) {
     let elevate = row.needs_elevation(admin);
 
-    ui.add_enabled(!busy && row.pending(), egui::Checkbox::without_text(&mut row.selected));
+    if ui
+        .add_enabled(!busy && row.pending(), egui::Checkbox::without_text(&mut row.selected))
+        .changed()
+    {
+        row.user_choice = true;
+    }
 
     // Name, Quelle
     let name = RichText::new(&row.up.name);
@@ -1092,13 +1308,14 @@ fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: 
                     row.target = (v != row.up.available).then_some(v);
                     if row.pending() {
                         row.selected = true;
+                        row.user_choice = true;
                     }
                 }
             }
             _ => {
                 ui.label(&to);
                 if row.loading_versions {
-                    ui.add(egui::Spinner::new().size(12.0));
+                    spinner(ui, 12.0);
                 } else if row.versions.as_ref().is_some_and(Vec::is_empty) {
                     ui.label(RichText::new("(keine weiteren Versionen)").weak().small());
                 }
@@ -1109,7 +1326,7 @@ fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: 
     // Status
     match row.state {
         RowState::Running => {
-            ui.add(egui::Spinner::new().size(14.0));
+            spinner(ui, 14.0);
         }
         RowState::Ok => {
             ui.label(RichText::new("✓ aktualisiert").color(GREEN));
@@ -1324,10 +1541,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn background_search_waits_for_power() {
+        let h = |n: u64| Some(Some(Duration::from_secs(n * 3600)));
+        assert!(background_search_due(None, false), "noch nie gesucht");
+        assert!(!background_search_due(None, true), "Akku: später");
+        assert!(!background_search_due(h(5), false));
+        assert!(background_search_due(h(6), false));
+        assert!(
+            !background_search_due(h(30), true),
+            "Akku: nachholen, sobald das Netzteil dran ist"
+        );
+        assert!(background_search_due(Some(None), false), "Uhr zurückgestellt");
+    }
+
+    #[test]
+    fn tray_keeps_users_choice() {
+        // Abgewählt vom Nutzer: bleibt abgewählt (#11).
+        assert!(!tray_selection(false, true, true, 0));
+        // Vom Nutzer angehakt, obwohl es zuletzt fehlschlug: bleibt angehakt.
+        assert!(tray_selection(true, true, true, 5));
+        // Nicht angefasst: Vorauswahl, wiederholt fehlgeschlagene nicht.
+        assert!(tray_selection(false, true, false, 0));
+        assert!(!tray_selection(true, true, false, FAIL_HINT_AFTER));
+        // Erledigt oder ausgeschlossen: nie.
+        assert!(!tray_selection(true, false, true, 0));
+    }
+
+    #[test]
     fn win_selection_keeps_deliberate_deselection() {
         let up = |kb: &str| winupdate::WinUpdate {
             title: format!("Update {kb}"),
             kb: kb.into(),
+            id: String::new(),
+            optional: false,
         };
         let one = || vec![up("KB1")];
         // Erste Suche: ausgewählt.

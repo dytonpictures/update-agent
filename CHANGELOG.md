@@ -4,6 +4,34 @@ Jede Version hat hier einen Abschnitt `## <Version>`. Beim Release (Tag `vX.Y.Z`
 genau diesen Abschnitt als Release-Notizen – der Agent zeigt ihn nach dem Update unter „Was ist neu?“.
 Fehlt der Abschnitt, bricht das Release ab.
 
+Aufbau für Nutzer (einfache Sprache, ohne Emojis – die kann das Fenster unter „Was ist neu?“ nicht anzeigen):
+`### Neu`, `### Verbessert`, `### Behoben`, `### Geplant (noch nicht in dieser Version)`. Jeder Punkt sagt,
+was sich für dich ändert.
+
+## 0.4.6
+
+### Neu
+- **Vorabversionen testen (Beta):** Wer neue Versionen vor allen anderen ausprobieren möchte, hakt unter *Einstellungen → Allgemein → Update-Agent selbst* „Vorabversionen testen (Beta)“ an. Windows fragt dabei nach Administratorrechten. Ohne Häkchen bekommst du wie bisher nur Versionen, die fertig getestet sind.
+- **Fehler mit einem Klick melden:** Unter *Einstellungen → Info → Fehlerbericht erstellen* stellt der Agent alles zusammen, was beim Beheben hilft. Name, PC-Name und Benutzerordner werden vorher entfernt. Du siehst den Text, kannst ihn ändern und schickst ihn selbst auf GitHub ab – ohne deinen Klick wird nichts gesendet.
+- **Hinweis bei Fehlern:** Geht etwas schief (Absturz, Suche oder Update fehlgeschlagen), zeigt das Fenster „Es ist ein Fehler passiert“ und bietet „Fehler melden …“ an.
+
+### Verbessert
+- **Akku hält länger:** Das Fenster verbraucht während einer Suche deutlich weniger Strom. Im Akkubetrieb sucht der Agent im Hintergrund nicht mehr, sondern wartet, bis das Netzteil wieder dran ist.
+- **Optionale Windows-Updates** (Treiber, Vorschau-Updates) stehen jetzt in einer eigenen Liste. Sie sind nicht angehakt – du entscheidest selbst, ob sie installiert werden.
+- **Ruhiger Start:** Nach der Installation und nach einem Update startet der Agent still im Infobereich und sagt per Benachrichtigung Bescheid, statt das Fenster zu öffnen.
+- **Erkennbar im Task-Manager:** Dort und im Explorer steht jetzt „Update-Agent“ mit Version statt nur „update-agent.exe“.
+- **Sicherer verteilen:** Neue Versionen gehen erst an alle, wenn sie als Vorabversion getestet wurden.
+
+### Behoben
+- Optionale Windows-Updates wurden teils ungefragt mitinstalliert.
+- „Alle Updates installieren“ im Infobereich hat Programme wieder angehakt, die du abgewählt hattest.
+- Das Fenster ging nach der Installation oder einem Update von selbst auf.
+
+### Geplant (noch nicht in dieser Version)
+- Menü links zum Einklappen, damit mehr Platz für die Update-Liste bleibt.
+- Update-Agent für Linux (Ubuntu) mit Fenster und Symbol im Infobereich.
+- Übersicht über mehrere PCs an einer Stelle (Serverversion).
+
 ## 0.4.5
 
 ### Neu: Selbst-Update ohne GitHub CLI
