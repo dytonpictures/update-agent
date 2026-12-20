@@ -24,7 +24,8 @@ mod debug;
 mod elevated;
 #[cfg(windows)]
 mod gui;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod icon;
 #[cfg(windows)]
 mod installer;
@@ -48,7 +49,8 @@ mod selfupdate;
 mod store;
 #[cfg(windows)]
 mod sys;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod text;
 #[cfg(windows)]
 mod tray;

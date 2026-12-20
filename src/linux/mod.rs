@@ -1,5 +1,5 @@
-//! Update-Agent für Linux (zuerst Ubuntu) – Stufe 1: Kommandozeile und automatische Updates per
-//! systemd-Timer. Quellen: apt, Snap und Flatpak, soweit vorhanden.
+//! Update-Agent für Linux (zuerst Ubuntu): Fenster (`gui.rs`), Symbol im Infobereich (`tray.rs`),
+//! Kommandozeile und automatische Updates per systemd-Timer. Quellen: apt, Snap und Flatpak, soweit vorhanden.
 //!
 //! Rechte wie unter Windows: Gesucht wird ohne Rootrechte. Installieren braucht root – entweder läuft
 //! der Agent schon als root (sudo, systemd-Timer), oder die installierte, geschützte Datei startet sich
@@ -7,13 +7,16 @@
 //! was dort als veraltet bestätigt wird; Einstellungen liest er nur aus `/etc/update-agent/`.
 
 mod apt;
+mod autostart;
 mod flatpak;
+mod gui;
 mod proc;
 mod snap;
+mod tray;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -40,7 +43,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Zeigt verfügbare Updates (Standard ohne Befehl)
+    /// Öffnet das Fenster (Standard ohne Befehl in einer grafischen Sitzung)
+    Gui,
+    /// Startet nur das Symbol im Infobereich (Autostart)
+    Tray,
+    /// Zeigt verfügbare Updates (Standard ohne Befehl ohne grafische Sitzung)
     Check,
     /// Installiert verfügbare Updates (fragt nach dem Passwort, wenn Rootrechte nötig sind)
     Update {
@@ -60,7 +67,13 @@ enum Cmd {
         snap: Vec<String>,
         #[arg(long)]
         flatpak: Vec<String>,
+        /// Ergebnis als Zeile `UPDATE-AGENT-ERGEBNIS {json}` ausgeben (für Fenster und Tray)
+        #[arg(long)]
+        json: bool,
     },
+    /// Intern: Programmsymbol als PNG schreiben (für das .deb-Paket)
+    #[command(hide = true)]
+    WriteIcon { path: PathBuf, size: u32 },
 }
 
 // ---------------------------------------------------------------------------
@@ -68,7 +81,7 @@ enum Cmd {
 // ---------------------------------------------------------------------------
 
 /// Einstellungen. Für den Root-Teil gilt nur `/etc/update-agent/config.json` (gehört root).
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 struct Config {
     /// Paket-IDs, die nie aktualisiert werden.
     #[serde(default)]
@@ -95,14 +108,40 @@ impl Config {
     fn load() -> Result<Self> {
         let mut cfg = Self::read(std::path::Path::new(SYSTEM_CONFIG))?;
         if !proc::is_root() {
-            if let Some(path) = user_dir("XDG_CONFIG_HOME", ".config").map(|d| d.join("config.json")) {
-                let user = Self::read(&path)?;
-                cfg.exclude.extend(user.exclude);
-                cfg.disable_snap |= user.disable_snap;
-                cfg.disable_flatpak |= user.disable_flatpak;
-            }
+            cfg.restrict_with(Self::load_user()?);
         }
         Ok(cfg)
+    }
+
+    /// Benutzer-Einstellungen anhängen – sie können nur einschränken.
+    fn restrict_with(&mut self, user: Self) {
+        self.exclude.extend(user.exclude);
+        self.disable_snap |= user.disable_snap;
+        self.disable_flatpak |= user.disable_flatpak;
+    }
+
+    /// Eigene Einstellungen des Benutzers (Fenster): `~/.config/update-agent/config.json`.
+    fn user_path() -> Option<PathBuf> {
+        user_dir("XDG_CONFIG_HOME", ".config").map(|d| d.join("config.json"))
+    }
+
+    fn load_user() -> Result<Self> {
+        match Self::user_path() {
+            Some(p) => Self::read(&p),
+            None => Ok(Self::default()),
+        }
+    }
+
+    /// Atomar schreiben (erst Hilfsdatei, dann umbenennen).
+    fn save_user(&self) -> Result<()> {
+        let path = Self::user_path().context("Kein Benutzerordner (HOME fehlt)")?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("json.neu");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
     }
 
     fn is_excluded(&self, id: &str) -> bool {
@@ -172,12 +211,14 @@ fn utc_stamp(secs: u64) -> String {
 // ---------------------------------------------------------------------------
 
 /// Gefundene Updates, nach Quelle.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Found {
     apt: Vec<Pkg>,
     snap: Vec<Pkg>,
     flatpak_system: Vec<Pkg>,
     flatpak_user: Vec<Pkg>,
+    /// Fehler einzelner Quellen (die anderen wurden trotzdem gesucht).
+    errors: Vec<String>,
 }
 
 impl Found {
@@ -200,27 +241,36 @@ impl Found {
 }
 
 fn search(cfg: &Config) -> Found {
+    let mut f = Found::default();
     // Ein Fehler bei einer Quelle verhindert die anderen nicht.
-    fn get(what: &str, r: Result<Vec<Pkg>>) -> Vec<Pkg> {
+    let mut get = |what: &str, r: Result<Vec<Pkg>>| {
         r.unwrap_or_else(|e| {
-            eprintln!("  Fehler bei {what}: {e:#}");
             log(&format!("FEHLER {what}: {e:#}"));
+            f.errors.push(format!("{what}: {e:#}"));
             Vec::new()
         })
-    }
-    let mut f = Found::default();
-    if apt::available() {
-        f.apt = get("apt", apt::list());
-    }
-    if snap::available() && !cfg.disable_snap {
-        f.snap = get("Snap", snap::list());
-    }
+    };
+    let apt = if apt::available() {
+        get("apt", apt::list())
+    } else {
+        Vec::new()
+    };
+    let snap = if snap::available() && !cfg.disable_snap {
+        get("Snap", snap::list())
+    } else {
+        Vec::new()
+    };
+    let (mut fp_system, mut fp_user) = (Vec::new(), Vec::new());
     if flatpak::available() && !cfg.disable_flatpak {
-        f.flatpak_system = get("Flatpak", flatpak::list("--system"));
+        fp_system = get("Flatpak", flatpak::list("--system"));
         if !proc::is_root() {
-            f.flatpak_user = get("Flatpak (Benutzer)", flatpak::list("--user"));
+            fp_user = get("Flatpak (Benutzer)", flatpak::list("--user"));
         }
     }
+    f.apt = apt;
+    f.snap = snap;
+    f.flatpak_system = fp_system;
+    f.flatpak_user = fp_user;
     f.without_excluded(cfg)
 }
 
@@ -237,6 +287,9 @@ fn print_list(title: &str, list: &[Pkg]) {
 }
 
 fn print_found(f: &Found) {
+    for e in &f.errors {
+        eprintln!("  Fehler bei {e}");
+    }
     print_list("apt (System)", &f.apt);
     print_list("Snap", &f.snap);
     print_list("Flatpak (System)", &f.flatpak_system);
@@ -254,7 +307,7 @@ fn print_found(f: &Found) {
 // ---------------------------------------------------------------------------
 
 /// Was der Root-Teil installieren soll.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 struct Selection {
     apt: Vec<String>,
     snap: Vec<String>,
@@ -275,9 +328,12 @@ impl Selection {
         }
     }
 
-    /// Argumente für `elevated-update`.
-    fn args(&self) -> Vec<String> {
+    /// Argumente für `elevated-update` (mit `json` für Fenster und Tray).
+    fn args(&self, json: bool) -> Vec<String> {
         let mut a = vec!["elevated-update".to_string()];
+        if json {
+            a.push("--json".into());
+        }
         for (flag, list) in [
             ("--apt", &self.apt),
             ("--snap", &self.snap),
@@ -301,14 +357,41 @@ fn confirmed(requested: &[String], fresh: &[Pkg], cfg: &Config) -> Vec<String> {
         .collect()
 }
 
+/// Ergebnis eines Installationslaufs, je Paket-ID.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+struct RootResult {
+    done: Vec<String>,
+    /// (Paket-ID, Grund)
+    failed: Vec<(String, String)>,
+}
+
+impl RootResult {
+    fn merge(&mut self, other: RootResult) {
+        self.done.extend(other.done);
+        self.failed.extend(other.failed);
+    }
+}
+
+/// Anfang der Ergebniszeile des Root-Teils.
+const RESULT_PREFIX: &str = "UPDATE-AGENT-ERGEBNIS ";
+
+/// Ergebniszeile aus der Ausgabe des Root-Teils lesen (die letzte zählt).
+fn parse_result(stdout: &str) -> Option<RootResult> {
+    stdout
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix(RESULT_PREFIX))
+        .and_then(|j| serde_json::from_str(j).ok())
+}
+
 /// Installiert als root. `requested = None`: alles Gefundene (sudo, systemd-Timer).
-fn root_update(requested: Option<&Selection>) -> Result<(usize, usize)> {
+fn root_update(requested: Option<&Selection>) -> Result<RootResult> {
     if !proc::is_root() {
         bail!("Dieser Teil braucht Rootrechte");
     }
     // Nur die Einstellungen von root – nie aus dem Benutzerordner.
     let cfg = Config::read(std::path::Path::new(SYSTEM_CONFIG))?;
-    let (mut ok, mut failed) = (0, 0);
+    let mut result = RootResult::default();
     let mut step = |what: &str, names: Vec<String>, run: &dyn Fn(&[String]) -> Result<()>| {
         if names.is_empty() {
             return;
@@ -316,13 +399,14 @@ fn root_update(requested: Option<&Selection>) -> Result<(usize, usize)> {
         println!(">> {what}: {}", names.join(" "));
         match run(&names) {
             Ok(()) => {
-                ok += names.len();
                 log(&format!("OK      {what}: {}", names.join(" ")));
+                result.done.extend(names);
             }
             Err(e) => {
-                failed += names.len();
                 eprintln!("   Fehler: {e:#}");
                 log(&format!("FEHLER  {what}: {e:#}"));
+                let reason = format!("{e:#}");
+                result.failed.extend(names.into_iter().map(|n| (n, reason.clone())));
             }
         }
     };
@@ -367,8 +451,86 @@ fn root_update(requested: Option<&Selection>) -> Result<(usize, usize)> {
         };
         step("Flatpak", names, &|n| flatpak::update("--system", n));
     }
-    Ok((ok, failed))
+    Ok(result)
 }
+
+/// Was im Fenster oder Tray zur Installation ausgewählt ist.
+#[derive(Debug, Default, Clone)]
+struct Request {
+    /// Für den Root-Teil (apt, Snap, System-Flatpaks)
+    root: Selection,
+    /// Flatpaks nur für diesen Benutzer (ohne Rootrechte)
+    user_flatpak: Vec<String>,
+}
+
+impl Request {
+    fn from_found(f: &Found) -> Self {
+        Self {
+            root: Selection::from_found(f),
+            user_flatpak: f.flatpak_user.iter().map(|p| p.id.clone()).collect(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.root.apt.len() + self.root.snap.len() + self.root.flatpak.len() + self.user_flatpak.len()
+    }
+}
+
+/// Ausgang einer Installation aus Fenster oder Tray.
+#[derive(Debug, Default)]
+struct Outcome {
+    result: RootResult,
+    /// Die Passwortabfrage wurde abgebrochen – System-Updates wurden nicht installiert.
+    cancelled: bool,
+}
+
+/// Installiert eine Auswahl ohne Rootrechte: Benutzer-Flatpaks direkt, alles andere über `pkexec`
+/// (grafische Passwortabfrage). `status` meldet, was gerade passiert. Hält die gemeinsame Sperre,
+/// damit Fenster und Tray nie gleichzeitig installieren.
+fn install(req: &Request, status: &dyn Fn(&str)) -> Result<Outcome> {
+    let _lock = proc::Lock::try_acquire(WORK_LOCK).context("Es läuft schon eine Installation")?;
+    let mut out = Outcome::default();
+    if !req.user_flatpak.is_empty() {
+        status("Flatpak-Apps werden aktualisiert …");
+        match flatpak::update("--user", &req.user_flatpak) {
+            Ok(()) => {
+                log(&format!("OK      Flatpak (Benutzer): {}", req.user_flatpak.join(" ")));
+                out.result.done.extend(req.user_flatpak.iter().cloned());
+            }
+            Err(e) => {
+                log(&format!("FEHLER  Flatpak (Benutzer): {e:#}"));
+                let reason = format!("{e:#}");
+                out.result
+                    .failed
+                    .extend(req.user_flatpak.iter().map(|n| (n.clone(), reason.clone())));
+            }
+        }
+    }
+    if !req.root.is_empty() {
+        status("Bitte das Passwort eingeben – danach werden die System-Updates installiert …");
+        let o = proc::run_as_root_captured(&req.root.args(true))?;
+        if proc::root_cancelled(&o.status) {
+            out.cancelled = true;
+            return Ok(out);
+        }
+        match parse_result(&String::from_utf8_lossy(&o.stdout)) {
+            Some(r) => out.result.merge(r),
+            None => {
+                let err = String::from_utf8_lossy(&o.stderr);
+                let reason = err
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("unbekannter Fehler");
+                bail!("Die System-Updates konnten nicht installiert werden: {}", reason.trim());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Gemeinsame Sperre für Installationen aus Fenster und Tray.
+const WORK_LOCK: &str = "arbeit.lock";
 
 // ---------------------------------------------------------------------------
 // Befehle
@@ -393,9 +555,13 @@ fn update(yes: bool, quiet: bool) -> Result<bool> {
     let cfg = Config::load()?;
     if proc::is_root() && quiet {
         // systemd-Timer / sudo ohne Rückfrage: alles installieren, was root selbst findet.
-        let (ok, failed) = root_update(None)?;
-        log(&format!("Lauf fertig: {ok} erfolgreich, {failed} fehlgeschlagen"));
-        return Ok(failed == 0);
+        let r = root_update(None)?;
+        log(&format!(
+            "Lauf fertig: {} erfolgreich, {} fehlgeschlagen",
+            r.done.len(),
+            r.failed.len()
+        ));
+        return Ok(r.failed.is_empty());
     }
     println!("Suche Updates …\n");
     let found = search(&cfg);
@@ -422,12 +588,12 @@ fn update(yes: bool, quiet: bool) -> Result<bool> {
     let sel = Selection::from_found(&found);
     if !sel.is_empty() {
         if proc::is_root() {
-            let (o, f) = root_update(Some(&sel))?;
-            ok += o;
-            failed += f;
+            let r = root_update(Some(&sel))?;
+            ok += r.done.len();
+            failed += r.failed.len();
         } else {
-            let st = proc::run_as_root(&sel.args())?;
-            if st.code() == Some(126) || st.code() == Some(127) {
+            let st = proc::run_as_root(&sel.args(false))?;
+            if proc::root_cancelled(&st) {
                 println!("Abgebrochen – es wurde nichts installiert.");
                 return Ok(true);
             }
@@ -443,15 +609,50 @@ fn update(yes: bool, quiet: bool) -> Result<bool> {
     Ok(failed == 0)
 }
 
+/// Läuft eine grafische Sitzung (dann öffnet der Start ohne Befehl das Fenster)?
+fn graphical_session() -> bool {
+    ["WAYLAND_DISPLAY", "DISPLAY"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty()))
+}
+
 fn run(cli: Cli) -> Result<bool> {
-    match cli.cmd.unwrap_or(Cmd::Check) {
+    let default = if graphical_session() && !proc::is_root() {
+        Cmd::Gui
+    } else {
+        Cmd::Check
+    };
+    match cli.cmd.unwrap_or(default) {
+        Cmd::Gui => gui::run().map(|()| true),
+        Cmd::Tray => tray::run().map(|()| true),
         Cmd::Check => check(),
         Cmd::Update { yes, quiet } => update(yes, quiet),
-        Cmd::ElevatedUpdate { apt, snap, flatpak } => {
+        Cmd::ElevatedUpdate {
+            apt,
+            snap,
+            flatpak,
+            json,
+        } => {
             let sel = Selection { apt, snap, flatpak };
-            let (ok, failed) = root_update(Some(&sel))?;
-            log(&format!("Root-Teil fertig: {ok} erfolgreich, {failed} fehlgeschlagen"));
-            Ok(failed == 0)
+            let r = root_update(Some(&sel))?;
+            log(&format!(
+                "Root-Teil fertig: {} erfolgreich, {} fehlgeschlagen",
+                r.done.len(),
+                r.failed.len()
+            ));
+            if json {
+                println!("{RESULT_PREFIX}{}", serde_json::to_string(&r)?);
+            }
+            Ok(r.failed.is_empty())
+        }
+        Cmd::WriteIcon { path, size } => {
+            let size = size.clamp(16, 512);
+            std::fs::write(
+                &path,
+                crate::icon::png_rgba(size, size, &crate::icon::rgba(size, false)),
+            )
+            .with_context(|| format!("{} nicht schreibbar", path.display()))?;
+            Ok(true)
         }
     }
 }
@@ -500,9 +701,10 @@ mod tests {
             flatpak: vec!["org.mozilla.firefox".into()],
         };
         assert_eq!(
-            sel.args(),
+            sel.args(false),
             ["elevated-update", "--apt", "bash", "--flatpak", "org.mozilla.firefox"]
         );
+        assert_eq!(sel.args(true)[..2], ["elevated-update", "--json"]);
         assert!(Selection::default().is_empty());
     }
 
@@ -519,6 +721,42 @@ mod tests {
         .without_excluded(&cfg);
         assert_eq!(f.apt, vec![pkg("curl")]);
         assert_eq!(f.total(), 1);
+    }
+
+    #[test]
+    fn reads_last_result_line() {
+        let r = RootResult {
+            done: vec!["bash".into()],
+            failed: vec![("curl".into(), "Netz weg".into())],
+        };
+        let text = format!(
+            "Lese Paketlisten …\n{RESULT_PREFIX}{{\"done\":[],\"failed\":[]}}\n>> apt: bash\n{RESULT_PREFIX}{}\n",
+            serde_json::to_string(&r).unwrap()
+        );
+        assert_eq!(parse_result(&text), Some(r));
+        assert_eq!(parse_result("nur Text\nohne Ergebnis"), None);
+        assert_eq!(parse_result(&format!("{RESULT_PREFIX}kaputt")), None);
+    }
+
+    #[test]
+    fn user_settings_only_restrict() {
+        let mut sys = Config {
+            exclude: vec!["vlc".into()],
+            ..Default::default()
+        };
+        sys.restrict_with(Config {
+            exclude: vec!["gimp".into()],
+            disable_snap: true,
+            disable_flatpak: false,
+        });
+        assert!(sys.is_excluded("vlc") && sys.is_excluded("gimp") && sys.disable_snap);
+        // Ein Benutzer kann eine vom System abgeschaltete Quelle nicht wieder einschalten.
+        let mut sys = Config {
+            disable_flatpak: true,
+            ..Default::default()
+        };
+        sys.restrict_with(Config::default());
+        assert!(sys.disable_flatpak);
     }
 
     #[test]

@@ -336,9 +336,9 @@ Status prüfen: *Windows-Sicherheit → App- & Browsersteuerung → Smart App Co
 
 ## Linux (Ubuntu)
 
-**Stand: erste Stufe, nur Kommandozeile.** Getestet mit Ubuntu 24.04. Abwandlungen mit apt (Linux Mint,
-Pop!_OS, Zorin, Kubuntu) sollten genauso laufen. Fenster und Tray-Symbol unter Linux kommen später, macOS
-danach (siehe Issue #16).
+**Stand:** Fenster, Symbol im Infobereich und Kommandozeile – wie unter Windows. Getestet mit Ubuntu 24.04.
+Abwandlungen mit apt (Linux Mint, Pop!_OS, Zorin, Kubuntu) sollten genauso laufen. macOS folgt später
+(siehe Issue #16).
 
 **Quellen:** apt (Systempakete), Snap und Flatpak – jeweils nur, wenn sie installiert sind. Flatpak-Apps
 für alle Benutzer brauchen Rootrechte, Flatpak-Apps nur für den eigenen Benutzer nicht.
@@ -348,9 +348,28 @@ für alle Benutzer brauchen Rootrechte, Flatpak-Apps nur für den eigenen Benutz
 
 ```bash
 sudo apt install ./update-agent_0.4.6_amd64.deb
-update-agent              # verfügbare Updates anzeigen (wie: update-agent check)
+```
+
+Danach steht **Update-Agent** im Startmenü (Anwendungen). Ab der nächsten Anmeldung startet das Symbol im
+Infobereich von selbst.
+
+**Fenster:** Links die Navigation, rechts die Updates – nach Quelle gruppiert, alle angehakt. Ein Klick auf
+„… installieren“ installiert die angehakten Updates. Für System-Updates fragt Ubuntu einmal nach dem Passwort.
+Rechtsklick auf ein Update → „Nie aktualisieren“. Schließt man das Fenster, läuft der Agent im Infobereich weiter.
+
+**Symbol im Infobereich:** sucht beim Anmelden und dann alle 6 Stunden nach Updates (im Akkubetrieb nicht –
+das wird nachgeholt) und meldet neue Updates. Menü: Status, Update-Agent öffnen, Jetzt suchen, Alle Updates
+installieren, Beenden. Abschalten im Fenster unter *Allgemein → Beim Anmelden im Infobereich starten*.
+Unter GNOME braucht es dafür die Erweiterung „AppIndicator“ (bei Ubuntu schon dabei).
+
+**Kommandozeile:**
+
+```bash
+update-agent              # Fenster (ohne grafische Sitzung: wie update-agent check)
+update-agent check        # verfügbare Updates anzeigen
 update-agent update       # anzeigen, nachfragen, installieren
 update-agent update --yes # ohne Rückfrage
+update-agent tray         # nur das Symbol im Infobereich
 ```
 
 **Rootrechte:** Gesucht wird ohne Rootrechte. Zum Installieren startet sich der Agent über `pkexec` neu,
@@ -360,7 +379,7 @@ Benutzerordner bekommt nie Rootrechte. Der Teil mit Rootrechten sucht selbst noc
 nur Pakete, die dabei wirklich veraltet sind.
 
 **Automatische Updates** (systemd-Timer, wöchentlich sonntags gegen 3 Uhr, verpasste Termine werden
-nachgeholt). Im Paket enthalten, aber aus:
+nachgeholt). Im Paket enthalten, aber aus. Einschalten im Fenster unter *Automatisch installieren* oder:
 
 ```bash
 sudo systemctl enable --now update-agent.timer
@@ -368,7 +387,8 @@ systemctl list-timers update-agent.timer   # nächster Termin
 ```
 
 **Einstellungen:** `/etc/update-agent/config.json` gilt für alle, auch für die automatischen Updates.
-`~/.config/update-agent/config.json` gilt nur für den eigenen Benutzer und kann nur zusätzlich ausschließen.
+`~/.config/update-agent/config.json` gilt nur für den eigenen Benutzer (Fenster, Infobereich, Kommandozeile)
+und kann nur zusätzlich ausschließen. Das Fenster schreibt dorthin (Ausschlüsse, Snap/Flatpak einbeziehen).
 
 ```json
 { "exclude": ["firefox", "org.gimp.GIMP"], "disable_snap": false, "disable_flatpak": false }
@@ -431,10 +451,16 @@ src/
 ├── sys.rs        Sichere Pfade, Prozesse mit Zeitlimit, Installations-Sperre, Admin-Prüfung, UAC-Start
 ├── debug.rs      Nur im Debug-Build (`--features debug-tools`): ausführliches Protokoll, Diagnose-Fenster (F12)
 ├── report.rs     Fehlerberichte: anonyme Kennung, Platzhalter für Persönliches, vorausgefülltes GitHub-Issue
-├── linux/        Linux (Ubuntu): Kommandozeile, apt/Snap/Flatpak, Rootrechte über pkexec, feste Pfade
-├── text.rs       Textbausteine (Mehrzahl „1 Update / 3 Updates“, Hinweis zur Windows-Abfrage)
+├── linux/        Linux (Ubuntu): eigener Teil, Windows-Dateien werden dort nicht gebaut
+│   ├── mod.rs        Befehle, Suche, Installation, Root-Teil (`elevated-update`), Einstellungen, Log
+│   ├── gui.rs        Fenster (egui) – gleicher Aufbau wie unter Windows, Einzelinstanz über Socket
+│   ├── tray.rs       Symbol im Infobereich (eigener Prozess, GTK/AppIndicator), Hintergrundsuche
+│   ├── autostart.rs  Autostart des Symbols nach XDG-Regel (pro Benutzer abschaltbar)
+│   ├── proc.rs       Feste Pfade, Prozesse mit Zeitlimit, pkexec, Sperren, Akkubetrieb, Benachrichtigungen
+│   └── apt.rs, snap.rs, flatpak.rs  Je eine Paketquelle (Ausgabe lesen, aktualisieren)
+├── text.rs       Textbausteine (Mehrzahl „1 Update / 3 Updates“, Hinweis zur Windows-Abfrage) – auch Linux
 └── ps.rs         PowerShell-Hilfen (Skripte ausführen, Neustart planen)
-packaging/linux/  systemd-Dienst und -Timer, build-deb.sh (baut das .deb-Paket)
+packaging/linux/  systemd-Dienst und -Timer, Startmenü- und Autostart-Eintrag, build-deb.sh (baut das .deb-Paket)
 ```
 
 ## Bekannte Einschränkungen

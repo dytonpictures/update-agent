@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Update-Agent
+GenericName=Updates
+Comment=Updates für System, Snap und Flatpak an einem Ort
+Exec=/usr/bin/update-agent gui
+Icon=update-agent
+Terminal=false
+Categories=System;Settings;PackageManager;
+Keywords=Update;Aktualisierung;apt;Snap;Flatpak;
+StartupWMClass=update-agent

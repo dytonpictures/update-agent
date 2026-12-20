@@ -15,15 +15,21 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# Nur Windows (Oberfläche, Tray, Selbst-Update). Linux nutzt bisher nur die Kommandozeile.
+# Oberfläche und Tray (Windows und Linux)
+eframe = { version = "0.31", features = ["persistence"] }
+tray-icon = "0.21"
+
+# Nur Windows (Fenster-Handle, Selbst-Update)
 [target.'cfg(windows)'.dependencies]
 base64 = "0.22"
-eframe = { version = "0.31", features = ["persistence"] }
 raw-window-handle = "0.6"
-tray-icon = "0.21"
 ed25519-dalek = "2"
 sha2 = "0.10"
 getrandom = "0.2"
+
+# Nur Linux: GTK-Hauptschleife für das Tray-Symbol (AppIndicator), dieselbe Version wie in tray-icon
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
 
 [profile.release]
 opt-level = "z"

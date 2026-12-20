@@ -2,10 +2,9 @@
 # Lokal: cargo install cargo-deny --locked && cargo deny check
 
 [graph]
-# Geprüft wird der Windows-Graph. Die Linux-Version (src/linux) nutzt nur anyhow, clap, serde und
-# serde_json – alle auch hier enthalten. Ein Linux-Ziel würde die GTK-/Wayland-Abhängigkeiten der
-# Windows-Oberfläche mitprüfen, die unter Linux nie gebaut werden.
-targets = ["x86_64-pc-windows-msvc"]
+# Geprüft werden beide Plattformen: Windows (Hauptversion) und Linux (Ubuntu, mit GTK/Wayland für Fenster
+# und Tray).
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 
 [advisories]
 version = 2
@@ -23,6 +22,11 @@ ignore = [
     # Schlüssel; schlimmstenfalls würde eine gültige Signatur abgelehnt (kein Update), nie eine falsche
     # angenommen. ed25519-dalek 2.x verlangt curve25519-dalek ^4, eine behobene 4.x gibt es nicht.
     { id = "RUSTSEC-2026-0620", reason = "nur AVX-512-Backend (Nightly); wir bauen mit Stable, fester Schlüssel" },
+    # quick-xml 0.30 (nur Linux): kommt allein über das Makro zbus-lockstep-macros (Barrierefreiheit von
+    # egui/accesskit) und liest beim Kompilieren die mitgelieferten D-Bus-Beschreibungen – nie Daten von
+    # außen zur Laufzeit. Eine neuere Version lässt die Kette über eframe 0.31 nicht zu (D4).
+    { id = "RUSTSEC-2026-0194", reason = "nur beim Kompilieren (Makro), feste mitgelieferte XML-Dateien" },
+    { id = "RUSTSEC-2026-0195", reason = "nur beim Kompilieren (Makro), feste mitgelieferte XML-Dateien" },
 ]
 
 [licenses]
@@ -43,6 +47,10 @@ allow = [
     # Schriften, die egui mitbringt (epaint_default_fonts)
     "OFL-1.1",
     "Ubuntu-font-1.0",
+    # Nur Linux: option-ext (über dirs in tray-icon) – Copyleft nur auf Dateiebene, wir ändern die Datei nicht
+    "MPL-2.0",
+    # Nur Linux, nur beim Bauen: target-lexicon (über system-deps der GTK-Bindungen)
+    "Apache-2.0 WITH LLVM-exception",
 ]
 
 [bans]
