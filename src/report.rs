@@ -111,6 +111,8 @@ pub struct Private {
     pub user: String,
     pub computer: String,
     pub profile: String,
+    /// Domäne oder Arbeitsgruppe (bei Firmen-PCs oft der Firmenname).
+    pub domain: String,
 }
 
 impl Private {
@@ -120,6 +122,7 @@ impl Private {
             user: env("USERNAME"),
             computer: env("COMPUTERNAME"),
             profile: env("USERPROFILE"),
+            domain: env("USERDOMAIN"),
         }
     }
 }
@@ -130,24 +133,25 @@ fn replace_ci(text: &str, needle: &str, with: &str, whole_word: bool) -> String 
     if needle.chars().count() < 2 {
         return text.to_string();
     }
-    let lower_text: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+    // Zeichen für Zeichen vergleichen (jedes in Kleinschreibung): So bleiben die Positionen gleich, auch
+    // wenn ein Zeichen klein geschrieben länger wird (z. B. „İ“). Früher wurde dann gar nichts ersetzt.
+    let lower = |c: char| c.to_lowercase().collect::<String>();
     let chars: Vec<char> = text.chars().collect();
-    // Nur wenn Kleinschreibung die Länge nicht ändert, stimmen die Positionen überein.
-    if lower_text.len() != chars.len() {
-        return text.to_string();
-    }
-    let lower_needle: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    let needle: Vec<String> = needle.chars().map(lower).collect();
     let is_word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
     let mut out = String::new();
     let mut i = 0;
     while i < chars.len() {
-        let hit = lower_text[i..].starts_with(&lower_needle)
+        let hit = chars.len() - i >= needle.len()
+            && chars[i..i + needle.len()]
+                .iter()
+                .zip(&needle)
+                .all(|(c, n)| lower(*c) == *n)
             && (!whole_word
-                || (!is_word(i.checked_sub(1).and_then(|p| chars.get(p)))
-                    && !is_word(chars.get(i + lower_needle.len()))));
+                || (!is_word(i.checked_sub(1).and_then(|p| chars.get(p))) && !is_word(chars.get(i + needle.len()))));
         if hit {
             out.push_str(with);
-            i += lower_needle.len();
+            i += needle.len();
         } else {
             out.push(chars[i]);
             i += 1;
@@ -160,6 +164,7 @@ fn replace_ci(text: &str, needle: &str, with: &str, whole_word: bool) -> String 
 pub fn redact(text: &str, p: &Private) -> String {
     let mut t = replace_ci(text, &p.profile, "%USERPROFILE%", false);
     t = replace_ci(&t, &p.computer, "<PC>", true);
+    t = replace_ci(&t, &p.domain, "<Domäne>", true);
     replace_ci(&t, &p.user, "<Benutzer>", true)
 }
 
@@ -284,6 +289,7 @@ mod tests {
             user: "Max".into(),
             computer: "BUERO-PC".into(),
             profile: r"C:\Users\Max".into(),
+            domain: "FIRMA".into(),
         }
     }
 
@@ -311,8 +317,24 @@ mod tests {
             user: "a".into(),
             computer: String::new(),
             profile: String::new(),
+            domain: String::new(),
         };
         assert_eq!(redact("a b a", &p), "a b a");
+    }
+
+    #[test]
+    fn redacts_even_when_text_has_special_letters() {
+        // „İ“ wird klein geschrieben zu zwei Zeichen – früher blieb dann ALLES ungeschwärzt.
+        let t = redact(r"İstanbul: C:\Users\Max\x, max@FIRMA, PC buero-pc", &me());
+        assert_eq!(t, r"İstanbul: %USERPROFILE%\x, <Benutzer>@<Domäne>, PC <PC>");
+        // Auch der Name selbst darf solche Zeichen enthalten.
+        let p = Private {
+            user: "İlker".into(),
+            computer: String::new(),
+            profile: String::new(),
+            domain: String::new(),
+        };
+        assert_eq!(redact("Benutzer İLKER", &p), "Benutzer <Benutzer>");
     }
 
     #[test]
