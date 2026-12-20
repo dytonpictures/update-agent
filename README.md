@@ -466,6 +466,7 @@ src/
 ├── text.rs       Textbausteine (Mehrzahl „1 Update / 3 Updates“, Hinweis zur Windows-Abfrage) – auch Linux
 └── ps.rs         PowerShell-Hilfen (Skripte ausführen, Neustart planen)
 packaging/linux/  systemd-Dienst und -Timer, Startmenü- und Autostart-Eintrag, build-deb.sh (baut das .deb-Paket)
+server-rmm/       Gerüst der geplanten Serverversion (RMM, Docker) – noch nicht benutzbar
 ```
 
 ## Bekannte Einschränkungen
