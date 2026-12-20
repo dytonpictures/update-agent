@@ -320,7 +320,8 @@ Der Agent läuft oft mit Administratorrechten. Deshalb gilt:
 
 **Bekannte Restrisiken:**
 
-- winget ist ein App-Alias im Benutzerprofil. Ein Programm, das bereits als dein Benutzer läuft, könnte diesen Alias manipulieren. Das ist eine Eigenschaft von winget selbst.
+- winget ist ein App-Alias im Benutzerprofil. Ein Programm, das bereits als dein Benutzer läuft, könnte diesen Alias manipulieren. Das betrifft nur Läufe **ohne** Adminrechte. Mit Adminrechten (automatische Updates, Fenster als Administrator) startet der Agent winget seit 0.4.7 aus dem geschützten Ordner `C:\Program Files\WindowsApps`.
+- Was der Agent mit Adminrechten in deinen Benutzerordner schreibt (Log, Fehlerhinweis), schreibt er seit 0.4.7 nicht mehr, wenn dort eine Ordner-Verknüpfung liegt. Zwischen Prüfung und Schreiben bleibt ein sehr kurzes Zeitfenster.
 - Die EXE ist noch **nicht signiert** (siehe unten).
 - **Signaturschlüssel des Selbst-Updates:** Wer den privaten Schlüssel (GitHub-Secret `UPDATE_SIGNING_KEY`) hat, kann Updates für alle installierten Agenten ausliefern. Gerät er in falsche Hände: neuen Schlüssel erzeugen, Secret ersetzen, neuen öffentlichen Schlüssel in `update-signing-key.pub` committen, neue Version veröffentlichen und **auf allen PCs einmal von Hand installieren** – ältere Versionen vertrauen weiter dem alten Schlüssel ([docs/ota-einrichten.md](docs/ota-einrichten.md)).
 
