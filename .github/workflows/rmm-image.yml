@@ -41,5 +41,7 @@ jobs:
           for i in $(seq 1 20); do curl -fsS http://localhost:8080/health && break; sleep 1; done
           curl -fsS http://localhost:8080/ | grep "Noch nicht benutzbar"
           docker exec rmm /usr/local/bin/update-agent-rmm healthcheck
-          docker inspect --format '{{.Config.User}}' rmm | grep -q nonroot
+          # distroless :nonroot trägt den Benutzer als Nummer ein (65532 = nonroot), nie root/0.
+          user=$(docker inspect --format '{{.Config.User}}' rmm); echo "Benutzer: $user"
+          [[ "$user" == "nonroot" || "$user" == 65532* ]]
           docker rm -f rmm
