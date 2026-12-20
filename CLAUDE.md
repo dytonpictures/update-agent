@@ -22,7 +22,7 @@ cargo deny check                # Abhängigkeiten: Sicherheitslücken, Lizenzen,
 
 - Nur Windows: Das Projekt nutzt Win32-FFI, Registry, PowerShell, schtasks – auf anderen Plattformen nicht lauffähig.
 - **Smart App Control** blockiert auf dem Entwickler-PC ggf. lokale Cargo-Builds. Maßgeblich gebaut wird in GitHub Actions (`.github/workflows/build.yml`, `windows-latest`): Tests → Release-Build → Artefakt + SHA256.
-- Release: Version in `Cargo.toml` erhöhen, Abschnitt `## X.Y.Z` in `CHANGELOG.md` schreiben (wird zu den Release-Notizen, zu `notes` im Manifest und zu „Was ist neu?“ im Agenten), dann Tag `vX.Y.Z` pushen. Die Pipeline baut x64 und ARM64 und bricht ab, wenn Tag und `Cargo.toml`-Version nicht übereinstimmen, der CHANGELOG-Abschnitt fehlt oder das Manifest nicht signiert/geprüft werden kann (`docs/ota-einrichten.md`).
+- Release: Version in `Cargo.toml` erhöhen, Abschnitt `## X.Y.Z` in `CHANGELOG.md` schreiben (wird zu den Release-Notizen, zu `notes` im Manifest und zu „Was ist neu?“ im Agenten), dann Tag `vX.Y.Z` pushen. Das Release entsteht als **Vorabversion** (pre-release, OTA lädt nur `releases/latest`) und geht erst an alle Agenten, wenn es auf GitHub als „latest“ freigegeben wird; vorher lässt es sich gefahrlos löschen. Die Pipeline baut x64 und ARM64 und bricht ab, wenn Tag und `Cargo.toml`-Version nicht übereinstimmen, der CHANGELOG-Abschnitt fehlt oder das Manifest nicht signiert/geprüft werden kann (`docs/ota-einrichten.md`).
 - Unit-Tests existieren nur für reine Parse-/Hilfsfunktionen (winget-Tabellen, `choco outdated -r`, Versionsvergleich, Office-Feed, Argumentbau). Alles, was externe Tools aufruft, ist nicht getestet – neue Parse-Logik als reine Funktion herauslösen und testen.
 
 ## Architektur

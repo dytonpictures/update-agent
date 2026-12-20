@@ -104,8 +104,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "verify-manifest fehlgeschlagen – passt update-signing-key.pub zum Secret?" }
           Get-Content manifest.json
 
-      - name: Release erstellen
+      # Jedes Release startet als Vorabversion (pre-release): Installierte Agenten laden nur
+      # "releases/latest" – Vorabversionen zählen dort nicht. So lässt sich eine neue Version erst
+      # ausprobieren und im Notfall wieder löschen, bevor sie an alle PCs geht. Freigeben: Release auf
+      # GitHub bearbeiten, "Set as a pre-release" abwählen, "Set as the latest release" anhaken.
+      - name: Release erstellen (Vorabversion)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" target/release/update-agent.exe target/release/update-agent.exe.sha256 target/release/update-agent-arm64.exe target/release/update-agent-arm64.exe.sha256 manifest.json manifest.sig --title "Update-Agent ${{ github.ref_name }}" --notes-file release-notes.md
+        run: gh release create "${{ github.ref_name }}" target/release/update-agent.exe target/release/update-agent.exe.sha256 target/release/update-agent-arm64.exe target/release/update-agent-arm64.exe.sha256 manifest.json manifest.sig --prerelease --title "Update-Agent ${{ github.ref_name }}" --notes-file release-notes.md

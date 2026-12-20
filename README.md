@@ -99,6 +99,9 @@ Verteilt wird über **GitHub-Releases** dieses öffentlichen Repositories. Jedes
    ```
 
    Die Pipeline bricht ab, wenn der Tag nicht zur Version in `Cargo.toml` passt, der CHANGELOG-Abschnitt fehlt oder der Signaturschlüssel fehlt bzw. nicht zum eingebauten öffentlichen Schlüssel passt. Einmalige Einrichtung des Schlüssels: [docs/ota-einrichten.md](docs/ota-einrichten.md).
+3. Das Release entsteht als **Vorabversion** (pre-release). Installierte Agenten aktualisieren sich darauf noch **nicht** – sie holen nur die „neueste“ Version (`releases/latest`). Zum Ausprobieren die EXE aus dem Release von Hand laden.
+4. **Freigeben:** Release auf GitHub bearbeiten, „Set as a pre-release“ abwählen und „Set as the latest release“ anhaken. Ab dann aktualisieren sich alle installierten Agenten.
+   **Im Notfall zurückziehen** (solange es eine Vorabversion ist): Release und Tag löschen (`git push --delete origin v0.4.6`). Ist eine Version schon freigegeben, hilft nur eine neue, höhere Version – Agenten installieren nie eine ältere.
 
 ### Auf einem anderen PC installieren
 

@@ -58,6 +58,10 @@ Signatur mit dem eingebauten öffentlichen Schlüssel. Passt eines nicht, bricht
 
 Danach den Tag löschen (`git push --delete origin v0.4.5`), den Fehler beheben und neu taggen.
 
+Das Release entsteht als **Vorabversion**: Agenten laden nur `releases/latest` und sehen es noch nicht.
+Nach dem Ausprobieren auf GitHub freigeben („Set as a pre-release“ abwählen, „Set as the latest release“
+anhaken). Bis dahin lässt es sich samt Tag gefahrlos löschen.
+
 **Wichtig für bestehende PCs:** Versionen bis 0.4.0 kennen das neue Verfahren noch nicht. Auf diesen PCs
 0.4.5 einmal über das alte Selbst-Update (GitHub CLI) oder von Hand installieren (README, „Auf einem
 anderen PC installieren“). Ab 0.4.5 geht es dann ohne GitHub CLI weiter.
