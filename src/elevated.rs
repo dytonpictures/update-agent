@@ -97,20 +97,16 @@ pub fn is_result_name(name: &str) -> bool {
 /// Ergebnispfad prüfen: richtiger Dateiname, absoluter Pfad und kein Ordner auf dem Weg ist eine
 /// Verknüpfung (Junction/Symlink) – sonst ließe sich die Datei z. B. nach System32 umlenken.
 fn check_result_path(path: &Path) -> Result<()> {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     let name_ok = path.file_name().and_then(|n| n.to_str()).is_some_and(is_result_name);
     if !name_ok || !path.is_absolute() {
         bail!("Ungültige Ergebnisdatei: {}", path.display());
     }
-    for dir in path.ancestors().skip(1) {
-        if dir.parent().is_none() {
-            break; // Laufwerk selbst
-        }
-        let meta = std::fs::symlink_metadata(dir).with_context(|| format!("{} nicht lesbar", dir.display()))?;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            bail!("Ergebnisdatei liegt hinter einer Verknüpfung: {}", dir.display());
-        }
+    let parent = path.parent().context("Ergebnisdatei ohne Ordner")?;
+    if !parent.is_dir() {
+        bail!("Ordner der Ergebnisdatei fehlt: {}", parent.display());
+    }
+    if let Some(link) = crate::sys::link_on_path(path) {
+        bail!("Ergebnisdatei liegt hinter einer Verknüpfung: {}", link.display());
     }
     Ok(())
 }

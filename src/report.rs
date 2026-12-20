@@ -72,8 +72,7 @@ pub fn anon_id() -> String {
 /// Neue Kennung erzeugen (Knopf „Kennung zurücksetzen“).
 pub fn reset_id() -> Result<String> {
     let id = random_id()?;
-    let _ = std::fs::create_dir_all(data_dir());
-    std::fs::write(id_path(), &id).context("Kennung speichern")?;
+    crate::store::write_file(&id_path(), &id).context("Kennung speichern")?;
     Ok(id)
 }
 
@@ -83,13 +82,12 @@ pub fn reset_id() -> Result<String> {
 
 /// Einen Fehler für den Hinweis beim nächsten Öffnen merken (überschreibt einen älteren).
 pub fn note_problem(what: &str) {
-    let _ = std::fs::create_dir_all(data_dir());
     let line = format!(
         "{} – {}",
         crate::sys::local_now().stamp(),
         what.lines().next().unwrap_or(what)
     );
-    let _ = std::fs::write(problem_path(), line);
+    let _ = crate::store::write_file(&problem_path(), line);
 }
 
 /// Gemerkter Fehler, falls einer da ist.

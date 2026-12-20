@@ -176,6 +176,25 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
+/// Erste Verknüpfung (Junction, Symlink, Bereitstellungspunkt) auf dem Weg zu `path`, die Datei selbst
+/// eingeschlossen; `None`, wenn es keine gibt. Noch nicht vorhandene Teile zählen nicht.
+/// Für Schreibzugriffe mit Adminrechten in Ordner des Benutzers: Über eine Verknüpfung ließe sich
+/// sonst eine beliebige Datei (z. B. in System32) anlegen oder verändern.
+pub fn link_on_path(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    path.ancestors()
+        .take_while(|p| p.parent().is_some()) // das Laufwerk selbst nicht
+        .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0))
+        .map(Path::to_path_buf)
+}
+
+/// Darf dieser Prozess hier schreiben? Ohne Adminrechte immer (Windows prüft die Rechte selbst);
+/// mit Adminrechten nur, wenn keine Verknüpfung auf dem Weg liegt.
+pub fn safe_to_write(path: &Path) -> bool {
+    !is_admin() || link_on_path(path).is_none()
+}
+
 /// Liegt die laufende EXE an einem Ort, den nur Administratoren ändern können?
 pub fn exe_is_protected(exe: &Path) -> bool {
     let pf = program_files().to_string_lossy().to_lowercase();
@@ -779,6 +798,27 @@ pub const BUSY_ELSEWHERE: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_junction_on_the_way_to_a_file() {
+        let base = std::env::temp_dir().join(format!("update-agent-test-link-{}", std::process::id()));
+        let (real, link) = (base.join("real"), base.join("update-agent"));
+        std::fs::create_dir_all(&real).unwrap();
+        let ok = Command::new(system_tool("cmd.exe"))
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&real)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "Junction konnte nicht angelegt werden");
+        // So würde ein Angreifer den Log-Ordner umbiegen.
+        assert_eq!(link_on_path(&link.join("update-agent.log")), Some(link.clone()));
+        assert_eq!(link_on_path(&real.join("update-agent.log")), None);
+        std::fs::remove_dir(&link).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn names_windows_version() {

@@ -20,9 +20,8 @@ fn ensure_registered() {
         let _ = crate::sys::reg_set_sz(APP_ID_KEY, "DisplayName", "Update-Agent");
         if let Some(dir) = store::log_path().parent() {
             let icon = dir.join("icon.png");
-            let _ = std::fs::create_dir_all(dir);
             let png = crate::icon::png_rgba(64, 64, &crate::icon::rgba(64, false));
-            if std::fs::write(&icon, png).is_ok() {
+            if store::write_file(&icon, png).is_ok() {
                 let _ = crate::sys::reg_set_sz(APP_ID_KEY, "IconUri", &icon.display().to_string());
             }
         }

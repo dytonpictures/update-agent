@@ -4,13 +4,42 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn dir(env_var: &str) -> PathBuf {
+    // Ohne Umgebungsvariable nie ins aktuelle Verzeichnis (mit Adminrechten oft System32).
     let base = std::env::var_os(env_var)
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+        .or_else(crate::sys::local_app_data)
+        .unwrap_or_else(std::env::temp_dir);
     base.join("update-agent")
+}
+
+/// Eigene Dateien schreiben â€“ mit Adminrechten nur, wenn keine VerknÃ¼pfung auf dem Weg liegt
+/// (`sys::safe_to_write`). Der Ordner liegt im Benutzerprofil, das jedes Programm des Benutzers
+/// umbiegen kÃ¶nnte.
+pub fn write_file(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    if !crate::sys::safe_to_write(path) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "VerknÃ¼pfung im Pfad â€“ mit Adminrechten wird hier nicht geschrieben",
+        ));
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, contents)
+}
+
+/// Umbenennen, mit derselben PrÃ¼fung wie `write_file` fÃ¼r Quelle und Ziel.
+fn rename_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !crate::sys::safe_to_write(from) || !crate::sys::safe_to_write(to) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "VerknÃ¼pfung im Pfad â€“ mit Adminrechten wird hier nicht umbenannt",
+        ));
+    }
+    fs::rename(from, to)
 }
 
 pub fn config_path() -> PathBuf {
@@ -38,7 +67,7 @@ pub struct Config {
     /// Keinen Wiederherstellungspunkt vor Updates mit Adminrechten anlegen.
     #[serde(default)]
     pub disable_restore_point: bool,
-    /// Den Update-Agent NICHT automatisch über die automatischen Updates aktualisieren.
+    /// Den Update-Agent NICHT automatisch Ã¼ber die automatischen Updates aktualisieren.
     #[serde(default)]
     pub disable_agent_auto_update: bool,
 }
@@ -50,24 +79,21 @@ impl Config {
             return Ok(Self::default());
         }
         let text = fs::read_to_string(&path)?;
-        serde_json::from_str(&text).with_context(|| format!("Ungültige Konfiguration: {}", path.display()))
+        serde_json::from_str(&text).with_context(|| format!("UngÃ¼ltige Konfiguration: {}", path.display()))
     }
 
-    /// Speichert atomar: erst in eine temporäre Datei, dann umbenennen.
-    /// So bleibt bei Absturz oder Stromausfall nie eine halb geschriebene Datei zurück.
+    /// Speichert atomar: erst in eine temporÃ¤re Datei, dann umbenennen.
+    /// So bleibt bei Absturz oder Stromausfall nie eine halb geschriebene Datei zurÃ¼ck.
     pub fn save(&self) -> Result<()> {
         let path = config_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        fs::rename(&tmp, &path).context("Konfiguration konnte nicht gespeichert werden")?;
+        write_file(&tmp, serde_json::to_string_pretty(self)?)?;
+        rename_file(&tmp, &path).context("Konfiguration konnte nicht gespeichert werden")?;
         Ok(())
     }
 
-    /// Lädt, ändert und speichert in einem Schritt. Ist die Datei beschädigt, wird
-    /// NICHT überschrieben (sonst ginge die Ausschlussliste verloren) – stattdessen Fehler.
+    /// LÃ¤dt, Ã¤ndert und speichert in einem Schritt. Ist die Datei beschÃ¤digt, wird
+    /// NICHT Ã¼berschrieben (sonst ginge die Ausschlussliste verloren) â€“ stattdessen Fehler.
     pub fn modify(f: impl FnOnce(&mut Config)) -> Result<Config> {
         let mut cfg = Self::load()?;
         f(&mut cfg);
@@ -80,12 +106,12 @@ impl Config {
     }
 }
 
-/// Zuletzt gestartete Agent-Version (für die Meldung "wurde aktualisiert").
+/// Zuletzt gestartete Agent-Version (fÃ¼r die Meldung "wurde aktualisiert").
 pub fn last_version_path() -> PathBuf {
     dir("LOCALAPPDATA").join("last-version.txt")
 }
 
-/// Vorherige Version, wenn seitdem auf eine neuere aktualisiert wurde – sonst `None`
+/// Vorherige Version, wenn seitdem auf eine neuere aktualisiert wurde â€“ sonst `None`
 /// (Erstinstallation, gleiche Version oder Downgrade).
 pub fn version_change(previous: Option<&str>, current: &str) -> Option<String> {
     let prev = previous?.trim();
@@ -98,10 +124,7 @@ pub fn note_running_version(current: &str) -> Option<String> {
     let path = last_version_path();
     let previous = fs::read_to_string(&path).ok();
     if previous.as_deref().map(str::trim) != Some(current) {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = fs::write(&path, current);
+        let _ = write_file(&path, current);
     }
     version_change(previous.as_deref(), current)
 }
@@ -110,7 +133,7 @@ fn failures_path() -> PathBuf {
     dir("LOCALAPPDATA").join("failures.json")
 }
 
-/// Wie oft ist jedes Paket zuletzt hintereinander fehlgeschlagen? (Paket-ID → Anzahl)
+/// Wie oft ist jedes Paket zuletzt hintereinander fehlgeschlagen? (Paket-ID â†’ Anzahl)
 pub fn failure_counts() -> std::collections::BTreeMap<String, u32> {
     fs::read_to_string(failures_path())
         .ok()
@@ -118,8 +141,8 @@ pub fn failure_counts() -> std::collections::BTreeMap<String, u32> {
         .unwrap_or_default()
 }
 
-/// Ergebnis merken: Erfolg setzt den Zähler zurück, Fehler erhöht ihn. Gibt den neuen Stand zurück.
-/// Fehler beim Speichern werden ignoriert – das ist nur ein Hinweis-Zähler.
+/// Ergebnis merken: Erfolg setzt den ZÃ¤hler zurÃ¼ck, Fehler erhÃ¶ht ihn. Gibt den neuen Stand zurÃ¼ck.
+/// Fehler beim Speichern werden ignoriert â€“ das ist nur ein Hinweis-ZÃ¤hler.
 pub fn record_result(id: &str, ok: bool) -> u32 {
     let mut map = failure_counts();
     let count = if ok {
@@ -131,29 +154,30 @@ pub fn record_result(id: &str, ok: bool) -> u32 {
         *c
     };
     let path = failures_path();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if let Ok(text) = serde_json::to_string_pretty(&map) {
         let tmp = path.with_extension("json.tmp");
-        if fs::write(&tmp, text).is_ok() {
-            let _ = fs::rename(&tmp, &path);
+        if write_file(&tmp, text).is_ok() {
+            let _ = rename_file(&tmp, &path);
         }
     }
     count
 }
 
-/// Ab dieser Größe wird das Log nach `update-agent.log.1` verschoben (eine Generation).
+/// Ab dieser GrÃ¶ÃŸe wird das Log nach `update-agent.log.1` verschoben (eine Generation).
 const LOG_MAX_BYTES: u64 = 1024 * 1024;
 
 /// Schreibt eine Zeile mit Zeitstempel ins Log (Fehler beim Loggen werden ignoriert).
 pub fn log(msg: &str) {
     let path = log_path();
+    // Mit Adminrechten nie durch eine VerknÃ¼pfung hindurch (sonst Schreiben in fremde Dateien).
+    if !crate::sys::safe_to_write(&path) {
+        return;
+    }
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     if fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX_BYTES) {
-        let _ = fs::rename(&path, path.with_extension("log.1"));
+        let _ = rename_file(&path, &path.with_extension("log.1"));
     }
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
         let ts = crate::sys::local_now().stamp();
