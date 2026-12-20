@@ -350,12 +350,43 @@ impl App {
     fn navigation(&mut self, ctx: &egui::Context, g: &Shared) {
         let pending = g.pending_total();
         let excluded = self.cfg.exclude.len();
+        // Menü einklappbar (☰) – der Zustand bleibt über Programmstarts erhalten.
+        let nav_id = egui::Id::new("nav_collapsed");
+        let collapsed = ctx.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(nav_id));
+        if collapsed {
+            egui::SidePanel::left("nav_small")
+                .resizable(false)
+                .exact_width(40.0)
+                .show(ctx, |ui| {
+                    ui.add_space(8.0);
+                    if burger(ui).on_hover_text("Menü einblenden").clicked() {
+                        ctx.data_mut(|d| d.insert_persisted(nav_id, false));
+                    }
+                    ui.add_space(8.0);
+                    if g.busy.is_some() {
+                        spinner(ui, 16.0);
+                    } else if pending > 0 {
+                        ui.label(RichText::new(pending.to_string()).strong())
+                            .on_hover_text(crate::text::count(pending, "Update"));
+                    }
+                    if g.reboot_pending {
+                        ui.label(RichText::new("⚠").color(ORANGE))
+                            .on_hover_text("Neustart nötig");
+                    }
+                });
+            return;
+        }
         egui::SidePanel::left("nav")
             .resizable(false)
             .exact_width(200.0)
             .show(ctx, |ui| {
-                ui.add_space(10.0);
-                ui.heading(TITLE);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if burger(ui).on_hover_text("Menü einklappen").clicked() {
+                        ctx.data_mut(|d| d.insert_persisted(nav_id, true));
+                    }
+                    ui.heading(TITLE);
+                });
                 ui.add_space(10.0);
 
                 egui::CollapsingHeader::new(RichText::new("Übersicht").strong())
@@ -1484,6 +1515,26 @@ fn notes_lines(notes: &str) -> Vec<(bool, String)> {
             }
         })
         .collect()
+}
+
+/// Knopf mit drei Strichen (☰) – gezeichnet, damit er nicht von einer Schriftart abhängt.
+fn burger(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&response);
+        if response.hovered() {
+            ui.painter().rect_filled(rect, 4.0, visuals.weak_bg_fill);
+        }
+        let stroke = egui::Stroke::new(2.0_f32, visuals.fg_stroke.color);
+        for dy in [-6.0_f32, 0.0, 6.0] {
+            let y = rect.center().y + dy;
+            ui.painter().line_segment(
+                [egui::pos2(rect.left() + 5.0, y), egui::pos2(rect.right() - 5.0, y)],
+                stroke,
+            );
+        }
+    }
+    response
 }
 
 fn page_title(ui: &mut egui::Ui, title: &str) {
