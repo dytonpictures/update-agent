@@ -1,0 +1,48 @@
+# Baut die Linux-Version (Ubuntu, amd64) als .deb-Paket zum Ausprobieren.
+# Ergebnis nur als Download unter "Actions" -> Lauf -> Artifacts ("update-agent-linux", 14 Tage).
+# Bewusst KEIN Release: Linux-Pakete werden erst veröffentlicht, wenn das freigegeben ist.
+name: Linux-Build
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tests
+        run: cargo test --release --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: .deb-Paket
+        run: |
+          sh packaging/linux/build-deb.sh out
+          rm -rf out/pkg
+          cd out && sha256sum *.deb > SHA256SUMS
+
+      - name: Paket probeweise installieren
+        run: |
+          sudo dpkg -i out/*.deb
+          update-agent --version
+          update-agent check
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update-agent-linux
+          path: out/
+          retention-days: 14

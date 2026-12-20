@@ -1,34 +1,75 @@
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "linux")]
+fn main() -> std::process::ExitCode {
+    linux::main()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn main() {
+    eprintln!("Der Update-Agent läuft bisher nur unter Windows und Linux (Ubuntu). macOS folgt später.");
+    std::process::exit(2);
+}
+
+#[cfg(windows)]
 mod apps;
+#[cfg(windows)]
 mod autostart;
+#[cfg(windows)]
 mod choco;
+#[cfg(windows)]
 mod debug;
+#[cfg(windows)]
 mod elevated;
+#[cfg(windows)]
 mod gui;
+#[cfg(windows)]
 mod icon;
+#[cfg(windows)]
 mod installer;
+#[cfg(windows)]
 mod notify;
+#[cfg(windows)]
 mod office;
+#[cfg(windows)]
 mod ota;
+#[cfg(windows)]
 mod ps;
+#[cfg(windows)]
 mod report;
+#[cfg(windows)]
 mod restore;
+#[cfg(windows)]
 mod schedule;
+#[cfg(windows)]
 mod selfupdate;
+#[cfg(windows)]
 mod store;
+#[cfg(windows)]
 mod sys;
+#[cfg(windows)]
 mod text;
+#[cfg(windows)]
 mod tray;
+#[cfg(windows)]
 mod winget;
+#[cfg(windows)]
 mod winupdate;
 
+#[cfg(windows)]
 use anyhow::{bail, Context, Result};
+#[cfg(windows)]
 use clap::{Parser, Subcommand};
+#[cfg(windows)]
 use std::io::{self, BufRead, Write};
+#[cfg(windows)]
 use std::process::ExitCode;
+#[cfg(windows)]
 use store::{log, Config};
 
 /// Versionsanzeige; der Debug-Build ist daran erkennbar.
-const VERSION: &str = if debug::ON {
+const VERSION: &str = if cfg!(feature = "debug-tools") {
     concat!(env!("CARGO_PKG_VERSION"), "+debug")
 } else {
     env!("CARGO_PKG_VERSION")
@@ -40,6 +81,7 @@ const VERSION: &str = if debug::ON {
     version = VERSION,
     about = "Einfacher Update-Agent für Windows- und Programm-Updates"
 )]
+#[cfg(windows)]
 struct Cli {
     /// Ohne Befehl startet die grafische Oberfläche.
     #[command(subcommand)]
@@ -47,6 +89,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[cfg(windows)]
 enum Cmd {
     /// Grafische Oberfläche öffnen (Standard ohne Befehl)
     Gui {
@@ -240,6 +283,7 @@ enum Cmd {
 }
 
 #[derive(clap::Args, Clone, Copy)]
+#[cfg(windows)]
 struct Scope {
     /// Nur Programme (winget und – falls installiert – Chocolatey)
     #[arg(long, conflicts_with = "windows")]
@@ -249,6 +293,7 @@ struct Scope {
     windows: bool,
 }
 
+#[cfg(windows)]
 impl Scope {
     fn apps(self) -> bool {
         self.apps || !self.windows
@@ -259,6 +304,7 @@ impl Scope {
 }
 
 #[derive(Subcommand)]
+#[cfg(windows)]
 enum ExcludeCmd {
     /// winget-ID ausschließen (z. B. Mozilla.Firefox)
     Add { id: String },
@@ -268,6 +314,7 @@ enum ExcludeCmd {
     List,
 }
 
+#[cfg(windows)]
 fn main() -> ExitCode {
     // Abstürze immer ins Log schreiben – die Oberfläche hat keine sichtbare Konsole.
     let default_hook = std::panic::take_hook();
@@ -290,6 +337,7 @@ fn main() -> ExitCode {
 }
 
 /// Gibt `Ok(false)` zurück, wenn einzelne Updates fehlgeschlagen sind.
+#[cfg(windows)]
 fn run(cli: Cli) -> Result<bool> {
     match cli.cmd.unwrap_or(Cmd::Gui { tray: false }) {
         Cmd::Gui { tray } => gui::run(tray).map(|_| true),
@@ -494,6 +542,7 @@ fn run(cli: Cli) -> Result<bool> {
     }
 }
 
+#[cfg(windows)]
 fn check(scope: Scope) -> Result<bool> {
     let cfg = Config::load()?;
     if scope.apps() {
@@ -548,6 +597,7 @@ fn check(scope: Scope) -> Result<bool> {
 }
 
 /// Zeile für `check`/`update`: Titel, KB und Hinweis bei optionalen Updates.
+#[cfg(windows)]
 fn win_cli_line(u: &winupdate::WinUpdate) -> String {
     let mut s = format!("{} [{}]", u.title, u.kb);
     if u.optional {
@@ -556,6 +606,7 @@ fn win_cli_line(u: &winupdate::WinUpdate) -> String {
     s
 }
 
+#[cfg(windows)]
 fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
     let cfg = Config::load()?;
     let admin = ps::is_admin();
@@ -762,6 +813,7 @@ fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
 
 /// Neues Schlüsselpaar: privater Teil nur in eine neue Datei (nie auf die Konsole), öffentlicher Teil
 /// zusätzlich auf die Konsole (gehört nach `update-signing-key.pub`).
+#[cfg(windows)]
 fn gen_signing_key(out: &std::path::Path) -> Result<bool> {
     use std::io::Write as _;
     let seed = ota::new_seed()?;
@@ -788,6 +840,7 @@ fn gen_signing_key(out: &std::path::Path) -> Result<bool> {
 }
 
 /// Text der Benachrichtigung nach einem unbeaufsichtigten Lauf; `None`, wenn nichts passiert ist.
+#[cfg(windows)]
 fn run_summary(ok: usize, failed: usize, reboot: bool, agent: Option<&str>) -> Option<String> {
     if ok + failed == 0 && agent.is_none() {
         return None;
@@ -810,6 +863,7 @@ fn run_summary(ok: usize, failed: usize, reboot: bool, agent: Option<&str>) -> O
 
 /// Darf dieser Lauf den Agenten selbst aktualisieren? Nur der geplante Task (still, mit Adminrechten,
 /// aus dem geschützten Programmordner). Die Einstellung kann es nur abschalten.
+#[cfg(windows)]
 fn unattended_agent_update_allowed(cfg: &Config, admin: bool, quiet: bool) -> bool {
     quiet && admin && sys::running_installed() && !cfg.disable_agent_auto_update && ota::public_key().is_some()
 }
@@ -818,6 +872,7 @@ fn unattended_agent_update_allowed(cfg: &Config, admin: bool, quiet: bool) -> bo
 /// direkt in den geschützten Programmordner geladen und dort gegen das signierte Manifest geprüft.
 /// Laufende Agent-Prozesse (Tray) laufen weiter und starten sich später selbst neu.
 /// Gibt die installierte Version zurück; Fehler landen nur im Log.
+#[cfg(windows)]
 fn self_update_unattended() -> Option<String> {
     let result = (|| -> Result<Option<String>> {
         let m = ota::latest()?;
@@ -854,6 +909,7 @@ fn self_update_unattended() -> Option<String> {
     }
 }
 
+#[cfg(windows)]
 fn exclude(action: ExcludeCmd) -> Result<bool> {
     match action {
         ExcludeCmd::Add { id } => {
@@ -883,6 +939,7 @@ fn exclude(action: ExcludeCmd) -> Result<bool> {
 }
 
 /// Installiert den Agenten auf diesem PC. Ohne Adminrechte wird per UAC nachgefragt.
+#[cfg(windows)]
 fn install_self(opts: &installer::Options, launch: bool) -> Result<bool> {
     // Die Neuinstallation beendet andere Agent-Prozesse – nie während eines Update-Laufs. Den Admin-Teil
     // (`--skip-user`) startet ein Aufrufer, der die Sperre schon hält.
@@ -930,6 +987,7 @@ fn install_self(opts: &installer::Options, launch: bool) -> Result<bool> {
 }
 
 /// Entfernt den Agenten von diesem PC.
+#[cfg(windows)]
 fn uninstall(quiet: bool, purge: bool, keep_pid: Option<u32>, skip_user: bool) -> Result<bool> {
     if installer::installed_version().is_none() && !quiet {
         println!("Update-Agent ist auf diesem PC nicht installiert.");
@@ -975,6 +1033,7 @@ fn uninstall(quiet: bool, purge: bool, keep_pid: Option<u32>, skip_user: bool) -
 }
 
 /// Paket-Beschreibung für gezielte Befehle (installierte Version ist hier egal).
+#[cfg(windows)]
 fn package(id: &str, choco: bool) -> apps::Upgrade {
     let is_office = id.eq_ignore_ascii_case("office") || id.eq_ignore_ascii_case(office::ID);
     let source = if is_office {
@@ -997,6 +1056,7 @@ fn package(id: &str, choco: bool) -> apps::Upgrade {
     }
 }
 
+#[cfg(windows)]
 fn confirm(question: &str) -> Result<bool> {
     print!("{question} [j/N] ");
     io::stdout().flush()?;
@@ -1005,6 +1065,7 @@ fn confirm(question: &str) -> Result<bool> {
     Ok(matches!(line.trim().to_lowercase().as_str(), "j" | "ja" | "y" | "yes"))
 }
 
+#[cfg(windows)]
 fn validate_time(t: &str) -> Result<()> {
     let b = t.as_bytes();
     let ok = b.len() == 5
@@ -1018,6 +1079,7 @@ fn validate_time(t: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn trunc(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
@@ -1027,6 +1089,7 @@ fn trunc(s: &str, max: usize) -> String {
 }
 
 /// Agent-Update prüfen und (ohne `check_only`) installieren.
+#[cfg(windows)]
 fn self_update(check_only: bool) -> Result<bool> {
     use selfupdate::Check;
     if !sys::running_installed() {
@@ -1064,6 +1127,7 @@ fn self_update(check_only: bool) -> Result<bool> {
 }
 
 #[cfg(test)]
+#[cfg(windows)]
 mod tests {
     use super::*;
 

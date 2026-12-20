@@ -25,6 +25,7 @@ Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlu
 - [Konfiguration](#konfiguration)
 - [Log](#log)
 - [Smart App Control & Signierung](#smart-app-control--signierung)
+- [Linux (Ubuntu)](#linux-ubuntu)
 - [Bauen](#bauen)
 - [Projektstruktur](#projektstruktur)
 - [Bekannte Einschränkungen](#bekannte-einschränkungen)
@@ -333,6 +334,48 @@ Status prüfen: *Windows-Sicherheit → App- & Browsersteuerung → Smart App Co
 
 **Lösung:** die EXE mit einem Code-Signing-Zertifikat einer von Microsoft anerkannten Zertifizierungsstelle signieren (OV-Zertifikat, auch für Privatpersonen erhältlich). In `.github/workflows/build.yml` ist dafür bereits ein Platz vorgesehen.
 
+## Linux (Ubuntu)
+
+**Stand: erste Stufe, nur Kommandozeile.** Getestet mit Ubuntu 24.04. Abwandlungen mit apt (Linux Mint,
+Pop!_OS, Zorin, Kubuntu) sollten genauso laufen. Fenster und Tray-Symbol unter Linux kommen später, macOS
+danach (siehe Issue #16).
+
+**Quellen:** apt (Systempakete), Snap und Flatpak – jeweils nur, wenn sie installiert sind. Flatpak-Apps
+für alle Benutzer brauchen Rootrechte, Flatpak-Apps nur für den eigenen Benutzer nicht.
+
+**Installieren:** Das Paket `update-agent_<version>_amd64.deb` kommt bisher nur als Download aus
+*Actions → Linux-Build → Artifacts*. Es wird noch nicht als Release veröffentlicht.
+
+```bash
+sudo apt install ./update-agent_0.4.6_amd64.deb
+update-agent              # verfügbare Updates anzeigen (wie: update-agent check)
+update-agent update       # anzeigen, nachfragen, installieren
+update-agent update --yes # ohne Rückfrage
+```
+
+**Rootrechte:** Gesucht wird ohne Rootrechte. Zum Installieren startet sich der Agent über `pkexec` neu,
+das nach dem Passwort fragt (wie die UAC-Abfrage unter Windows). Ohne `pkexec` geht `sudo update-agent update`.
+Das klappt nur mit der installierten Datei `/usr/bin/update-agent` (gehört root). Eine Kopie im
+Benutzerordner bekommt nie Rootrechte. Der Teil mit Rootrechten sucht selbst noch einmal und installiert
+nur Pakete, die dabei wirklich veraltet sind.
+
+**Automatische Updates** (systemd-Timer, wöchentlich sonntags gegen 3 Uhr, verpasste Termine werden
+nachgeholt). Im Paket enthalten, aber aus:
+
+```bash
+sudo systemctl enable --now update-agent.timer
+systemctl list-timers update-agent.timer   # nächster Termin
+```
+
+**Einstellungen:** `/etc/update-agent/config.json` gilt für alle, auch für die automatischen Updates.
+`~/.config/update-agent/config.json` gilt nur für den eigenen Benutzer und kann nur zusätzlich ausschließen.
+
+```json
+{ "exclude": ["firefox", "org.gimp.GIMP"], "disable_snap": false, "disable_flatpak": false }
+```
+
+**Log:** `/var/log/update-agent.log` (mit Rootrechten) bzw. `~/.local/state/update-agent/update-agent.log`.
+
 ## Bauen
 
 Smart App Control blockiert auch lokale Rust-Builds (Cargo erzeugt und startet unsignierte Hilfsprogramme). Deshalb wird **in der Cloud** gebaut:
@@ -388,8 +431,10 @@ src/
 ├── sys.rs        Sichere Pfade, Prozesse mit Zeitlimit, Installations-Sperre, Admin-Prüfung, UAC-Start
 ├── debug.rs      Nur im Debug-Build (`--features debug-tools`): ausführliches Protokoll, Diagnose-Fenster (F12)
 ├── report.rs     Fehlerberichte: anonyme Kennung, Platzhalter für Persönliches, vorausgefülltes GitHub-Issue
+├── linux/        Linux (Ubuntu): Kommandozeile, apt/Snap/Flatpak, Rootrechte über pkexec, feste Pfade
 ├── text.rs       Textbausteine (Mehrzahl „1 Update / 3 Updates“, Hinweis zur Windows-Abfrage)
 └── ps.rs         PowerShell-Hilfen (Skripte ausführen, Neustart planen)
+packaging/linux/  systemd-Dienst und -Timer, build-deb.sh (baut das .deb-Paket)
 ```
 
 ## Bekannte Einschränkungen

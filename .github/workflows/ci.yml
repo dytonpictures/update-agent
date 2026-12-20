@@ -52,6 +52,27 @@ jobs:
       - name: Tests
         run: cargo test --locked
 
+  linux:
+    name: Linux (Ubuntu) – Format, Clippy, Tests
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
+
   deps:
     name: Abhängigkeiten (Sicherheit, Lizenzen, Herkunft)
     runs-on: ubuntu-latest

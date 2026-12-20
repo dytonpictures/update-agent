@@ -2,7 +2,9 @@
 # Lokal: cargo install cargo-deny --locked && cargo deny check
 
 [graph]
-# Der Agent läuft nur unter Windows – Abhängigkeiten anderer Plattformen ignorieren.
+# Geprüft wird der Windows-Graph. Die Linux-Version (src/linux) nutzt nur anyhow, clap, serde und
+# serde_json – alle auch hier enthalten. Ein Linux-Ziel würde die GTK-/Wayland-Abhängigkeiten der
+# Windows-Oberfläche mitprüfen, die unter Linux nie gebaut werden.
 targets = ["x86_64-pc-windows-msvc"]
 
 [advisories]

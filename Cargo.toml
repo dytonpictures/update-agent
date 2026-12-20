@@ -11,13 +11,16 @@ debug-tools = []
 
 [dependencies]
 anyhow = "1"
-base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Nur Windows (Oberfläche, Tray, Selbst-Update). Linux nutzt bisher nur die Kommandozeile.
+[target.'cfg(windows)'.dependencies]
+base64 = "0.22"
 eframe = { version = "0.31", features = ["persistence"] }
 raw-window-handle = "0.6"
 tray-icon = "0.21"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 ed25519-dalek = "2"
 sha2 = "0.10"
 getrandom = "0.2"
