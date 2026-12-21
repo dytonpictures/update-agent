@@ -4,8 +4,8 @@
 
 **Blockiert durch:** 02 (Einstellungen für das Linux-Selbst-Update übernehmen (PR #23))
 
-**Status:** bereit
+**Status:** erledigt
 
-- [ ] Die Ergänzung aus PR #23 steht in der neuen Aufteilung
-- [ ] Der Entwurf nennt 0.4.9 statt 0.5.0
-- [ ] Alles ist in `main`
+- [x] Die Ergänzung aus PR #23 steht in der neuen Aufteilung
+- [x] Der Entwurf nennt 0.4.9 statt 0.5.0
+- [x] Alles ist in `main`
