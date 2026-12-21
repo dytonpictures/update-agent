@@ -84,6 +84,12 @@ enum Cmd {
         #[arg(value_parser = ["stable", "beta"])]
         kanal: Option<String>,
     },
+    /// Neue Versionen des Agenten bei den automatischen Updates ohne Rückfrage installieren (on, Standard)
+    /// oder nicht (off) – gilt für alle, ändern braucht Rootrechte
+    AgentAutoUpdate {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
     /// Intern: Root-Teil des Selbst-Updates (über pkexec) – lädt und prüft das Manifest selbst
     #[command(hide = true)]
     InstallVerified,
@@ -161,6 +167,21 @@ impl Config {
         let tmp = path.with_extension("json.neu");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    /// Einstellungen für alle schreiben (`/etc/update-agent/config.json`, nur als root, atomar).
+    fn save_system(&self) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        if !proc::is_root() {
+            bail!("Diese Einstellung lässt sich nur mit Rootrechten ändern");
+        }
+        let path = std::path::Path::new(SYSTEM_CONFIG);
+        std::fs::create_dir_all(path.parent().expect("hat einen Ordner"))?;
+        let tmp = path.with_extension("json.neu");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))?;
+        std::fs::rename(&tmp, path)?;
         Ok(())
     }
 
@@ -723,6 +744,14 @@ fn run(cli: Cli) -> Result<bool> {
                 log(&format!("Update-Kanal: {k}"));
             }
             println!("Update-Kanal: {}", selfupdate::name(selfupdate::beta()));
+            Ok(true)
+        }
+        Cmd::AgentAutoUpdate { state } => {
+            let mut c = Config::read(std::path::Path::new(SYSTEM_CONFIG))?;
+            c.disable_agent_auto_update = state == "off";
+            c.save_system()?;
+            log(&format!("Agent automatisch aktualisieren: {state}"));
+            println!("Update-Agent automatisch aktualisieren: {state}");
             Ok(true)
         }
         Cmd::InstallVerified => {

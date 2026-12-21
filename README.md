@@ -380,13 +380,15 @@ update-agent update --yes # ohne Rückfrage
 update-agent tray         # nur das Symbol im Infobereich
 update-agent self-update  # neue Version des Agenten installieren (--check: nur prüfen)
 update-agent channel      # Update-Kanal anzeigen; sudo update-agent channel beta|stable ändert ihn
+sudo update-agent agent-auto-update on|off   # neue Agent-Versionen bei den automatischen Updates
 ```
 
 **Neue Versionen des Agenten** (ab 0.4.9, wie unter Windows): Nach jeder Suche schaut der Agent im
 öffentlichen Release nach einer neuen Version. Gibt es eine, steht im Fenster „Neue Version … ist da“ mit
 dem Knopf *Jetzt aktualisieren* (fragt nach dem Passwort), das Symbol im Infobereich meldet sie einmal.
-Sind die automatischen Updates an, installiert der systemd-Timer sie ohne Rückfrage – abschalten mit
-`"disable_agent_auto_update": true` in `/etc/update-agent/config.json`. Installiert wird nur, was mit dem
+Sind die automatischen Updates an, installiert der systemd-Timer sie ohne Rückfrage – abschalten im Fenster
+unter *Allgemein → Update-Agent automatisch aktualisieren* (fragt nach dem Passwort, gilt für alle) oder mit
+`sudo update-agent agent-auto-update off`. Dort lässt sich auch *Vorabversionen testen (Beta)* einschalten. Installiert wird nur, was mit dem
 eingebauten Schlüssel signiert ist (`manifest-linux.json`), neuer ist und Größe und SHA256 aus dem Manifest
 hat. Der Teil mit Rootrechten lädt und prüft alles selbst. Fenster und Symbol starten danach von selbst
 mit der neuen Version neu. Kanal *beta* (auch Vorabversionen) steht in `/etc/update-agent/kanal.txt`.
