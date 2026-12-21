@@ -1,0 +1,47 @@
+# Baut das Docker-Abbild der geplanten Serverversion (server-rmm) und prüft, dass es startet.
+# Bewusst KEINE Veröffentlichung in einer Registry – das Abbild ist noch nicht benutzbar.
+name: RMM-Abbild
+
+on:
+  push:
+    branches: [main, "claude/**"]
+    paths: ["server-rmm/**", ".github/workflows/rmm-image.yml"]
+  pull_request:
+    paths: ["server-rmm/**", ".github/workflows/rmm-image.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Format, Clippy, Tests
+        working-directory: server-rmm
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+
+      - name: Abbild bauen
+        run: docker build -t update-agent-rmm:test server-rmm
+
+      - name: Abbild starten und prüfen
+        run: |
+          docker run -d --name rmm -p 8080:8080 update-agent-rmm:test
+          for i in $(seq 1 20); do curl -fsS http://localhost:8080/health && break; sleep 1; done
+          curl -fsS http://localhost:8080/ | grep "Noch nicht benutzbar"
+          docker exec rmm /usr/local/bin/update-agent-rmm healthcheck
+          # distroless :nonroot trägt den Benutzer als Nummer ein (65532 = nonroot), nie root/0.
+          user=$(docker inspect --format '{{.Config.User}}' rmm); echo "Benutzer: $user"
+          [[ "$user" == "nonroot" || "$user" == 65532* ]]
+          docker rm -f rmm

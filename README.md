@@ -25,6 +25,7 @@ Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlu
 - [Konfiguration](#konfiguration)
 - [Log](#log)
 - [Smart App Control & Signierung](#smart-app-control--signierung)
+- [Linux (Ubuntu)](#linux-ubuntu)
 - [Bauen](#bauen)
 - [Projektstruktur](#projektstruktur)
 - [Bekannte Einschränkungen](#bekannte-einschränkungen)
@@ -86,7 +87,7 @@ Die Installation legt an:
 
 ## Auf andere PCs verteilen
 
-Verteilt wird über **GitHub-Releases** dieses öffentlichen Repositories. Jedes Release enthält `update-agent.exe` (x64), `update-agent-arm64.exe` (ARM64), je eine `.sha256`-Datei sowie `manifest.json` und `manifest.sig` für das Selbst-Update.
+Verteilt wird über **GitHub-Releases** dieses öffentlichen Repositories. Jedes Release enthält `update-agent.exe` (x64), `update-agent-arm64.exe` (ARM64), je eine `.sha256`-Datei sowie `manifest.json` und `manifest.sig` für das Selbst-Update. Ab 0.4.8 kommen das Linux-Paket `update-agent_<version>_amd64.deb` (siehe [Linux](#linux-ubuntu); das Manifest der Windows-Agenten betrifft es nicht) und je eine Software-Stückliste (SBOM, CycloneDX) für Windows und Linux dazu: `update-agent-sbom-windows.cdx.json`, `update-agent-sbom-linux.cdx.json` – sie listet alle enthaltenen Bibliotheken mit Version.
 
 ### Neue Version veröffentlichen
 
@@ -338,6 +339,71 @@ Status prüfen: *Windows-Sicherheit → App- & Browsersteuerung → Smart App Co
 
 **Lösung:** die EXE mit einem Code-Signing-Zertifikat einer von Microsoft anerkannten Zertifizierungsstelle signieren (OV-Zertifikat, auch für Privatpersonen erhältlich). In `.github/workflows/build.yml` ist dafür bereits ein Platz vorgesehen.
 
+## Linux (Ubuntu)
+
+**Stand:** Fenster, Symbol im Infobereich und Kommandozeile – wie unter Windows. Getestet mit Ubuntu 24.04.
+Abwandlungen mit apt (Linux Mint, Pop!_OS, Zorin, Kubuntu) sollten genauso laufen. macOS folgt später
+(siehe Issue #16).
+
+**Quellen:** apt (Systempakete), Snap und Flatpak – jeweils nur, wenn sie installiert sind. Flatpak-Apps
+für alle Benutzer brauchen Rootrechte, Flatpak-Apps nur für den eigenen Benutzer nicht.
+
+**Installieren:** Ab Version 0.4.8 hängt das Paket `update-agent_<version>_amd64.deb` mit seiner
+`.sha256`-Datei an jedem [Release](https://github.com/dytonpictures/update-agent/releases). Zwischenstände
+gibt es unter *Actions → Linux-Build → Artifacts*. Neue Versionen installierst du vorerst von Hand,
+ein Selbst-Update für Linux gibt es noch nicht.
+
+```bash
+sha256sum -c update-agent_0.4.8_amd64.deb.sha256
+sudo apt install ./update-agent_0.4.8_amd64.deb
+```
+
+Danach steht **Update-Agent** im Startmenü (Anwendungen). Ab der nächsten Anmeldung startet das Symbol im
+Infobereich von selbst.
+
+**Fenster:** Links die Navigation, rechts die Updates – nach Quelle gruppiert, alle angehakt. Ein Klick auf
+„… installieren“ installiert die angehakten Updates. Für System-Updates fragt Ubuntu einmal nach dem Passwort.
+Rechtsklick auf ein Update → „Nie aktualisieren“. Schließt man das Fenster, läuft der Agent im Infobereich weiter.
+
+**Symbol im Infobereich:** sucht beim Anmelden und dann alle 6 Stunden nach Updates (im Akkubetrieb nicht –
+das wird nachgeholt) und meldet neue Updates. Menü: Status, Update-Agent öffnen, Jetzt suchen, Alle Updates
+installieren, Beenden. Abschalten im Fenster unter *Allgemein → Beim Anmelden im Infobereich starten*.
+Unter GNOME braucht es dafür die Erweiterung „AppIndicator“ (bei Ubuntu schon dabei).
+
+**Kommandozeile:**
+
+```bash
+update-agent              # Fenster (ohne grafische Sitzung: wie update-agent check)
+update-agent check        # verfügbare Updates anzeigen
+update-agent update       # anzeigen, nachfragen, installieren
+update-agent update --yes # ohne Rückfrage
+update-agent tray         # nur das Symbol im Infobereich
+```
+
+**Rootrechte:** Gesucht wird ohne Rootrechte. Zum Installieren startet sich der Agent über `pkexec` neu,
+das nach dem Passwort fragt (wie die UAC-Abfrage unter Windows). Ohne `pkexec` geht `sudo update-agent update`.
+Das klappt nur mit der installierten Datei `/usr/bin/update-agent` (gehört root). Eine Kopie im
+Benutzerordner bekommt nie Rootrechte. Der Teil mit Rootrechten sucht selbst noch einmal und installiert
+nur Pakete, die dabei wirklich veraltet sind.
+
+**Automatische Updates** (systemd-Timer, wöchentlich sonntags gegen 3 Uhr, verpasste Termine werden
+nachgeholt). Im Paket enthalten, aber aus. Einschalten im Fenster unter *Automatisch installieren* oder:
+
+```bash
+sudo systemctl enable --now update-agent.timer
+systemctl list-timers update-agent.timer   # nächster Termin
+```
+
+**Einstellungen:** `/etc/update-agent/config.json` gilt für alle, auch für die automatischen Updates.
+`~/.config/update-agent/config.json` gilt nur für den eigenen Benutzer (Fenster, Infobereich, Kommandozeile)
+und kann nur zusätzlich ausschließen. Das Fenster schreibt dorthin (Ausschlüsse, Snap/Flatpak einbeziehen).
+
+```json
+{ "exclude": ["firefox", "org.gimp.GIMP"], "disable_snap": false, "disable_flatpak": false }
+```
+
+**Log:** `/var/log/update-agent.log` (mit Rootrechten) bzw. `~/.local/state/update-agent/update-agent.log`.
+
 ## Bauen
 
 Smart App Control blockiert auch lokale Rust-Builds (Cargo erzeugt und startet unsignierte Hilfsprogramme). Deshalb wird **in der Cloud** gebaut:
@@ -393,8 +459,17 @@ src/
 ├── sys.rs        Sichere Pfade, Prozesse mit Zeitlimit, Installations-Sperre, Admin-Prüfung, UAC-Start
 ├── debug.rs      Nur im Debug-Build (`--features debug-tools`): ausführliches Protokoll, Diagnose-Fenster (F12)
 ├── report.rs     Fehlerberichte: anonyme Kennung, Platzhalter für Persönliches, vorausgefülltes GitHub-Issue
-├── text.rs       Textbausteine (Mehrzahl „1 Update / 3 Updates“, Hinweis zur Windows-Abfrage)
+├── linux/        Linux (Ubuntu): eigener Teil, Windows-Dateien werden dort nicht gebaut
+│   ├── mod.rs        Befehle, Suche, Installation, Root-Teil (`elevated-update`), Einstellungen, Log
+│   ├── gui.rs        Fenster (egui) – gleicher Aufbau wie unter Windows, Einzelinstanz über Socket
+│   ├── tray.rs       Symbol im Infobereich (eigener Prozess, GTK/AppIndicator), Hintergrundsuche
+│   ├── autostart.rs  Autostart des Symbols nach XDG-Regel (pro Benutzer abschaltbar)
+│   ├── proc.rs       Feste Pfade, Prozesse mit Zeitlimit, pkexec, Sperren, Akkubetrieb, Benachrichtigungen
+│   └── apt.rs, snap.rs, flatpak.rs  Je eine Paketquelle (Ausgabe lesen, aktualisieren)
+├── text.rs       Textbausteine (Mehrzahl „1 Update / 3 Updates“, Hinweis zur Windows-Abfrage) – auch Linux
 └── ps.rs         PowerShell-Hilfen (Skripte ausführen, Neustart planen)
+packaging/linux/  systemd-Dienst und -Timer, Startmenü- und Autostart-Eintrag, build-deb.sh (baut das .deb-Paket)
+server-rmm/       Gerüst der geplanten Serverversion (RMM, Docker) – noch nicht benutzbar
 ```
 
 ## Bekannte Einschränkungen

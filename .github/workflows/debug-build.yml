@@ -20,7 +20,7 @@ jobs:
       CARGO_PROFILE_RELEASE_DEBUG: "true"
       CARGO_PROFILE_RELEASE_STRIP: "none"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -60,7 +60,7 @@ jobs:
           Die .pdb-Dateien sind die Debug-Symbole für WinDbg / Visual Studio.
           "@ | Out-File out/LIESMICH.txt -Encoding utf8
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: update-agent-debug
           path: out/
