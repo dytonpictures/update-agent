@@ -1,15 +1,15 @@
 //! Bettet Programmsymbol und Versionsangaben (Name „Update-Agent“, Herausgeber, Version) in die EXE ein
 //! (Explorer, Taskleiste, Task-Manager, Verknüpfungen, Apps & Features).
 //!
-//! Das Symbol wird aus derselben Datei gezeichnet wie zur Laufzeit (`src/icon.rs`) und als
+//! Das Symbol wird aus derselben Datei gezeichnet wie zur Laufzeit (`src/kern/icon.rs`) und als
 //! Windows-Ressource (.res) direkt an den MSVC-Linker gegeben – ohne Ressourcen-Compiler.
 
-#[path = "src/icon.rs"]
+#[path = "src/kern/icon.rs"]
 #[allow(dead_code)]
 mod icon;
 
 fn main() {
-    println!("cargo:rerun-if-changed=src/icon.rs");
+    println!("cargo:rerun-if-changed=src/kern/icon.rs");
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return; // .res versteht nur der MSVC-Linker

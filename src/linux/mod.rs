@@ -6,14 +6,14 @@
 //! über `pkexec` neu (fragt nach dem Passwort). Der Root-Teil sucht selbst frisch und installiert nur,
 //! was dort als veraltet bestätigt wird; Einstellungen liest er nur aus `/etc/update-agent/`.
 
-mod apt;
-mod autostart;
-mod flatpak;
-mod gui;
-pub(crate) mod proc;
-mod selfupdate;
-mod snap;
-mod tray;
+mod agent;
+mod fenster;
+mod quellen;
+pub(crate) mod system;
+use agent::{autostart, selfupdate};
+use fenster::{gui, tray};
+use quellen::{apt, flatpak, snap};
+use system::proc;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -683,7 +683,7 @@ fn self_update(check_only: bool) -> Result<bool> {
     }
     match selfupdate::check() {
         selfupdate::Check::UpToDate => println!("Der Update-Agent ist aktuell ({}).", crate::VERSION),
-        selfupdate::Check::NotConfigured => println!("{}", crate::ota::NOT_CONFIGURED),
+        selfupdate::Check::NotConfigured => println!("{}", crate::kern::ota::NOT_CONFIGURED),
         selfupdate::Check::Failed(e) => bail!("Suche nach einer neuen Version fehlgeschlagen: {e}"),
         selfupdate::Check::Available(v) => {
             println!("Neue Version des Update-Agents: {} → {v}", crate::VERSION);
@@ -765,7 +765,7 @@ fn run(cli: Cli) -> Result<bool> {
             let size = size.clamp(16, 512);
             std::fs::write(
                 &path,
-                crate::icon::png_rgba(size, size, &crate::icon::rgba(size, false)),
+                crate::kern::icon::png_rgba(size, size, &crate::kern::icon::rgba(size, false)),
             )
             .with_context(|| format!("{} nicht schreibbar", path.display()))?;
             Ok(true)

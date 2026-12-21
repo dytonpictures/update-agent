@@ -9,7 +9,7 @@
 - **Rootrechte** nur über `pkexec` aus der root-eigenen Datei (`proc::exe_is_protected`) oder über sudo/systemd-Timer. Der Root-Teil sucht frisch, installiert nur Bestätigtes und liest Einstellungen nur aus `/etc/update-agent/`.
 - **Sperren** per `flock` (`proc::Lock`) in `$XDG_RUNTIME_DIR/update-agent/`.
 - **Gemeinsam mit Windows:** `icon.rs`, `text.rs`, `version.rs`, `ota.rs` (Plattformteile per `cfg`).
-- **Selbst-Update** (`linux/selfupdate.rs`): `selbst-update.md`.
+- **Selbst-Update** (`linux/agent/selfupdate.rs`): `selbst-update.md`.
 
 ## Bauen und Testen
 
