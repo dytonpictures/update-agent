@@ -10,6 +10,11 @@ mod agent;
 mod fenster;
 mod quellen;
 pub(crate) mod system;
+use crate::kern::ablauf;
+use crate::kern::ausschluss::Ausschluesse;
+use crate::kern::quelle::Quelle;
+use crate::kern::update::Update;
+
 use agent::selfupdate;
 use fenster::{gui, tray};
 use quellen::{apt, flatpak, snap};
@@ -262,6 +267,17 @@ struct Found {
     errors: Vec<String>,
 }
 
+impl From<Update> for Pkg {
+    fn from(u: Update) -> Self {
+        Self {
+            id: u.id,
+            name: u.name,
+            from: u.von,
+            to: u.auf,
+        }
+    }
+}
+
 impl Found {
     fn total(&self) -> usize {
         self.apt.len() + self.snap.len() + self.flatpak_system.len() + self.flatpak_user.len()
@@ -283,6 +299,18 @@ impl Found {
 
 fn search(cfg: &Config) -> Found {
     let mut f = Found::default();
+    // apt läuft schon über den gemeinsamen Ablauf, Snap und Flatpak folgen.
+    let apt_quelle = apt::Apt;
+    let quellen: Vec<&dyn Quelle> = if apt::available() {
+        vec![&apt_quelle]
+    } else {
+        Vec::new()
+    };
+    let fund = ablauf::suchen(&quellen, &Ausschluesse(&cfg.exclude));
+    for (quelle, e) in &fund.fehler {
+        log(&format!("FEHLER {}: {e}", quelle.anzeige()));
+        f.errors.push(format!("{}: {e}", quelle.anzeige()));
+    }
     // Ein Fehler bei einer Quelle verhindert die anderen nicht.
     let mut get = |what: &str, r: Result<Vec<Pkg>>| {
         r.unwrap_or_else(|e| {
@@ -290,11 +318,6 @@ fn search(cfg: &Config) -> Found {
             f.errors.push(format!("{what}: {e:#}"));
             Vec::new()
         })
-    };
-    let apt = if apt::available() {
-        get("apt", apt::list())
-    } else {
-        Vec::new()
     };
     let snap = if snap::available() && !cfg.disable_snap {
         get("Snap", snap::list())
@@ -308,7 +331,7 @@ fn search(cfg: &Config) -> Found {
             fp_user = get("Flatpak (Benutzer)", flatpak::list("--user"));
         }
     }
-    f.apt = apt;
+    f.apt = fund.updates.into_iter().map(Pkg::from).collect();
     f.snap = snap;
     f.flatpak_system = fp_system;
     f.flatpak_user = fp_user;
