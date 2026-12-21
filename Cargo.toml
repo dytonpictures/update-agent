@@ -17,17 +17,17 @@ serde_json = "1"
 
 # Oberfläche und Tray (Windows und Linux)
 eframe = { version = "0.31", features = ["persistence"] }
-tray-icon = "0.21"
+tray-icon = "0.26"
 
 # Selbst-Update (Windows und Linux): Signatur und Prüfsummen
-base64 = "0.22"
-ed25519-dalek = "2"
-sha2 = "0.10"
+base64 = "0.23"
+ed25519-dalek = "3"
+sha2 = "0.11"
 
 # Nur Windows (Fenster-Handle, Schlüssel erzeugen)
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-getrandom = "0.2"
+getrandom = "0.4"
 
 # Nur Linux: GTK-Hauptschleife für das Tray-Symbol (AppIndicator), dieselbe Version wie in tray-icon
 [target.'cfg(target_os = "linux")'.dependencies]
