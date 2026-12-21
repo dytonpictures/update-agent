@@ -56,9 +56,9 @@ mod tests {
     #[test]
     fn fehler_einer_quelle_stoppt_die_anderen_nicht() {
         let kaputt = TestQuelle(QuellenName::Apt, None);
-        let gut = TestQuelle(QuellenName::Snap, Some(&["firefox"]));
+        let gut = TestQuelle(QuellenName::Apt, Some(&["firefox"]));
         let fund = suchen(&[&kaputt, &gut], &Ausschluesse(&[]));
-        assert_eq!(fund.updates, [update(QuellenName::Snap, "firefox")]);
+        assert_eq!(fund.updates, [update(QuellenName::Apt, "firefox")]);
         assert_eq!(fund.fehler, [(QuellenName::Apt, "Netz weg".to_string())]);
     }
 

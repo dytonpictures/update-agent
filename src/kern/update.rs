@@ -4,7 +4,6 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuellenName {
     Apt,
-    Snap,
 }
 
 impl QuellenName {
@@ -12,7 +11,6 @@ impl QuellenName {
     pub fn anzeige(self) -> &'static str {
         match self {
             QuellenName::Apt => "apt",
-            QuellenName::Snap => "Snap",
         }
     }
 }
