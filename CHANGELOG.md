@@ -16,6 +16,8 @@ was sich für dich ändert.
   steht im Fenster ein Hinweis mit dem Knopf „Jetzt aktualisieren“. Sind die automatischen Updates an,
   passiert das ohne Rückfrage. Installiert wird nur eine geprüfte, neuere Version. Wirksam ab dem
   nächsten Update nach 0.4.9.
+- Linux: Unter „Allgemein“ gibt es jetzt wie unter Windows „Update-Agent automatisch aktualisieren“
+  und „Vorabversionen testen (Beta)“. Beides gilt für alle Benutzer, darum fragt Ubuntu nach dem Passwort.
 
 ### Behoben
 

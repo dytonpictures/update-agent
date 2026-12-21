@@ -131,6 +131,9 @@ struct Shared {
     agent_update: Option<String>,
     /// Das Programm wurde ersetzt – neu starten, sobald nichts mehr läuft.
     restart: bool,
+    /// Einstellungen des Agenten-Updates (gelten für alle, liegen unter /etc).
+    agent_auto: bool,
+    beta: bool,
     /// Automatische Updates: 0 = unbekannt, 1 = aus, 2 = an, 3 = nicht eingerichtet (Timer fehlt).
     timer: Arc<AtomicU8>,
 }
@@ -428,6 +431,33 @@ fn switch_timer(s: &State, ctx: &egui::Context, on: bool) {
     ctx.request_repaint();
 }
 
+/// Gemeinsame Einstellungen des Agenten-Updates neu einlesen.
+fn read_agent_settings(g: &mut Shared) {
+    g.agent_auto = !Config::read(std::path::Path::new(SYSTEM_CONFIG))
+        .unwrap_or_default()
+        .disable_agent_auto_update;
+    g.beta = selfupdate::beta();
+}
+
+/// Einstellung für alle über den Root-Teil ändern (polkit fragt nach dem Passwort).
+fn root_setting(s: &State, ctx: &egui::Context, args: &[&str], done: &str) {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let r = proc::run_as_root_captured(&args);
+    let mut g = lock(s);
+    match r {
+        Ok(o) if o.status.success() => g.log(done),
+        Ok(o) if proc::root_cancelled(&o.status) => g.log("Abgebrochen – nichts geändert."),
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            g.log(format!("Die Einstellung ließ sich nicht ändern: {err}"));
+        }
+        Err(e) => g.log(format!("Die Einstellung ließ sich nicht ändern: {e:#}")),
+    }
+    read_agent_settings(&mut g);
+    drop(g);
+    ctx.request_repaint();
+}
+
 // ---------------------------------------------------------------------------
 // Fenster
 // ---------------------------------------------------------------------------
@@ -464,6 +494,10 @@ struct Actions {
     save_cfg: bool,
     autostart: Option<bool>,
     timer: Option<bool>,
+    /// Agent automatisch aktualisieren an/aus
+    agent_auto: Option<bool>,
+    /// Kanal Beta an/aus
+    beta: Option<bool>,
 }
 
 pub fn run() -> Result<()> {
@@ -535,6 +569,7 @@ impl App {
         if let Err(e) = Config::load_user() {
             lock(&app.s).log(format!("Eigene Einstellungen nicht lesbar: {e:#}"));
         }
+        read_agent_settings(&mut lock(&app.s));
         let flag = lock(&app.s).timer.clone();
         thread::spawn(move || query_timer(&flag));
         start_job(&app.s, &ctx, "Suche nach Updates …", search_job);
@@ -575,7 +610,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| match self.page {
             Page::Updates => self.page_updates(ui, &mut g, busy, &mut acts),
             Page::History => page_history(ui, &mut g),
-            Page::General => self.page_general(ui, &mut acts),
+            Page::General => self.page_general(ui, &g, busy, &mut acts),
             Page::Schedule => self.page_schedule(ui, &g, busy, &mut acts),
             Page::Exclusions => self.page_exclusions(ui, &mut acts),
             Page::About => page_about(ui),
@@ -768,7 +803,7 @@ impl App {
         });
     }
 
-    fn page_general(&mut self, ui: &mut egui::Ui, acts: &mut Actions) {
+    fn page_general(&mut self, ui: &mut egui::Ui, g: &Shared, busy: bool, acts: &mut Actions) {
         page_title(ui, "Allgemein");
         section(ui, "Start", |ui| {
             let mut on = self.autostart;
@@ -807,6 +842,35 @@ impl App {
                 }
             }
             hint(ui, "System-Updates (apt) sind immer dabei.");
+        });
+        // Wie unter Windows. Gilt für alle Benutzer, darum fragt Ubuntu nach dem Passwort.
+        section(ui, "Update-Agent selbst", |ui| {
+            let ok = !busy && self.protected;
+            let mut on = g.agent_auto;
+            let r = ui
+                .add_enabled(
+                    ok,
+                    egui::Checkbox::new(&mut on, "Update-Agent automatisch aktualisieren"),
+                )
+                .on_hover_text("Danach wirst du nach deinem Passwort gefragt.")
+                .on_disabled_hover_text("Geht nur, wenn der Update-Agent als Paket installiert ist.");
+            if r.changed() {
+                acts.agent_auto = Some(on);
+            }
+            hint(
+                ui,
+                "Neue Versionen werden bei den automatischen Updates installiert, ohne Rückfrage. \
+                 Es wird nur installiert, was nachweislich vom Hersteller stammt (signiert).",
+            );
+            let mut beta = g.beta;
+            let r = ui
+                .add_enabled(ok, egui::Checkbox::new(&mut beta, "Vorabversionen testen (Beta)"))
+                .on_hover_text("Danach wirst du nach deinem Passwort gefragt.")
+                .on_disabled_hover_text("Geht nur, wenn der Update-Agent als Paket installiert ist.");
+            if r.changed() {
+                acts.beta = Some(beta);
+            }
+            hint(ui, "Gilt für alle Benutzer dieses Rechners.");
         });
     }
 
@@ -928,6 +992,7 @@ impl App {
             };
             start_job(&self.s, ctx, "Bitte das Passwort eingeben …", job);
         }
+        self.run_agent_settings(ctx, acts.agent_auto, acts.beta);
     }
 
     /// Hinweis auf eine neue Version des Agenten, mit Knopf zum Aktualisieren.
@@ -952,6 +1017,46 @@ impl App {
                     }
                 });
             });
+    }
+
+    fn run_agent_settings(&mut self, ctx: &egui::Context, agent_auto: Option<bool>, beta: Option<bool>) {
+        if let Some(on) = agent_auto {
+            let job: fn(&State, &egui::Context) = if on {
+                |s, c| {
+                    root_setting(
+                        s,
+                        c,
+                        &["agent-auto-update", "on"],
+                        "Der Update-Agent aktualisiert sich jetzt automatisch.",
+                    )
+                }
+            } else {
+                |s, c| {
+                    root_setting(
+                        s,
+                        c,
+                        &["agent-auto-update", "off"],
+                        "Der Update-Agent aktualisiert sich nicht mehr automatisch.",
+                    )
+                }
+            };
+            start_job(&self.s, ctx, "Bitte das Passwort eingeben …", job);
+        }
+        if let Some(on) = beta {
+            let job: fn(&State, &egui::Context) = if on {
+                |s, c| root_setting(s, c, &["channel", "beta"], "Vorabversionen (Beta) sind eingeschaltet.")
+            } else {
+                |s, c| {
+                    root_setting(
+                        s,
+                        c,
+                        &["channel", "stable"],
+                        "Vorabversionen (Beta) sind ausgeschaltet.",
+                    )
+                }
+            };
+            start_job(&self.s, ctx, "Bitte das Passwort eingeben …", job);
+        }
     }
 
     fn save_cfg(&mut self) {
