@@ -27,16 +27,6 @@ pub struct Auswahl(pub Vec<Schluessel>);
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Bericht(pub Vec<(Schluessel, Ergebnis)>);
 
-impl Bericht {
-    pub fn fertig(&self) -> usize {
-        self.0.iter().filter(|(_, e)| *e == Ergebnis::Fertig).count()
-    }
-
-    pub fn fehlgeschlagen(&self) -> usize {
-        self.0.len() - self.fertig()
-    }
-}
-
 /// Was während der Installation gemeldet wird.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ereignis<'a> {
@@ -192,8 +182,8 @@ mod tests {
         assert_eq!(apt.2.take(), [vec!["bash".to_string(), "kaputt".to_string()]]);
         assert_eq!(snap.2.take(), [vec!["firefox".to_string()]]);
         assert!(flatpak.2.take().is_empty(), "Quelle ohne Auswahl wird nicht aufgerufen");
-        assert_eq!(bericht.fertig(), 2);
-        assert_eq!(bericht.fehlgeschlagen(), 1);
+        let fertig = bericht.0.iter().filter(|(_, e)| *e == Ergebnis::Fertig).count();
+        assert_eq!((fertig, bericht.0.len() - fertig), (2, 1));
         assert_eq!(
             bericht.0[2],
             (schluessel(QuellenName::Snap, "firefox"), Ergebnis::Fertig)
