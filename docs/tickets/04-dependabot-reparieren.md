@@ -4,7 +4,7 @@
 
 **Blockiert durch:** Nichts, kann sofort beginnen
 
-**Status:** bereit
+**Status:** erledigt
 
-- [ ] Alle Prüfungen sind grün
-- [ ] Neuer Schlüssel und Signatur funktionieren weiter (Tests zum Manifest grün)
+- [x] Alle Prüfungen sind grün
+- [x] Neuer Schlüssel und Signatur funktionieren weiter (Tests zum Manifest grün)

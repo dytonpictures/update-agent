@@ -4,7 +4,7 @@
 
 **Blockiert durch:** 02 (Einstellungen für das Linux-Selbst-Update übernehmen (PR #23)), 03 (Gekürzte CLAUDE.md, Glossar, Entwurf und Tickets übernehmen), 04 (Sammel-Update der Bibliotheken baut wieder (PR #8))
 
-**Status:** bereit
+**Status:** erledigt, Test der Windows-Datei auf dem Windows-PC offen
 
 - [ ] Nur Verschiebungen und angepasste Pfade
 - [ ] CLAUDE.md und Architektur-Doku nennen die neuen Orte

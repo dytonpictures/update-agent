@@ -4,7 +4,7 @@
 
 **Blockiert durch:** Nichts, kann sofort beginnen
 
-**Status:** bereit
+**Status:** in Arbeit – Umgebung und Regeln stehen; `build.yml` und der Umzug des Schlüssels fehlen
 
 - [ ] Der Maintainer hat den privaten Schlüssel noch selbst (Datei oder Passwortmanager); ohne ihn wird das Repo-Secret nicht gelöscht
 - [ ] Der Release-Job in `build.yml` nutzt die Umgebung `release`

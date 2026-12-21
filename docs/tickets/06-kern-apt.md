@@ -4,7 +4,7 @@
 
 **Blockiert durch:** 05 (Code nach Plattform und Aufgabe ordnen (nur verschieben))
 
-**Status:** bereit
+**Status:** erledigt (`check` auf Ubuntu ohne anstehende apt-Updates verglichen)
 
 - [ ] Ausgabe von `check` ist unverändert
 - [ ] Ein Test mit einer Testquelle zeigt: Fehler einer Quelle stoppt die anderen nicht, Ausgeschlossenes fehlt

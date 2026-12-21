@@ -3,6 +3,8 @@
 //! Gesucht wird mit `apt-get --simulate --with-new-pkgs upgrade`: Das geht ohne Rootrechte, hat eine
 //! stabile Ausgabe (`Inst …`-Zeilen) und entspricht dem, was `apt upgrade` installieren würde.
 
+use crate::kern::quelle::Quelle;
+use crate::kern::update::{QuellenName, Update};
 use crate::linux::system::proc::{self, APT_GET, INSTALL_TIMEOUT, QUERY_TIMEOUT};
 use crate::linux::Pkg;
 use anyhow::{bail, Result};
@@ -60,6 +62,28 @@ pub fn list() -> Result<Vec<Pkg>> {
         bail!("apt-get: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(parse_simulation(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// apt als Quelle des gemeinsamen Ablaufs.
+pub struct Apt;
+
+impl Quelle for Apt {
+    fn name(&self) -> QuellenName {
+        QuellenName::Apt
+    }
+
+    fn suchen(&self) -> Result<Vec<Update>> {
+        Ok(list()?
+            .into_iter()
+            .map(|p| Update {
+                quelle: QuellenName::Apt,
+                id: p.id,
+                name: p.name,
+                von: p.from,
+                auf: p.to,
+            })
+            .collect())
+    }
 }
 
 /// Paketindex neu laden (root).
