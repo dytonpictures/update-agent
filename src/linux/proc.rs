@@ -145,15 +145,35 @@ fn root_command(args: &[String]) -> Result<Vec<String>> {
 /// Zeitlimit für den ganzen Root-Teil (Installationen plus Passwortabfrage).
 const ROOT_TIMEOUT: Duration = Duration::from_secs(INSTALL_TIMEOUT.as_secs() + 600);
 
-/// Eigene (geschützte) Datei mit Rootrechten starten – `pkexec` fragt nach dem Passwort.
-pub fn run_as_root(args: &[String]) -> Result<ExitStatus> {
+/// Eigene Datei per `pkexec` mit Rootrechten starten (Passwortabfrage im Terminal). Die Ausgabe wird live gezeigt und zugleich gesammelt (für `update` in der
+/// Kommandozeile). Zeilen, die mit `hide` beginnen (die Ergebniszeile), werden nur gesammelt.
+pub fn run_as_root_streamed(args: &[String], hide: &str) -> Result<(ExitStatus, String)> {
+    use std::io::{BufRead, BufReader, Write};
     let a = root_command(args)?;
     println!("\nFür System-Updates werden Rootrechte gebraucht – bitte das Passwort eingeben.");
-    let a: Vec<&str> = a.iter().map(String::as_str).collect();
-    status(PKEXEC, &a, ROOT_TIMEOUT, "pkexec")
+    let mut cmd = Command::new(PKEXEC);
+    cmd.args(&a).stdin(Stdio::null()).stdout(Stdio::piped());
+    quiet_env(&mut cmd);
+    let mut child = cmd.spawn().context("pkexec konnte nicht gestartet werden")?;
+    let out = child.stdout.take().expect("stdout ist gepiped");
+    let hide = hide.to_string();
+    let reader = thread::spawn(move || {
+        let mut all = String::new();
+        let mut console = std::io::stdout();
+        for line in BufReader::new(out).lines().map_while(std::result::Result::ok) {
+            if !line.starts_with(&hide) {
+                let _ = writeln!(console, "{line}");
+            }
+            all.push_str(&line);
+            all.push('\n');
+        }
+        all
+    });
+    let status = wait(&mut child, ROOT_TIMEOUT, "pkexec")?;
+    Ok((status, reader.join().unwrap_or_default()))
 }
 
-/// Wie `run_as_root`, aber mit gesammelter Ausgabe (für Fenster und Tray; die Passwortabfrage
+/// Wie `run_as_root_streamed`, aber nur mit gesammelter Ausgabe (für Fenster und Tray; die Passwortabfrage
 /// zeigt dann das grafische Fenster von polkit).
 pub fn run_as_root_captured(args: &[String]) -> Result<Output> {
     let a = root_command(args)?;

@@ -6,6 +6,7 @@
 use super::proc::{self, APT_GET, INSTALL_TIMEOUT, QUERY_TIMEOUT};
 use super::Pkg;
 use anyhow::{bail, Result};
+use std::time::Duration;
 
 /// Gültiger Paketname (Debian-Regeln), optional mit Architektur (`libc6:i386`).
 pub fn is_package_name(s: &str) -> bool {
@@ -70,22 +71,40 @@ pub fn refresh() -> Result<()> {
     Ok(())
 }
 
-/// Genau diese Pakete aktualisieren (root). Namen müssen geprüft sein.
-pub fn upgrade(names: &[String]) -> Result<()> {
-    if let Some(bad) = names.iter().find(|n| !is_package_name(n)) {
-        bail!("Ungültiger Paketname: {bad}");
-    }
-    let mut args = vec![
+/// So lange wartet apt auf die Sperre, wenn gerade etwas anderes installiert (z. B. die
+/// automatischen Updates von Ubuntu) – für alle Pakete zusammen.
+pub const LOCK_WAIT: Duration = Duration::from_secs(10 * 60);
+/// Kürzere Wartezeit für die Einzelversuche nach einem Fehlschlag.
+pub const LOCK_WAIT_SINGLE: Duration = Duration::from_secs(60);
+
+/// Argumente für `apt-get install --only-upgrade`.
+fn upgrade_args(names: &[String], lock_wait: Duration) -> Vec<String> {
+    let mut args: Vec<String> = [
         "install",
         "--only-upgrade",
         "-y",
         "-q",
         "-o",
         "Dpkg::Options::=--force-confold",
-        "--",
-    ];
-    args.extend(names.iter().map(String::as_str));
-    let st = proc::status(APT_GET, &args, INSTALL_TIMEOUT, "apt-get install")?;
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .collect();
+    args.push("-o".into());
+    args.push(format!("DPkg::Lock::Timeout={}", lock_wait.as_secs()));
+    args.push("--".into());
+    args.extend(names.iter().cloned());
+    args
+}
+
+/// Genau diese Pakete aktualisieren (root). Namen müssen geprüft sein.
+pub fn upgrade(names: &[String], lock_wait: Duration) -> Result<()> {
+    if let Some(bad) = names.iter().find(|n| !is_package_name(n)) {
+        bail!("Ungültiger Paketname: {bad}");
+    }
+    let args = upgrade_args(names, lock_wait);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let st = proc::status(APT_GET, &args, INSTALL_TIMEOUT + lock_wait, "apt-get install")?;
     if !st.success() {
         bail!("apt-get fehlgeschlagen ({st})");
     }
@@ -95,6 +114,21 @@ pub fn upgrade(names: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_for_apt_lock() {
+        let a = upgrade_args(&["firefox".into(), "curl".into()], LOCK_WAIT);
+        let i = a
+            .iter()
+            .position(|x| x == "DPkg::Lock::Timeout=600")
+            .expect("Wartezeit fehlt");
+        assert_eq!(a[i - 1], "-o");
+        // Paketnamen erst nach `--`, damit keiner als Option gelesen wird.
+        let dd = a.iter().position(|x| x == "--").unwrap();
+        assert!(i < dd);
+        assert_eq!(&a[dd + 1..], ["firefox", "curl"]);
+        assert!(upgrade_args(&[], LOCK_WAIT_SINGLE).contains(&"DPkg::Lock::Timeout=60".to_string()));
+    }
 
     const SIM: &str = "\
 NOTE: This is only a simulation!

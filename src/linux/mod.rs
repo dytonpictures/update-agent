@@ -384,6 +384,56 @@ fn parse_result(stdout: &str) -> Option<RootResult> {
         .and_then(|j| serde_json::from_str(j).ok())
 }
 
+/// Erst alle Pakete in einem Aufruf installieren (schnell). Scheitert das, jedes einzeln versuchen,
+/// damit ein kaputtes Paket die anderen nicht aufhält.
+fn install_each(
+    names: Vec<String>,
+    all: &dyn Fn(&[String]) -> Result<()>,
+    one: &dyn Fn(&[String]) -> Result<()>,
+) -> RootResult {
+    let mut r = RootResult::default();
+    let first = match all(&names) {
+        Ok(()) => {
+            r.done = names;
+            return r;
+        }
+        Err(e) => format!("{e:#}"),
+    };
+    if names.len() == 1 {
+        r.failed = names.into_iter().map(|n| (n, first.clone())).collect();
+        return r;
+    }
+    for n in names {
+        match one(std::slice::from_ref(&n)) {
+            Ok(()) => r.done.push(n),
+            Err(e) => r.failed.push((n, format!("{e:#}"))),
+        }
+    }
+    r
+}
+
+/// Eine Gruppe installieren, Ergebnis ausgeben und ins Protokoll schreiben.
+fn run_group(
+    what: &str,
+    names: Vec<String>,
+    all: &dyn Fn(&[String]) -> Result<()>,
+    one: &dyn Fn(&[String]) -> Result<()>,
+) -> RootResult {
+    if names.is_empty() {
+        return RootResult::default();
+    }
+    println!(">> {what}: {}", names.join(" "));
+    let r = install_each(names, all, one);
+    if !r.done.is_empty() {
+        log(&format!("OK      {what}: {}", r.done.join(" ")));
+    }
+    for (n, e) in &r.failed {
+        eprintln!("   Fehler bei {n}: {e}");
+        log(&format!("FEHLER  {what} {n}: {e}"));
+    }
+    r
+}
+
 /// Installiert als root. `requested = None`: alles Gefundene (sudo, systemd-Timer).
 fn root_update(requested: Option<&Selection>) -> Result<RootResult> {
     if !proc::is_root() {
@@ -392,25 +442,6 @@ fn root_update(requested: Option<&Selection>) -> Result<RootResult> {
     // Nur die Einstellungen von root – nie aus dem Benutzerordner.
     let cfg = Config::read(std::path::Path::new(SYSTEM_CONFIG))?;
     let mut result = RootResult::default();
-    let mut step = |what: &str, names: Vec<String>, run: &dyn Fn(&[String]) -> Result<()>| {
-        if names.is_empty() {
-            return;
-        }
-        println!(">> {what}: {}", names.join(" "));
-        match run(&names) {
-            Ok(()) => {
-                log(&format!("OK      {what}: {}", names.join(" ")));
-                result.done.extend(names);
-            }
-            Err(e) => {
-                eprintln!("   Fehler: {e:#}");
-                log(&format!("FEHLER  {what}: {e:#}"));
-                let reason = format!("{e:#}");
-                result.failed.extend(names.into_iter().map(|n| (n, reason.clone())));
-            }
-        }
-    };
-
     if apt::available() {
         if let Err(e) = apt::refresh() {
             eprintln!("   {e:#}");
@@ -425,7 +456,9 @@ fn root_update(requested: Option<&Selection>) -> Result<RootResult> {
                 .map(|p| p.id.clone())
                 .collect(),
         };
-        step("apt", names, &apt::upgrade);
+        result.merge(run_group("apt", names, &|n| apt::upgrade(n, apt::LOCK_WAIT), &|n| {
+            apt::upgrade(n, apt::LOCK_WAIT_SINGLE)
+        }));
     }
     if snap::available() && !cfg.disable_snap {
         let fresh = snap::list().unwrap_or_default();
@@ -437,7 +470,7 @@ fn root_update(requested: Option<&Selection>) -> Result<RootResult> {
                 .map(|p| p.id.clone())
                 .collect(),
         };
-        step("Snap", names, &snap::refresh);
+        result.merge(run_group("Snap", names, &snap::refresh, &snap::refresh));
     }
     if flatpak::available() && !cfg.disable_flatpak {
         let fresh = flatpak::list("--system").unwrap_or_default();
@@ -449,7 +482,8 @@ fn root_update(requested: Option<&Selection>) -> Result<RootResult> {
                 .map(|p| p.id.clone())
                 .collect(),
         };
-        step("Flatpak", names, &|n| flatpak::update("--system", n));
+        let up = |n: &[String]| flatpak::update("--system", n);
+        result.merge(run_group("Flatpak", names, &up, &up));
     }
     Ok(result)
 }
@@ -492,19 +526,9 @@ fn install(req: &Request, status: &dyn Fn(&str)) -> Result<Outcome> {
     let mut out = Outcome::default();
     if !req.user_flatpak.is_empty() {
         status("Flatpak-Apps werden aktualisiert …");
-        match flatpak::update("--user", &req.user_flatpak) {
-            Ok(()) => {
-                log(&format!("OK      Flatpak (Benutzer): {}", req.user_flatpak.join(" ")));
-                out.result.done.extend(req.user_flatpak.iter().cloned());
-            }
-            Err(e) => {
-                log(&format!("FEHLER  Flatpak (Benutzer): {e:#}"));
-                let reason = format!("{e:#}");
-                out.result
-                    .failed
-                    .extend(req.user_flatpak.iter().map(|n| (n.clone(), reason.clone())));
-            }
-        }
+        let up = |n: &[String]| flatpak::update("--user", n);
+        out.result
+            .merge(run_group("Flatpak (Benutzer)", req.user_flatpak.clone(), &up, &up));
     }
     if !req.root.is_empty() {
         status("Bitte das Passwort eingeben – danach werden die System-Updates installiert …");
@@ -572,36 +596,29 @@ fn update(yes: bool, quiet: bool) -> Result<bool> {
     if !yes && !confirm("Jetzt installieren?")? {
         return Ok(true);
     }
-    let (mut ok, mut failed) = (0, 0);
+    let mut result = RootResult::default();
     // Flatpaks nur für diesen Benutzer brauchen keine Rootrechte.
     let user_ids: Vec<String> = found.flatpak_user.iter().map(|p| p.id.clone()).collect();
-    if !user_ids.is_empty() {
-        println!(">> Flatpak (Benutzer): {}", user_ids.join(" "));
-        match flatpak::update("--user", &user_ids) {
-            Ok(()) => ok += user_ids.len(),
-            Err(e) => {
-                failed += user_ids.len();
-                eprintln!("   Fehler: {e:#}");
-            }
-        }
-    }
+    let up = |n: &[String]| flatpak::update("--user", n);
+    result.merge(run_group("Flatpak (Benutzer)", user_ids, &up, &up));
     let sel = Selection::from_found(&found);
     if !sel.is_empty() {
         if proc::is_root() {
-            let r = root_update(Some(&sel))?;
-            ok += r.done.len();
-            failed += r.failed.len();
+            result.merge(root_update(Some(&sel))?);
         } else {
-            let st = proc::run_as_root(&sel.args(false))?;
+            // Ausgabe live zeigen und dabei die Ergebniszeile des Root-Teils mitlesen.
+            let (st, stdout) = proc::run_as_root_streamed(&sel.args(true), RESULT_PREFIX)?;
             if proc::root_cancelled(&st) {
                 println!("Abgebrochen – es wurde nichts installiert.");
                 return Ok(true);
             }
-            if !st.success() {
-                failed += 1;
+            match parse_result(&stdout) {
+                Some(r) => result.merge(r),
+                None => bail!("Die System-Updates konnten nicht installiert werden ({st})"),
             }
         }
     }
+    let (ok, failed) = (result.done.len(), result.failed.len());
     println!("\nFertig: {ok} erfolgreich, {failed} fehlgeschlagen.");
     if proc::reboot_required() {
         println!("!! Ein Neustart ist nötig, um Updates abzuschließen.");
@@ -721,6 +738,29 @@ mod tests {
         .without_excluded(&cfg);
         assert_eq!(f.apt, vec![pkg("curl")]);
         assert_eq!(f.total(), 1);
+    }
+
+    #[test]
+    fn retries_each_package_after_group_failure() {
+        let names = || vec!["gut".to_string(), "kaputt".to_string(), "auch-gut".to_string()];
+        let fail_if_broken = |n: &[String]| {
+            if n.iter().any(|x| x == "kaputt") {
+                bail!("Paket kaputt")
+            }
+            Ok(())
+        };
+        let r = install_each(names(), &fail_if_broken, &fail_if_broken);
+        assert_eq!(r.done, ["gut", "auch-gut"]);
+        assert_eq!(r.failed, [("kaputt".to_string(), "Paket kaputt".to_string())]);
+
+        // Klappt alles zusammen, gibt es keine Einzelversuche.
+        let r = install_each(names(), &|_| Ok(()), &|_| bail!("darf nicht laufen"));
+        assert_eq!(r.done.len(), 3);
+        assert!(r.failed.is_empty());
+
+        // Ein einzelnes Paket wird nicht doppelt versucht.
+        let r = install_each(vec!["x".into()], &|_| bail!("nein"), &|_| Ok(()));
+        assert_eq!(r.failed, [("x".to_string(), "nein".to_string())]);
     }
 
     #[test]

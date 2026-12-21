@@ -8,6 +8,19 @@ Aufbau für Nutzer (einfache Sprache, ohne Emojis – die kann das Fenster unter
 `### Neu`, `### Verbessert`, `### Behoben`, `### Geplant (noch nicht in dieser Version)`. Jeder Punkt sagt,
 was sich für dich ändert.
 
+## 0.4.9
+
+### Behoben
+
+- Linux: Nach `update-agent update` in der Kommandozeile stimmt die Zahl der erfolgreichen und
+  fehlgeschlagenen Updates jetzt. Vorher stand dort oft „0 erfolgreich“, obwohl alles geklappt hatte.
+- Linux: Bekommt eine Snap-App einen neuen Stand mit gleicher Versionsnummer, siehst du jetzt den
+  Unterschied (zum Beispiel „0.9 (Rev 391) → 0.9 (Rev 403)“) statt „0.9 → 0.9“.
+- Linux: Lässt sich ein Paket nicht aktualisieren, werden die anderen trotzdem installiert. Vorher
+  scheiterten alle zusammen.
+- Linux: Installiert Ubuntu gerade selbst Updates im Hintergrund, wartet der Agent bis zu 10 Minuten,
+  statt sofort mit einem Fehler aufzuhören.
+
 ## 0.4.8
 
 ### Neu

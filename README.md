@@ -354,8 +354,8 @@ gibt es unter *Actions → Linux-Build → Artifacts*. Neue Versionen installier
 ein Selbst-Update für Linux gibt es noch nicht.
 
 ```bash
-sha256sum -c update-agent_0.4.8_amd64.deb.sha256
-sudo apt install ./update-agent_0.4.8_amd64.deb
+sha256sum -c update-agent_0.4.9_amd64.deb.sha256
+sudo apt install ./update-agent_0.4.9_amd64.deb
 ```
 
 Danach steht **Update-Agent** im Startmenü (Anwendungen). Ab der nächsten Anmeldung startet das Symbol im
