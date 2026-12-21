@@ -494,7 +494,6 @@ src/
         ├── gui.rs        Fenster (egui), gleicher Aufbau wie unter Windows, Einzelinstanz über Socket
         └── tray.rs       Symbol im Infobereich (eigener Prozess, GTK/AppIndicator), Hintergrundsuche
 packaging/linux/  systemd-Dienst und -Timer, Startmenü- und Autostart-Eintrag, build-deb.sh (baut das .deb-Paket)
-server-rmm/       Gerüst der geplanten Serverversion (RMM, Docker) – noch nicht benutzbar
 ```
 
 ## Bekannte Einschränkungen
