@@ -451,39 +451,48 @@ cargo build --release
 
 ```
 src/
-├── main.rs       Kommandozeile (clap) und Ablauf von check/update
-├── gui.rs        Oberfläche (egui/eframe): Zustand, Aufgaben, Einzelinstanz
-├── gui/pages.rs  Navigation (Baum) und Seiten, Installations-Dialog
-├── installer.rs  Selbstinstallation, Apps & Features, Deinstallation
-├── icon.rs       Programmsymbol (Schild), PNG-Encoder, Windows-Ressource fürs EXE-Symbol (auch von build.rs genutzt)
-├── tray.rs       Tray-Symbol mit Schnellmenü (Status, installieren, einzeln aktualisieren)
-├── elevated.rs   Admin-Teil der Oberfläche (eine UAC-Abfrage für Chocolatey/Windows Update)
-├── restore.rs    Wiederherstellungspunkt vor Updates mit Adminrechten
-├── selfupdate.rs Agent-Update: Prüfen, Laden, Installieren (Klick, `self-update`, geplanter Task)
-├── ota.rs        Signiertes Manifest (Ed25519) für Windows und Linux, Wahl x64/ARM64, Laden über curl – auch Linux
-├── autostart.rs  „Mit Windows starten“ über den Run-Schlüssel (HKCU)
-├── apps.rs       Gemeinsame Paketliste aus winget + Chocolatey, Duplikat-Erkennung
-├── winget.rs     winget aufrufen und Tabellenausgabe parsen
-├── choco.rs      Chocolatey erkennen, `choco outdated -r` parsen, Pakete aktualisieren
-├── winupdate.rs  Windows Update über die COM-API (via PowerShell)
-├── schedule.rs   Geplanter Task über schtasks (Aufgabendefinition als XML)
-├── notify.rs     Windows-Benachrichtigungen (Toasts)
-├── office.rs     Microsoft 365/Office: Registry, Release-Feed, OfficeC2RClient
-├── store.rs      Konfiguration (atomar) und Log (mit Rotation)
-├── sys.rs        Sichere Pfade, Prozesse mit Zeitlimit, Installations-Sperre, Admin-Prüfung, UAC-Start
-├── debug.rs      Nur im Debug-Build (`--features debug-tools`): ausführliches Protokoll, Diagnose-Fenster (F12)
-├── report.rs     Fehlerberichte: anonyme Kennung, Platzhalter für Persönliches, vorausgefülltes GitHub-Issue
-├── linux/        Linux (Ubuntu): eigener Teil, Windows-Dateien werden dort nicht gebaut
-│   ├── mod.rs        Befehle, Suche, Installation, Root-Teil (`elevated-update`), Einstellungen, Log
-│   ├── gui.rs        Fenster (egui) – gleicher Aufbau wie unter Windows, Einzelinstanz über Socket
-│   ├── tray.rs       Symbol im Infobereich (eigener Prozess, GTK/AppIndicator), Hintergrundsuche
-│   ├── autostart.rs  Autostart des Symbols nach XDG-Regel (pro Benutzer abschaltbar)
-│   ├── proc.rs       Feste Pfade, Prozesse mit Zeitlimit, pkexec, Sperren, Akkubetrieb, Benachrichtigungen
-│   ├── selfupdate.rs Selbst-Update (signiertes Linux-Manifest, Root-Teil `install-verified`, Kanal, Neustart)
-│   └── apt.rs, snap.rs, flatpak.rs  Je eine Paketquelle (Ausgabe lesen, aktualisieren)
-├── text.rs       Textbausteine (Mehrzahl „1 Update / 3 Updates“, Hinweis zur Windows-Abfrage) – auch Linux
-├── version.rs    Versionen vergleichen – auch Linux
-└── ps.rs         PowerShell-Hilfen (Skripte ausführen, Neustart planen)
+├── main.rs           wählt nur die Plattform
+├── kern/             Gemeinsam für Windows und Linux
+│   ├── ota.rs        Signiertes Manifest (Ed25519), Wahl x64/ARM64, Laden über curl
+│   ├── icon.rs       Programmsymbol (Schild), PNG-Encoder, Windows-Ressource fürs EXE-Symbol (auch von build.rs genutzt)
+│   ├── text.rs       Textbausteine (Mehrzahl „1 Update / 3 Updates“, Hinweis zur Windows-Abfrage)
+│   └── version.rs    Versionen vergleichen
+├── win/              Windows
+│   ├── cli.rs        Kommandozeile (clap) und Ablauf von check/update
+│   ├── quellen/      Woher Updates kommen
+│   │   ├── apps.rs       Gemeinsame Paketliste aus winget + Chocolatey, Duplikat-Erkennung
+│   │   ├── winget.rs     winget aufrufen und Tabellenausgabe parsen
+│   │   ├── choco.rs      Chocolatey erkennen, `choco outdated -r` parsen, Pakete aktualisieren
+│   │   ├── office.rs     Microsoft 365/Office: Registry, Release-Feed, OfficeC2RClient
+│   │   └── winupdate.rs  Windows Update über die COM-API (via PowerShell)
+│   ├── system/       Zugriff auf Windows
+│   │   ├── sys.rs        Sichere Pfade, Prozesse mit Zeitlimit, Installations-Sperre, Admin-Prüfung, UAC-Start
+│   │   ├── ps.rs         PowerShell-Hilfen (Skripte ausführen, Neustart planen)
+│   │   ├── restore.rs    Wiederherstellungspunkt vor Updates mit Adminrechten
+│   │   ├── autostart.rs  „Mit Windows starten“ über den Run-Schlüssel (HKCU)
+│   │   └── notify.rs     Windows-Benachrichtigungen (Toasts)
+│   ├── agent/        Der Update-Agent selbst
+│   │   ├── installer.rs  Selbstinstallation, Apps & Features, Deinstallation
+│   │   ├── selfupdate.rs Agent-Update: Prüfen, Laden, Installieren (Klick, `self-update`, geplanter Task)
+│   │   ├── schedule.rs   Geplanter Task über schtasks (Aufgabendefinition als XML)
+│   │   ├── elevated.rs   Admin-Teil der Oberfläche (eine UAC-Abfrage für Chocolatey/Windows Update)
+│   │   ├── report.rs     Fehlerberichte: anonyme Kennung, Platzhalter für Persönliches, vorausgefülltes GitHub-Issue
+│   │   └── debug.rs      Nur im Debug-Build (`--features debug-tools`): ausführliches Protokoll, Diagnose-Fenster (F12)
+│   ├── daten/store.rs    Konfiguration (atomar) und Log (mit Rotation)
+│   └── fenster/
+│       ├── gui.rs        Oberfläche (egui/eframe): Zustand, Aufgaben, Einzelinstanz
+│       ├── gui/pages.rs  Navigation (Baum) und Seiten, Installations-Dialog
+│       └── tray.rs       Tray-Symbol mit Schnellmenü (Status, installieren, einzeln aktualisieren)
+└── linux/            Linux (Ubuntu): eigener Teil, Windows-Dateien werden dort nicht gebaut
+    ├── mod.rs            Befehle, Suche, Installation, Root-Teil (`elevated-update`), Einstellungen, Log
+    ├── quellen/          apt.rs, snap.rs, flatpak.rs: je eine Paketquelle (Ausgabe lesen, aktualisieren)
+    ├── system/proc.rs    Feste Pfade, Prozesse mit Zeitlimit, pkexec, Sperren, Akkubetrieb, Benachrichtigungen
+    ├── agent/
+    │   ├── autostart.rs  Autostart des Symbols nach XDG-Regel (pro Benutzer abschaltbar)
+    │   └── selfupdate.rs Selbst-Update (signiertes Linux-Manifest, Root-Teil `install-verified`, Kanal, Neustart)
+    └── fenster/
+        ├── gui.rs        Fenster (egui), gleicher Aufbau wie unter Windows, Einzelinstanz über Socket
+        └── tray.rs       Symbol im Infobereich (eigener Prozess, GTK/AppIndicator), Hintergrundsuche
 packaging/linux/  systemd-Dienst und -Timer, Startmenü- und Autostart-Eintrag, build-deb.sh (baut das .deb-Paket)
 server-rmm/       Gerüst der geplanten Serverversion (RMM, Docker) – noch nicht benutzbar
 ```

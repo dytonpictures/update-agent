@@ -1,10 +1,10 @@
 # Architektur: Windows
 
-Windows ist die Hauptplattform (Win32-FFI, Registry, PowerShell, schtasks). Alle Windows-Module sind in `main.rs` mit `#[cfg(windows)]` eingebunden, Windows-only-Abhängigkeiten stehen unter `[target.'cfg(windows)'.dependencies]`.
+Windows ist die Hauptplattform (Win32-FFI, Registry, PowerShell, schtasks). Alle Windows-Module liegen in `src/win/`, das `main.rs` nur unter `#[cfg(windows)]` einbindet; Gemeinsames mit Linux liegt in `src/kern/`. Windows-only-Abhängigkeiten stehen unter `[target.'cfg(windows)'.dependencies]`.
 
 Selbst-Update: `selbst-update.md`.
 
-**Einstieg:** `main.rs` definiert alle Subcommands; ohne Befehl → `gui::run`. Exit-Codes: `0` ok, `1` einzelne Updates fehlgeschlagen (`Ok(false)`), `2` Fehler (`Err`).
+**Einstieg:** `win/cli.rs` definiert alle Subcommands (`main.rs` wählt nur die Plattform); ohne Befehl → `gui::run`. Exit-Codes: `0` ok, `1` einzelne Updates fehlgeschlagen (`Ok(false)`), `2` Fehler (`Err`).
 
 **Paketquellen:** `winget.rs`, `choco.rs`, `office.rs`, `winupdate.rs` kapseln je ein externes Tool. `apps.rs` vereint winget + Chocolatey zu einer Liste von `Upgrade`s (`Source`-Enum), entfernt Duplikate (`same_package`, Heuristik – Chocolatey gewinnt) und wendet die Ausschlussliste aus der Config an. winget hat keine maschinenlesbare Ausgabe: die Tabelle wird über Spaltenpositionen geparst. Windows Update läuft über die COM-API per PowerShell-Skript mit JSON-Ausgabe (`ps.rs`).
 

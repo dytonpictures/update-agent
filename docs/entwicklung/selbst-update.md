@@ -1,6 +1,6 @@
 # Selbst-Update (OTA)
 
-Code: `selfupdate.rs`, `ota.rs`, `linux/selfupdate.rs`. Quelle sind die öffentlichen Releases dieses Repos, ohne Anmeldung. Einrichtung und Schlüsselwechsel: `../ota-einrichten.md`.
+Code: `win/agent/selfupdate.rs`, `kern/ota.rs`, `linux/agent/selfupdate.rs`. Quelle sind die öffentlichen Releases dieses Repos, ohne Anmeldung. Einrichtung und Schlüsselwechsel: `../ota-einrichten.md`.
 
 ## Invarianten
 
