@@ -3,6 +3,8 @@
 //! Gesucht wird mit `apt-get --simulate --with-new-pkgs upgrade`: Das geht ohne Rootrechte, hat eine
 //! stabile Ausgabe (`Inst …`-Zeilen) und entspricht dem, was `apt upgrade` installieren würde.
 
+use super::als_updates;
+use crate::kern::ablauf::{erst_zusammen_dann_einzeln, Ergebnis};
 use crate::kern::quelle::Quelle;
 use crate::kern::update::{QuellenName, Update};
 use crate::linux::system::proc::{self, APT_GET, INSTALL_TIMEOUT, QUERY_TIMEOUT};
@@ -73,16 +75,12 @@ impl Quelle for Apt {
     }
 
     fn suchen(&self) -> Result<Vec<Update>> {
-        Ok(list()?
-            .into_iter()
-            .map(|p| Update {
-                quelle: QuellenName::Apt,
-                id: p.id,
-                name: p.name,
-                von: p.from,
-                auf: p.to,
-            })
-            .collect())
+        Ok(als_updates(QuellenName::Apt, list()?))
+    }
+
+    /// Erst alle zusammen (schnell), bei einem Fehler jedes einzeln.
+    fn installieren(&self, ids: &[String]) -> Vec<(String, Ergebnis)> {
+        erst_zusammen_dann_einzeln(ids, &|n| upgrade(n, LOCK_WAIT), &|n| upgrade(n, LOCK_WAIT_SINGLE))
     }
 }
 
