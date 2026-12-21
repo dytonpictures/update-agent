@@ -1,12 +1,13 @@
-# Baut die Linux-Version (Ubuntu, amd64) als .deb-Paket zum Ausprobieren.
-# Ergebnis nur als Download unter "Actions" -> Lauf -> Artifacts ("update-agent-linux", 14 Tage).
-# Bewusst KEIN Release: Linux-Pakete werden erst veröffentlicht, wenn das freigegeben ist.
+# Baut die Linux-Version (Ubuntu, amd64) als .deb-Paket.
+# Bei jedem Push: Download unter "Actions" -> Lauf -> Artifacts ("update-agent-linux", 14 Tage).
+# Bei einem Tag ruft build.yml diesen Ablauf auf und hängt das Paket an das Release.
 name: Linux-Build
 
 on:
   push:
     branches: [main, "claude/**"]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -15,7 +16,7 @@ jobs:
   deb:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -55,7 +56,7 @@ jobs:
             test "$st" -eq 124
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: update-agent-linux
           path: out/

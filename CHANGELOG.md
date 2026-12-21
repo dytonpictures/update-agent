@@ -8,6 +8,21 @@ Aufbau für Nutzer (einfache Sprache, ohne Emojis – die kann das Fenster unter
 `### Neu`, `### Verbessert`, `### Behoben`, `### Geplant (noch nicht in dieser Version)`. Jeder Punkt sagt,
 was sich für dich ändert.
 
+## 0.4.8
+
+### Neu
+- **Update-Agent für Linux (Ubuntu):** Bei den Dateien dieser Version liegt jetzt ein Paket für Ubuntu (`update-agent_0.4.8_amd64.deb`). Es aktualisiert Programme aus apt, Snap und Flatpak, mit Fenster, Symbol im Infobereich und auf Wunsch automatisch nach Zeitplan. Das Linux-Paket ist neu und noch im Test – bitte melde, was nicht klappt. Neue Linux-Versionen installierst du vorerst von Hand.
+- **Menü zum Einklappen:** Mit dem Knopf mit den drei Strichen oben links klappst du das Menü ein. So bleibt mehr Platz für die Liste der Updates. Das Fenster merkt sich deine Wahl.
+
+### Verbessert
+- **Nachvollziehbar, was drinsteckt:** Zu jeder Version gibt es jetzt eine Liste aller enthaltenen Bausteine mit Version (für Windows und für Linux). Damit lässt sich schnell prüfen, ob eine bekannte Sicherheitslücke betroffen ist.
+
+### Geplant (noch nicht in dieser Version)
+- Linux-Paket aktualisiert sich selbst, wie unter Windows.
+- Weitere Sicherheitsprüfungen, zum Beispiel für den Chocolatey-Ordner.
+- Gleiche Namen für alle Aktionen im Fenster, im Infobereich und in der Kommandozeile – als Grundlage für die Übersicht über mehrere PCs (Serverversion).
+- Hinweis, wenn sich das Windows-Subsystem für Linux (WSL) nicht aktualisieren lässt, weil es gerade läuft.
+
 ## 0.4.7
 
 Diese Version schließt Sicherheitslücken. Bitte installiere sie bald. Neue Funktionen gibt es keine.

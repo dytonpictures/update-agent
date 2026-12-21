@@ -87,7 +87,7 @@ Die Installation legt an:
 
 ## Auf andere PCs verteilen
 
-Verteilt wird über **GitHub-Releases** dieses öffentlichen Repositories. Jedes Release enthält `update-agent.exe` (x64), `update-agent-arm64.exe` (ARM64), je eine `.sha256`-Datei sowie `manifest.json` und `manifest.sig` für das Selbst-Update.
+Verteilt wird über **GitHub-Releases** dieses öffentlichen Repositories. Jedes Release enthält `update-agent.exe` (x64), `update-agent-arm64.exe` (ARM64), je eine `.sha256`-Datei sowie `manifest.json` und `manifest.sig` für das Selbst-Update. Ab 0.4.8 kommen das Linux-Paket `update-agent_<version>_amd64.deb` (siehe [Linux](#linux-ubuntu); das Manifest der Windows-Agenten betrifft es nicht) und je eine Software-Stückliste (SBOM, CycloneDX) für Windows und Linux dazu: `update-agent-sbom-windows.cdx.json`, `update-agent-sbom-linux.cdx.json` – sie listet alle enthaltenen Bibliotheken mit Version.
 
 ### Neue Version veröffentlichen
 
@@ -348,11 +348,14 @@ Abwandlungen mit apt (Linux Mint, Pop!_OS, Zorin, Kubuntu) sollten genauso laufe
 **Quellen:** apt (Systempakete), Snap und Flatpak – jeweils nur, wenn sie installiert sind. Flatpak-Apps
 für alle Benutzer brauchen Rootrechte, Flatpak-Apps nur für den eigenen Benutzer nicht.
 
-**Installieren:** Das Paket `update-agent_<version>_amd64.deb` kommt bisher nur als Download aus
-*Actions → Linux-Build → Artifacts*. Es wird noch nicht als Release veröffentlicht.
+**Installieren:** Ab Version 0.4.8 hängt das Paket `update-agent_<version>_amd64.deb` mit seiner
+`.sha256`-Datei an jedem [Release](https://github.com/dytonpictures/update-agent/releases). Zwischenstände
+gibt es unter *Actions → Linux-Build → Artifacts*. Neue Versionen installierst du vorerst von Hand,
+ein Selbst-Update für Linux gibt es noch nicht.
 
 ```bash
-sudo apt install ./update-agent_0.4.6_amd64.deb
+sha256sum -c update-agent_0.4.8_amd64.deb.sha256
+sudo apt install ./update-agent_0.4.8_amd64.deb
 ```
 
 Danach steht **Update-Agent** im Startmenü (Anwendungen). Ab der nächsten Anmeldung startet das Symbol im

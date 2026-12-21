@@ -11,30 +11,34 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# Standard: nur lesen. Schreiben (Release anlegen, Dateien anhängen) dürfen nur die Jobs, die es brauchen.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
+      # --locked: genau die Versionen aus Cargo.lock, die CI und cargo-deny geprüft haben.
       - name: Tests
-        run: cargo test --release
+        run: cargo test --release --locked
 
       - name: Build (x64)
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Build (ARM64)
         shell: pwsh
         run: |
           rustup target add aarch64-pc-windows-msvc
-          cargo build --release --target aarch64-pc-windows-msvc
+          cargo build --release --locked --target aarch64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "ARM64-Build fehlgeschlagen" }
           Copy-Item target/aarch64-pc-windows-msvc/release/update-agent.exe target/release/update-agent-arm64.exe
 
@@ -75,7 +79,7 @@ jobs:
           }
 
       - name: EXE hochladen
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: update-agent
           path: |
@@ -104,6 +108,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "verify-manifest fehlgeschlagen – passt update-signing-key.pub zum Secret?" }
           Get-Content manifest.json
 
+      # Software-Stückliste (SBOM, CycloneDX 1.5) für Windows und Linux: welche Bibliotheken in welcher
+      # Version enthalten sind. Hilft beim Prüfen auf Sicherheitslücken (EU Cyber Resilience Act, BSI TR-03183).
+      - name: Software-Stückliste (SBOM)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          cargo install cargo-cyclonedx --version 0.5.10 --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo-cyclonedx konnte nicht installiert werden" }
+          foreach ($t in @{ name = "windows"; target = "x86_64-pc-windows-msvc" }, @{ name = "linux"; target = "x86_64-unknown-linux-gnu" }) {
+            cargo cyclonedx -f json --spec-version 1.5 --target $t.target --override-filename "update-agent-sbom-$($t.name).cdx"
+            if ($LASTEXITCODE -ne 0) { throw "SBOM für $($t.name) fehlgeschlagen" }
+          }
+          Get-ChildItem update-agent-sbom-*.cdx.json
+
       # Jedes Release startet als Vorabversion (pre-release): Installierte Agenten laden nur
       # "releases/latest" – Vorabversionen zählen dort nicht. So lässt sich eine neue Version erst
       # ausprobieren und im Notfall wieder löschen, bevor sie an alle PCs geht. Freigeben: Release auf
@@ -112,4 +130,35 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" target/release/update-agent.exe target/release/update-agent.exe.sha256 target/release/update-agent-arm64.exe target/release/update-agent-arm64.exe.sha256 manifest.json manifest.sig --prerelease --title "Update-Agent ${{ github.ref_name }}" --notes-file release-notes.md
+        run: gh release create "${{ github.ref_name }}" target/release/update-agent.exe target/release/update-agent.exe.sha256 target/release/update-agent-arm64.exe target/release/update-agent-arm64.exe.sha256 manifest.json manifest.sig update-agent-sbom-windows.cdx.json update-agent-sbom-linux.cdx.json --prerelease --title "Update-Agent ${{ github.ref_name }}" --notes-file release-notes.md
+
+  # Linux-Paket (.deb) bauen und prüfen – derselbe Ablauf wie bei jedem Push (linux-build.yml).
+  linux:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    uses: ./.github/workflows/linux-build.yml
+
+  # Erst nach dem Windows-Teil: dort entsteht das Release (als Vorabversion). Das Paket kommt nur
+  # als zusätzliche Datei dazu – das signierte Manifest für die Windows-Agenten bleibt unberührt.
+  linux-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: update-agent-linux
+          path: out
+
+      - name: Paket an das Release hängen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          deb="out/update-agent_${version}_amd64.deb"
+          test -f "$deb" || { echo "Paket $deb fehlt (Version in Cargo.toml?)"; ls out; exit 1; }
+          (cd out && sha256sum -c SHA256SUMS)
+          (cd out && sha256sum "$(basename "$deb")" > "$(basename "$deb").sha256")
+          gh release upload "$GITHUB_REF_NAME" "$deb" "$deb.sha256" --repo "$GITHUB_REPOSITORY"
