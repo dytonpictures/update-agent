@@ -10,7 +10,7 @@ mod agent;
 mod fenster;
 mod quellen;
 pub(crate) mod system;
-use agent::{autostart, selfupdate};
+use agent::selfupdate;
 use fenster::{gui, tray};
 use quellen::{apt, flatpak, snap};
 use system::proc;
