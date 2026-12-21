@@ -13,33 +13,53 @@ pub fn is_snap_name(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// Ausgabe von `snap refresh --list`:
-/// `Name  Version  Rev  Size  Publisher  Notes` – die installierte Version fehlt, daher `from` leer.
-pub fn parse_refresh_list(text: &str) -> Vec<Pkg> {
+/// Eine Zeile aus `snap refresh --list` oder `snap list` – beide beginnen mit `Name  Version  Rev`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    pub name: String,
+    pub version: String,
+    pub rev: String,
+}
+
+/// Tabelle von `snap refresh --list` (`Name  Version  Rev  Size  Publisher  Notes`) oder
+/// `snap list` (`Name  Version  Rev  Tracking  Publisher  Notes`) lesen.
+pub fn parse_table(text: &str) -> Vec<Entry> {
     text.lines()
         .skip_while(|l| !l.starts_with("Name"))
         .skip(1)
         .filter_map(|l| {
             let mut cols = l.split_whitespace();
             let name = cols.next()?;
-            let to = cols.next()?;
-            is_snap_name(name).then(|| Pkg {
-                id: name.to_string(),
+            let version = cols.next()?;
+            let rev = cols.next().unwrap_or_default();
+            is_snap_name(name).then(|| Entry {
                 name: name.to_string(),
-                from: String::new(),
-                to: to.to_string(),
+                version: version.to_string(),
+                rev: rev.to_string(),
             })
         })
         .collect()
 }
 
-/// Installierte Versionen aus `snap list` (`Name  Version  Rev  Tracking  Publisher  Notes`).
-pub fn parse_list(text: &str) -> Vec<(String, String)> {
-    text.lines()
-        .skip(1)
-        .filter_map(|l| {
-            let mut cols = l.split_whitespace();
-            Some((cols.next()?.to_string(), cols.next()?.to_string()))
+/// Neue Stände mit den installierten zusammenführen. Bleibt die Version gleich und ändert sich nur
+/// die Revision (z. B. 0.9 → 0.9), wird die Revision dazugeschrieben – sonst sähe das Update so aus,
+/// als ändere es nichts.
+pub fn combine(updates: &[Entry], installed: &[Entry]) -> Vec<Pkg> {
+    updates
+        .iter()
+        .map(|u| {
+            let old = installed.iter().find(|i| i.name == u.name);
+            let (mut from, mut to) = (old.map(|i| i.version.clone()).unwrap_or_default(), u.version.clone());
+            if let Some(i) = old.filter(|i| i.version == u.version && i.rev != u.rev) {
+                from = format!("{} (Rev {})", i.version, i.rev);
+                to = format!("{} (Rev {})", u.version, u.rev);
+            }
+            Pkg {
+                id: u.name.clone(),
+                name: u.name.clone(),
+                from,
+                to,
+            }
         })
         .collect()
 }
@@ -51,17 +71,14 @@ pub fn available() -> bool {
 /// Snaps mit neuer Version (ohne Rootrechte).
 pub fn list() -> Result<Vec<Pkg>> {
     let out = proc::output(SNAP, &["refresh", "--list"], QUERY_TIMEOUT, "snap")?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut pkgs = parse_refresh_list(&text);
-    if let Ok(list) = proc::output(SNAP, &["list"], QUERY_TIMEOUT, "snap") {
-        let installed = parse_list(&String::from_utf8_lossy(&list.stdout));
-        for p in &mut pkgs {
-            if let Some((_, v)) = installed.iter().find(|(n, _)| *n == p.id) {
-                p.from = v.clone();
-            }
-        }
+    let updates = parse_table(&String::from_utf8_lossy(&out.stdout));
+    if updates.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(pkgs)
+    let installed = proc::output(SNAP, &["list"], QUERY_TIMEOUT, "snap")
+        .map(|l| parse_table(&String::from_utf8_lossy(&l.stdout)))
+        .unwrap_or_default();
+    Ok(combine(&updates, &installed))
 }
 
 /// Genau diese Snaps aktualisieren (root).
@@ -89,11 +106,14 @@ Name     Version        Rev    Size   Publisher   Notes
 firefox  133.0.3-1      5437   281MB  mozilla✓    -
 core22   20241119       1722   77MB   canonical✓  base
 ";
-        let p = parse_refresh_list(text);
+        let p = parse_table(text);
         assert_eq!(p.len(), 2);
-        assert_eq!((p[0].id.as_str(), p[0].to.as_str()), ("firefox", "133.0.3-1"));
-        assert_eq!(p[1].id, "core22");
-        assert!(parse_refresh_list("All snaps up to date.\n").is_empty());
+        assert_eq!(
+            (p[0].name.as_str(), p[0].version.as_str(), p[0].rev.as_str()),
+            ("firefox", "133.0.3-1", "5437")
+        );
+        assert_eq!(p[1].name, "core22");
+        assert!(parse_table("All snaps up to date.\n").is_empty());
     }
 
     #[test]
@@ -102,7 +122,39 @@ core22   20241119       1722   77MB   canonical✓  base
 Name     Version   Rev   Tracking         Publisher   Notes
 firefox  132.0-1   5273  latest/stable/…  mozilla✓    -
 ";
-        assert_eq!(parse_list(text), vec![("firefox".to_string(), "132.0-1".to_string())]);
+        let p = parse_table(text);
+        assert_eq!(p.len(), 1);
+        assert_eq!((p[0].version.as_str(), p[0].rev.as_str()), ("132.0-1", "5273"));
+    }
+
+    fn e(name: &str, version: &str, rev: &str) -> Entry {
+        Entry {
+            name: name.into(),
+            version: version.into(),
+            rev: rev.into(),
+        }
+    }
+
+    #[test]
+    fn shows_revision_when_version_stays() {
+        let updates = [
+            e("snapd-desktop-integration", "0.9", "403"),
+            e("firefox", "133.0", "5437"),
+        ];
+        let installed = [
+            e("snapd-desktop-integration", "0.9", "391"),
+            e("firefox", "132.0", "5273"),
+        ];
+        let p = combine(&updates, &installed);
+        assert_eq!(
+            (p[0].from.as_str(), p[0].to.as_str()),
+            ("0.9 (Rev 391)", "0.9 (Rev 403)")
+        );
+        // Neue Version: wie bisher nur die Versionen.
+        assert_eq!((p[1].from.as_str(), p[1].to.as_str()), ("132.0", "133.0"));
+        // Nicht installiert gefunden: alte Version bleibt leer.
+        let p = combine(&updates[..1], &[]);
+        assert_eq!((p[0].from.as_str(), p[0].to.as_str()), ("", "0.9"));
     }
 
     #[test]

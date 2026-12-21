@@ -15,6 +15,8 @@ pub const APT_GET: &str = "/usr/bin/apt-get";
 pub const SNAP: &str = "/usr/bin/snap";
 pub const FLATPAK: &str = "/usr/bin/flatpak";
 pub const PKEXEC: &str = "/usr/bin/pkexec";
+/// Für das Selbst-Update (Manifest und Paket laden), wie unter Windows `curl.exe` aus System32.
+pub const CURL: &str = "/usr/bin/curl";
 pub const SYSTEMCTL: &str = "/usr/bin/systemctl";
 pub const NOTIFY_SEND: &str = "/usr/bin/notify-send";
 
@@ -119,9 +121,29 @@ pub fn exe_is_protected(exe: &Path) -> bool {
 
 /// Pfad der laufenden Datei (aufgelöst).
 pub fn current_exe() -> Result<PathBuf> {
-    std::env::current_exe()?
+    without_deleted(&std::env::current_exe()?)
         .canonicalize()
         .context("Pfad der Programmdatei")
+}
+
+/// Wurde die Datei inzwischen ersetzt (Selbst-Update), meldet Linux den alten Pfad mit „ (deleted)“.
+/// Dann gilt der Pfad selbst – dort liegt die neue Version.
+fn without_deleted(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_suffix(" (deleted)") {
+        Some(orig) => PathBuf::from(orig),
+        None => path.to_path_buf(),
+    }
+}
+
+/// Dieses Programm durch die (neue) Datei ersetzen, mit `args` – Sperren gehen dabei frei.
+/// Kehrt nur bei einem Fehler zurück.
+pub fn restart_self(args: &[&str]) -> anyhow::Error {
+    use std::os::unix::process::CommandExt;
+    match current_exe() {
+        Ok(exe) => anyhow::Error::new(Command::new(exe).args(args).exec()).context("Neustart fehlgeschlagen"),
+        Err(e) => e,
+    }
 }
 
 /// Pfad und Argumente für `pkexec <eigene Datei> …` – nur aus der geschützten Kopie.
@@ -145,15 +167,35 @@ fn root_command(args: &[String]) -> Result<Vec<String>> {
 /// Zeitlimit für den ganzen Root-Teil (Installationen plus Passwortabfrage).
 const ROOT_TIMEOUT: Duration = Duration::from_secs(INSTALL_TIMEOUT.as_secs() + 600);
 
-/// Eigene (geschützte) Datei mit Rootrechten starten – `pkexec` fragt nach dem Passwort.
-pub fn run_as_root(args: &[String]) -> Result<ExitStatus> {
+/// Eigene Datei per `pkexec` mit Rootrechten starten (Passwortabfrage im Terminal). Die Ausgabe wird live gezeigt und zugleich gesammelt (für `update` in der
+/// Kommandozeile). Zeilen, die mit `hide` beginnen (die Ergebniszeile), werden nur gesammelt.
+pub fn run_as_root_streamed(args: &[String], hide: &str) -> Result<(ExitStatus, String)> {
+    use std::io::{BufRead, BufReader, Write};
     let a = root_command(args)?;
     println!("\nFür System-Updates werden Rootrechte gebraucht – bitte das Passwort eingeben.");
-    let a: Vec<&str> = a.iter().map(String::as_str).collect();
-    status(PKEXEC, &a, ROOT_TIMEOUT, "pkexec")
+    let mut cmd = Command::new(PKEXEC);
+    cmd.args(&a).stdin(Stdio::null()).stdout(Stdio::piped());
+    quiet_env(&mut cmd);
+    let mut child = cmd.spawn().context("pkexec konnte nicht gestartet werden")?;
+    let out = child.stdout.take().expect("stdout ist gepiped");
+    let hide = hide.to_string();
+    let reader = thread::spawn(move || {
+        let mut all = String::new();
+        let mut console = std::io::stdout();
+        for line in BufReader::new(out).lines().map_while(std::result::Result::ok) {
+            if !line.starts_with(&hide) {
+                let _ = writeln!(console, "{line}");
+            }
+            all.push_str(&line);
+            all.push('\n');
+        }
+        all
+    });
+    let status = wait(&mut child, ROOT_TIMEOUT, "pkexec")?;
+    Ok((status, reader.join().unwrap_or_default()))
 }
 
-/// Wie `run_as_root`, aber mit gesammelter Ausgabe (für Fenster und Tray; die Passwortabfrage
+/// Wie `run_as_root_streamed`, aber nur mit gesammelter Ausgabe (für Fenster und Tray; die Passwortabfrage
 /// zeigt dann das grafische Fenster von polkit).
 pub fn run_as_root_captured(args: &[String]) -> Result<Output> {
     let a = root_command(args)?;
@@ -336,6 +378,18 @@ pub fn reboot_required() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replaced_exe_uses_original_path() {
+        assert_eq!(
+            without_deleted(Path::new("/usr/bin/update-agent (deleted)")),
+            Path::new("/usr/bin/update-agent")
+        );
+        assert_eq!(
+            without_deleted(Path::new("/usr/bin/update-agent")),
+            Path::new("/usr/bin/update-agent")
+        );
+    }
 
     #[test]
     fn user_writable_files_are_not_protected() {

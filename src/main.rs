@@ -33,7 +33,8 @@ mod installer;
 mod notify;
 #[cfg(windows)]
 mod office;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod ota;
 #[cfg(windows)]
 mod ps;
@@ -54,6 +55,8 @@ mod sys;
 mod text;
 #[cfg(windows)]
 mod tray;
+#[cfg(any(windows, target_os = "linux"))]
+mod version;
 #[cfg(windows)]
 mod winget;
 #[cfg(windows)]
@@ -240,8 +243,11 @@ enum Cmd {
     #[command(hide = true)]
     MakeManifest {
         /// Architektur=Pfad, z. B. x64=target/release/update-agent.exe (mehrfach)
-        #[arg(long, required = true)]
+        #[arg(long, required_unless_present = "deb", conflicts_with = "deb")]
         exe: Vec<String>,
+        /// Linux-Paket (.deb) – erzeugt stattdessen das Linux-Manifest (manifest-linux.json)
+        #[arg(long)]
+        deb: Option<std::path::PathBuf>,
         #[arg(long)]
         version: String,
         /// Datei mit den Release-Notizen
@@ -265,6 +271,9 @@ enum Cmd {
         input: std::path::PathBuf,
         #[arg(long)]
         sig: std::path::PathBuf,
+        /// Linux-Manifest prüfen
+        #[arg(long)]
+        linux: bool,
     },
     #[command(hide = true)]
     ElevatedInstall {
@@ -449,10 +458,19 @@ fn run(cli: Cli) -> Result<bool> {
         Cmd::GenSigningKey { out } => gen_signing_key(&out),
         Cmd::MakeManifest {
             exe,
+            deb,
             version,
             notes,
             out,
         } => {
+            let notes = std::fs::read_to_string(&notes).with_context(|| format!("{} nicht lesbar", notes.display()))?;
+            let notes = notes.trim_start_matches('\u{feff}');
+            if let Some(deb) = deb {
+                let bytes = std::fs::read(&deb).with_context(|| format!("{} nicht lesbar", deb.display()))?;
+                std::fs::write(&out, ota::make_linux_manifest(&version, &bytes, notes)?)?;
+                println!("Linux-Manifest geschrieben: {}", out.display());
+                return Ok(true);
+            }
             let mut files = Vec::new();
             for spec in &exe {
                 let (arch, path) = spec
@@ -461,12 +479,8 @@ fn run(cli: Cli) -> Result<bool> {
                 let bytes = std::fs::read(path).with_context(|| format!("{path} nicht lesbar"))?;
                 files.push((arch.to_string(), bytes));
             }
-            let notes = std::fs::read_to_string(&notes).with_context(|| format!("{} nicht lesbar", notes.display()))?;
             let refs: Vec<(&str, &[u8])> = files.iter().map(|(a, b)| (a.as_str(), b.as_slice())).collect();
-            std::fs::write(
-                &out,
-                ota::make_manifest(&version, &refs, notes.trim_start_matches('\u{feff}'))?,
-            )?;
+            std::fs::write(&out, ota::make_manifest(&version, &refs, notes)?)?;
             println!("Manifest geschrieben: {}", out.display());
             Ok(true)
         }
@@ -478,9 +492,14 @@ fn run(cli: Cli) -> Result<bool> {
             println!("Signatur geschrieben: {}", out.display());
             Ok(true)
         }
-        Cmd::VerifyManifest { input, sig } => {
+        Cmd::VerifyManifest { input, sig, linux } => {
             let key = ota::public_key().context(ota::NOT_CONFIGURED)?;
-            let m = ota::verify_manifest(&std::fs::read(&input)?, &std::fs::read_to_string(&sig)?, &key)?;
+            let platform = if linux {
+                ota::Platform::Linux
+            } else {
+                ota::Platform::Windows
+            };
+            let m = ota::verify_for(platform, &std::fs::read(&input)?, &std::fs::read_to_string(&sig)?, &key)?;
             println!("Signatur gültig: Version {} ({} Datei(en))", m.version, m.files.len());
             Ok(true)
         }

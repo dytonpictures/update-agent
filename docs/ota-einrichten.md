@@ -50,8 +50,10 @@ git tag v0.4.5
 git push origin v0.4.5
 ```
 
-Die Pipeline baut x64 und ARM64, erzeugt `manifest.json`, signiert es mit dem Secret und prüft die
-Signatur mit dem eingebauten öffentlichen Schlüssel. Passt eines nicht, bricht sie **vor** dem Release ab:
+Die Pipeline baut x64, ARM64 und das Linux-Paket, erzeugt `manifest.json` (Windows) und
+`manifest-linux.json` (Linux), signiert beide mit demselben Secret und prüft die Signaturen mit dem
+eingebauten öffentlichen Schlüssel. Das Linux-Manifest ist getrennt, weil ältere Windows-Agenten ein
+Manifest mit unbekannten Dateien ablehnen. Passt eines nicht, bricht sie **vor** dem Release ab:
 
 - „Secret UPDATE_SIGNING_KEY fehlt“: Schritt 3.
 - „verify-manifest fehlgeschlagen“: `update-signing-key.pub` passt nicht zum Secret (Schritt 4 prüfen).
