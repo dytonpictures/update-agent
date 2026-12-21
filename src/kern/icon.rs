@@ -230,6 +230,40 @@ pub fn icon_res(images: &[(u32, Vec<u8>)]) -> Vec<u8> {
 }
 
 const RT_VERSION: u16 = 16;
+#[allow(dead_code)]
+const RT_MANIFEST: u16 = 24;
+
+/// Anwendungsmanifest als .res-Eintrag (Ressource 1 vom Typ MANIFEST).
+#[allow(dead_code)]
+pub fn manifest_res() -> Vec<u8> {
+    // Windows 10/11 und 8.1 als unterstützt melden (sonst gibt Windows Versionsabfragen alte Werte zurück),
+    // lange Pfade erlauben. Erhöhte Rechte fordert die EXE nie selbst an.
+    const XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
+    let mut out = Vec::new();
+    res_entry(&mut out, RT_MANIFEST, 1, 0x0030, XML.as_bytes());
+    out
+}
 
 /// Zahlenteile einer Version `1.2.3` (Rest wie `-beta` wird ignoriert, fehlende Teile = 0).
 fn version_parts(version: &str) -> [u16; 3] {
@@ -427,5 +461,22 @@ mod tests {
         let at = res.windows(6).position(|w| w == group).expect("Symbolgruppe vorhanden");
         assert_eq!(res[at + 6], 16);
         assert_eq!(res[at + 6 + 14], 0);
+    }
+
+    #[test]
+    fn builds_manifest_resource() {
+        let res = manifest_res();
+        assert_eq!(res.len() % 4, 0);
+        let u16_at = |i: usize| u16::from_le_bytes(res[i..i + 2].try_into().unwrap());
+        let data_len = u32::from_le_bytes(res[0..4].try_into().unwrap()) as usize;
+        assert_eq!(u16_at(10), RT_MANIFEST);
+        assert_eq!(u16_at(14), 1, "Ressourcen-ID 1 = Manifest des Programms");
+        let xml = std::str::from_utf8(&res[32..32 + data_len]).expect("UTF-8");
+        assert!(xml.starts_with("<?xml"));
+        // Läuft ohne erhöhte Rechte; die Rechte kommen nur über die UAC-Abfrage (sys::run_as_admin).
+        assert!(xml.contains(r#"level="asInvoker""#));
+        assert!(xml.contains("8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a"), "Windows 10/11");
+        assert!(xml.contains("longPathAware"));
+        assert!(xml.trim_end().ends_with("</assembly>"));
     }
 }
