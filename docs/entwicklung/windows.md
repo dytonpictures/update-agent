@@ -29,7 +29,7 @@ Selbst-Update: `selbst-update.md`.
 
 **Fehlerbericht (`report.rs`, #14):** anonyme Kennung `ua-` + 32 Hex (`report-id.txt`, zurücksetzbar), erkannter Fehler in `problem.txt` (Panic-Hook, `Err` in `main`, fehlgeschlagene Suche/Updates). `redact` ersetzt Benutzername, PC-Name und Profilpfad durch Platzhalter; `issue_url` baut ein vorausgefülltes GitHub-Issue (max. 7000 Zeichen, älteste Log-Zeilen fallen weg). Gesendet wird nichts – der Nutzer schickt es selbst im Browser ab (`sys::open_url`, nur https).
 
-**Programminfo (`icon.rs`, `build.rs`):** Symbol und VERSIONINFO-Ressource werden ohne Zusatzwerkzeuge in `build.rs` erzeugt (Task-Manager/Explorer zeigen „Update-Agent“, Herausgeber, Version).
+**Programminfo (`icon.rs`, `build.rs`):** Symbol, VERSIONINFO-Ressource und Manifest (`asInvoker`, Windows 10/11, lange Pfade) werden ohne Zusatzwerkzeuge in `build.rs` erzeugt (Task-Manager/Explorer zeigen „Update-Agent“, Herausgeber, Version). CI startet die gebaute EXE einmal mit `--version`; ein fehlerhaftes Manifest würde sie am Start hindern.
 
 **Benachrichtigungen (`notify.rs`):** Toasts über PowerShell mit eigener App-ID (`HKCU\Software\Classes\AppUserModelId\UpdateAgent`, Absender „Update-Agent“ mit Symbol).
 

@@ -34,6 +34,14 @@ jobs:
       - name: Build (x64)
         run: cargo build --release --features debug-tools
 
+      # Startversuch: Ein fehlerhaftes Manifest oder eine fehlende Ressource würde die EXE nicht mehr starten lassen.
+      - name: Startet die EXE?
+        shell: pwsh
+        run: |
+          $v = & target/release/update-agent.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "update-agent.exe startet nicht (Exit-Code $LASTEXITCODE)" }
+          $v
+
       - name: Build (ARM64)
         shell: pwsh
         run: |

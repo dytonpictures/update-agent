@@ -1,5 +1,5 @@
-//! Bettet Programmsymbol und Versionsangaben (Name „Update-Agent“, Herausgeber, Version) in die EXE ein
-//! (Explorer, Taskleiste, Task-Manager, Verknüpfungen, Apps & Features).
+//! Bettet Programmsymbol, Versionsangaben (Name „Update-Agent“, Herausgeber, Version) und das Manifest in die
+//! EXE ein (Explorer, Taskleiste, Task-Manager, Verknüpfungen, Apps & Features; Manifest: Windows-Version, lange Pfade).
 //!
 //! Das Symbol wird aus derselben Datei gezeichnet wie zur Laufzeit (`src/kern/icon.rs`) und als
 //! Windows-Ressource (.res) direkt an den MSVC-Linker gegeben – ohne Ressourcen-Compiler.
@@ -27,6 +27,7 @@ fn main() {
     };
     let mut res = icon::icon_res(&images);
     res.extend_from_slice(&icon::version_res(&version, description));
+    res.extend_from_slice(&icon::manifest_res());
     std::fs::write(&out, res).expect("Ressourcen schreiben");
     println!("cargo:rustc-link-arg-bins={}", out.display());
 }
