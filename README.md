@@ -87,7 +87,7 @@ Die Installation legt an:
 
 ## Auf andere PCs verteilen
 
-Verteilt wird über **GitHub-Releases** dieses öffentlichen Repositories. Jedes Release enthält `update-agent.exe` (x64), `update-agent-arm64.exe` (ARM64), je eine `.sha256`-Datei sowie `manifest.json` und `manifest.sig` für das Selbst-Update. Ab 0.4.8 kommen das Linux-Paket `update-agent_<version>_amd64.deb` (siehe [Linux](#linux-ubuntu); das Manifest der Windows-Agenten betrifft es nicht) und je eine Software-Stückliste (SBOM, CycloneDX) für Windows und Linux dazu: `update-agent-sbom-windows.cdx.json`, `update-agent-sbom-linux.cdx.json` – sie listet alle enthaltenen Bibliotheken mit Version.
+Verteilt wird über **GitHub-Releases** dieses öffentlichen Repositories. Jedes Release enthält `update-agent.exe` (x64), `update-agent-arm64.exe` (ARM64), je eine `.sha256`-Datei sowie `manifest.json` und `manifest.sig` für das Selbst-Update. Ab 0.4.8 kommen das Linux-Paket `update-agent_<version>_amd64.deb` (siehe [Linux](#linux-ubuntu)), ab 0.4.9 dessen eigenes signiertes Manifest `manifest-linux.json` / `manifest-linux.sig` (getrennt, weil ältere Windows-Agenten unbekannte Dateien im Manifest ablehnen) und je eine Software-Stückliste (SBOM, CycloneDX) für Windows und Linux dazu: `update-agent-sbom-windows.cdx.json`, `update-agent-sbom-linux.cdx.json` – sie listet alle enthaltenen Bibliotheken mit Version.
 
 ### Neue Version veröffentlichen
 
@@ -350,8 +350,8 @@ für alle Benutzer brauchen Rootrechte, Flatpak-Apps nur für den eigenen Benutz
 
 **Installieren:** Ab Version 0.4.8 hängt das Paket `update-agent_<version>_amd64.deb` mit seiner
 `.sha256`-Datei an jedem [Release](https://github.com/dytonpictures/update-agent/releases). Zwischenstände
-gibt es unter *Actions → Linux-Build → Artifacts*. Neue Versionen installierst du vorerst von Hand,
-ein Selbst-Update für Linux gibt es noch nicht.
+gibt es unter *Actions → Linux-Build → Artifacts*. Ab 0.4.9 aktualisiert sich der Agent danach selbst
+(siehe unten, „Neue Versionen des Agenten“).
 
 ```bash
 sha256sum -c update-agent_0.4.9_amd64.deb.sha256
@@ -378,7 +378,18 @@ update-agent check        # verfügbare Updates anzeigen
 update-agent update       # anzeigen, nachfragen, installieren
 update-agent update --yes # ohne Rückfrage
 update-agent tray         # nur das Symbol im Infobereich
+update-agent self-update  # neue Version des Agenten installieren (--check: nur prüfen)
+update-agent channel      # Update-Kanal anzeigen; sudo update-agent channel beta|stable ändert ihn
 ```
+
+**Neue Versionen des Agenten** (ab 0.4.9, wie unter Windows): Nach jeder Suche schaut der Agent im
+öffentlichen Release nach einer neuen Version. Gibt es eine, steht im Fenster „Neue Version … ist da“ mit
+dem Knopf *Jetzt aktualisieren* (fragt nach dem Passwort), das Symbol im Infobereich meldet sie einmal.
+Sind die automatischen Updates an, installiert der systemd-Timer sie ohne Rückfrage – abschalten mit
+`"disable_agent_auto_update": true` in `/etc/update-agent/config.json`. Installiert wird nur, was mit dem
+eingebauten Schlüssel signiert ist (`manifest-linux.json`), neuer ist und Größe und SHA256 aus dem Manifest
+hat. Der Teil mit Rootrechten lädt und prüft alles selbst. Fenster und Symbol starten danach von selbst
+mit der neuen Version neu. Kanal *beta* (auch Vorabversionen) steht in `/etc/update-agent/kanal.txt`.
 
 **Rootrechte:** Gesucht wird ohne Rootrechte. Zum Installieren startet sich der Agent über `pkexec` neu,
 das nach dem Passwort fragt (wie die UAC-Abfrage unter Windows). Ohne `pkexec` geht `sudo update-agent update`.
@@ -399,7 +410,8 @@ systemctl list-timers update-agent.timer   # nächster Termin
 und kann nur zusätzlich ausschließen. Das Fenster schreibt dorthin (Ausschlüsse, Snap/Flatpak einbeziehen).
 
 ```json
-{ "exclude": ["firefox", "org.gimp.GIMP"], "disable_snap": false, "disable_flatpak": false }
+{ "exclude": ["firefox", "org.gimp.GIMP"], "disable_snap": false, "disable_flatpak": false,
+  "disable_agent_auto_update": false }
 ```
 
 **Log:** `/var/log/update-agent.log` (mit Rootrechten) bzw. `~/.local/state/update-agent/update-agent.log`.
@@ -446,7 +458,7 @@ src/
 ├── elevated.rs   Admin-Teil der Oberfläche (eine UAC-Abfrage für Chocolatey/Windows Update)
 ├── restore.rs    Wiederherstellungspunkt vor Updates mit Adminrechten
 ├── selfupdate.rs Agent-Update: Prüfen, Laden, Installieren (Klick, `self-update`, geplanter Task)
-├── ota.rs        Signiertes Manifest (Ed25519), Wahl x64/ARM64, Laden über curl.exe
+├── ota.rs        Signiertes Manifest (Ed25519) für Windows und Linux, Wahl x64/ARM64, Laden über curl – auch Linux
 ├── autostart.rs  „Mit Windows starten“ über den Run-Schlüssel (HKCU)
 ├── apps.rs       Gemeinsame Paketliste aus winget + Chocolatey, Duplikat-Erkennung
 ├── winget.rs     winget aufrufen und Tabellenausgabe parsen
@@ -465,8 +477,10 @@ src/
 │   ├── tray.rs       Symbol im Infobereich (eigener Prozess, GTK/AppIndicator), Hintergrundsuche
 │   ├── autostart.rs  Autostart des Symbols nach XDG-Regel (pro Benutzer abschaltbar)
 │   ├── proc.rs       Feste Pfade, Prozesse mit Zeitlimit, pkexec, Sperren, Akkubetrieb, Benachrichtigungen
+│   ├── selfupdate.rs Selbst-Update (signiertes Linux-Manifest, Root-Teil `install-verified`, Kanal, Neustart)
 │   └── apt.rs, snap.rs, flatpak.rs  Je eine Paketquelle (Ausgabe lesen, aktualisieren)
 ├── text.rs       Textbausteine (Mehrzahl „1 Update / 3 Updates“, Hinweis zur Windows-Abfrage) – auch Linux
+├── version.rs    Versionen vergleichen – auch Linux
 └── ps.rs         PowerShell-Hilfen (Skripte ausführen, Neustart planen)
 packaging/linux/  systemd-Dienst und -Timer, Startmenü- und Autostart-Eintrag, build-deb.sh (baut das .deb-Paket)
 server-rmm/       Gerüst der geplanten Serverversion (RMM, Docker) – noch nicht benutzbar

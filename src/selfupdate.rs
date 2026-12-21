@@ -5,12 +5,10 @@
 //! (`install-verified`), nachdem sie den Hash im Programmordner erneut geprüft hat.
 //! Der geplante Task installiert ohne Rückfrage (`main.rs`, `self_update_unattended`).
 
-use crate::apps::compare_versions;
 use crate::installer::{self, Options};
 use crate::ota;
 use crate::sys;
 use anyhow::{bail, Context, Result};
-use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,25 +26,7 @@ pub enum Check {
     Failed(String),
 }
 
-/// Ist `candidate` neuer als `current`? Ein Zusatz (`0.4.0-beta`) ist eine Vorabversion und
-/// damit ÄLTER als dieselbe Nummer ohne Zusatz (wie bei SemVer).
-pub fn is_newer(candidate: &str, current: &str) -> bool {
-    let split = |v: &str| -> (String, Option<String>) {
-        match v.split_once('-') {
-            Some((n, s)) => (n.to_string(), Some(s.to_string())),
-            None => (v.to_string(), None),
-        }
-    };
-    let ((cn, cs), (un, us)) = (split(candidate), split(current));
-    match compare_versions(&cn, &un) {
-        Ordering::Equal => match (cs, us) {
-            (None, Some(_)) => true,
-            (Some(a), Some(b)) => compare_versions(&a, &b) == Ordering::Greater,
-            _ => false,
-        },
-        ord => ord == Ordering::Greater,
-    }
-}
+pub use crate::version::is_newer;
 
 /// Neuer als `current`? Sonst „aktuell“ (auch wenn `latest` älter ist, z. B. ein zurückgezogenes Release).
 pub fn classify(m: ota::Manifest, current: &str) -> Check {

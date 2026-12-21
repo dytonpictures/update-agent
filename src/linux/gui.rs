@@ -4,12 +4,14 @@
 //! Das Fenster läuft ohne Rootrechte. System-Updates (apt, Snap, Flatpak für alle) installiert der
 //! Root-Teil über `pkexec` – polkit fragt dann im eigenen Fenster nach dem Passwort.
 
-use super::{autostart, install, log_path, proc, search, tray, Config, Found, Pkg, Request, Selection, SYSTEM_CONFIG};
+use super::{
+    autostart, install, log_path, proc, search, selfupdate, tray, Config, Found, Pkg, Request, Selection, SYSTEM_CONFIG,
+};
 use crate::text::count;
 use anyhow::Result;
 use eframe::egui::{self, Color32, RichText};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -23,6 +25,8 @@ const WINDOW_LOCK: &str = "fenster.lock";
 const WINDOW_SOCKET: &str = "fenster.sock";
 const TIMER: &str = "update-agent.timer";
 const PROJECT_URL: &str = "https://github.com/dytonpictures/update-agent";
+/// Nach einem Update des Agenten: Fenster schließen und mit der neuen Datei neu öffnen.
+static RESTART: AtomicBool = AtomicBool::new(false);
 
 // ---------------------------------------------------------------------------
 // Einzelinstanz
@@ -123,6 +127,10 @@ struct Shared {
     log: Vec<String>,
     last_search: Option<String>,
     reboot: bool,
+    /// Neue Version des Agenten (Nummer), wenn es eine gibt.
+    agent_update: Option<String>,
+    /// Das Programm wurde ersetzt – neu starten, sobald nichts mehr läuft.
+    restart: bool,
     /// Automatische Updates: 0 = unbekannt, 1 = aus, 2 = an, 3 = nicht eingerichtet (Timer fehlt).
     timer: Arc<AtomicU8>,
 }
@@ -292,6 +300,50 @@ fn search_job(s: &State, ctx: &egui::Context) {
         format!("{} gefunden.", count(total, "Update"))
     });
     drop(g);
+    // Neue Version des Agenten? (wie unter Windows nach jeder Suche)
+    let agent = match selfupdate::check() {
+        selfupdate::Check::Available(v) => Some(v),
+        _ => None,
+    };
+    let mut g = lock(s);
+    if agent.is_some() && g.agent_update != agent {
+        g.log(format!(
+            "Neue Version des Update-Agents: {}",
+            agent.as_deref().unwrap_or_default()
+        ));
+    }
+    g.agent_update = agent;
+    // Hat der automatische Lauf den Agenten inzwischen aktualisiert? Dann neu starten.
+    g.restart |= selfupdate::replaced_on_disk();
+    drop(g);
+    ctx.request_repaint();
+}
+
+/// Agent über den Root-Teil aktualisieren (polkit fragt nach dem Passwort).
+fn agent_update_job(s: &State, ctx: &egui::Context) {
+    let msg = match proc::run_as_root_captured(&["install-verified".to_string()]) {
+        Ok(o) if proc::root_cancelled(&o.status) => {
+            "Abgebrochen – der Update-Agent wurde nicht aktualisiert.".to_string()
+        }
+        Ok(o) if o.status.success() => {
+            let mut g = lock(s);
+            g.agent_update = None;
+            g.restart = true;
+            "Der Update-Agent wurde aktualisiert und startet gleich neu.".to_string()
+        }
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let reason = err
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("unbekannter Fehler");
+            format!("Der Update-Agent konnte nicht aktualisiert werden: {}", reason.trim())
+        }
+        Err(e) => format!("Der Update-Agent konnte nicht aktualisiert werden: {e:#}"),
+    };
+    super::log(&msg);
+    lock(s).log(msg);
     ctx.request_repaint();
 }
 
@@ -406,6 +458,7 @@ struct App {
 struct Actions {
     search: bool,
     install: bool,
+    agent_update: bool,
     exclude: Option<String>,
     include: Option<String>,
     save_cfg: bool,
@@ -437,6 +490,10 @@ pub fn run() -> Result<()> {
     };
     eframe::run_native(TITLE, options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
         .map_err(|e| anyhow::anyhow!("Fenster konnte nicht geöffnet werden: {e}"))?;
+    if RESTART.load(Ordering::SeqCst) {
+        drop(_instance);
+        return Err(proc::restart_self(&["gui"]));
+    }
     // Wie unter Windows: Schließen = weiter im Infobereich.
     if !proc::Lock::is_held("tray.lock") {
         let _ = proc::spawn_self(&["tray"]);
@@ -493,6 +550,10 @@ impl eframe::App for App {
         let busy = g.busy.is_some();
         if !busy && ctx.input(|i| i.key_pressed(egui::Key::F5)) {
             acts.search = true;
+        }
+        if !busy && g.restart {
+            RESTART.store(true, Ordering::SeqCst);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
         self.navigation(ctx, &g);
@@ -621,6 +682,10 @@ impl App {
                 ui.label(RichText::new(format!("Update-Agent {}", crate::VERSION)).weak());
             });
         });
+
+        if let Some(v) = g.agent_update.clone() {
+            self.agent_banner(ui, &v, busy, acts);
+        }
 
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -830,6 +895,9 @@ impl App {
         if acts.install {
             start_job(&self.s, ctx, "Installiere Updates …", install_job);
         }
+        if acts.agent_update {
+            start_job(&self.s, ctx, "Update-Agent wird aktualisiert …", agent_update_job);
+        }
         if let Some(id) = acts.exclude {
             if !self.user_cfg.is_excluded(&id) {
                 self.user_cfg.exclude.push(id.clone());
@@ -860,6 +928,30 @@ impl App {
             };
             start_job(&self.s, ctx, "Bitte das Passwort eingeben …", job);
         }
+    }
+
+    /// Hinweis auf eine neue Version des Agenten, mit Knopf zum Aktualisieren.
+    fn agent_banner(&self, ui: &mut egui::Ui, version: &str, busy: bool, acts: &mut Actions) {
+        ui.add_space(4.0);
+        egui::Frame::new()
+            .fill(BLUE.gamma_multiply(0.12))
+            .corner_radius(4.0)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Neue Version {version} des Update-Agents ist da."));
+                    let ok = !busy && self.protected;
+                    let b = ui.add_enabled(ok, egui::Button::new("Jetzt aktualisieren"));
+                    if b.clicked() {
+                        acts.agent_update = true;
+                    }
+                    if self.protected {
+                        b.on_hover_text("Danach wirst du nach deinem Passwort gefragt.");
+                    } else {
+                        b.on_disabled_hover_text("Geht nur, wenn der Update-Agent als Paket installiert ist.");
+                    }
+                });
+            });
     }
 
     fn save_cfg(&mut self) {

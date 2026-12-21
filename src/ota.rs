@@ -5,10 +5,13 @@
 //! Schlüssel steckt in der EXE (`update-signing-key.pub`). Installiert wird nur, was signiert, unverändert
 //! und neuer ist – egal über welchen Weg (Proxy, Umleitung) die Dateien kamen.
 //!
-//! Geladen wird mit `curl.exe` aus System32 (fester Pfad, `-q`: keine `.curlrc` aus dem Benutzerprofil,
-//! nur HTTPS – auch bei Weiterleitungen).
+//! Geladen wird mit `curl.exe` aus System32 bzw. `/usr/bin/curl` (fester Pfad, `-q`: keine `.curlrc` aus dem
+//! Benutzerprofil, nur HTTPS – auch bei Weiterleitungen).
+//!
+//! Linux hat ein eigenes Manifest (`manifest-linux.json` / `.sig`, Produkt `update-agent-linux`) mit demselben
+//! Schlüssel und denselben Regeln. Getrennt, weil ältere Windows-Agenten ein Manifest mit unbekannten Dateien
+//! ablehnen – ein gemeinsames Manifest würde ihr Selbst-Update stoppen.
 
-use crate::sys;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -21,6 +24,44 @@ use std::time::Duration;
 /// Hier liegen Releases, Manifest und Signatur (öffentlich).
 pub const RELEASES_REPO: &str = "dytonpictures/update-agent";
 pub const PRODUCT: &str = "update-agent";
+pub const PRODUCT_LINUX: &str = "update-agent-linux";
+/// Einzige Architektur des Linux-Pakets (Name wie bei dpkg).
+pub const LINUX_ARCH: &str = "amd64";
+
+/// Für welches System ein Manifest gilt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    Windows,
+    Linux,
+}
+
+impl Platform {
+    pub fn product(self) -> &'static str {
+        match self {
+            Platform::Windows => PRODUCT,
+            Platform::Linux => PRODUCT_LINUX,
+        }
+    }
+
+    pub fn manifest_name(self) -> &'static str {
+        match self {
+            Platform::Windows => "manifest.json",
+            Platform::Linux => "manifest-linux.json",
+        }
+    }
+
+    pub fn sig_name(self) -> &'static str {
+        match self {
+            Platform::Windows => "manifest.sig",
+            Platform::Linux => "manifest-linux.sig",
+        }
+    }
+}
+
+/// Dateiname des Linux-Pakets einer Version (so baut es `packaging/linux/build-deb.sh`).
+pub fn deb_name(version: &str) -> String {
+    format!("update-agent_{version}_{LINUX_ARCH}.deb")
+}
 /// Erlaubte Paare aus Prozessor-Architektur und Dateiname – nichts anderes wird geladen.
 pub const FILES: [(&str, &str); 2] = [("x64", "update-agent.exe"), ("arm64", "update-agent-arm64.exe")];
 /// Obergrenze für Manifest und Signatur.
@@ -76,6 +117,7 @@ pub fn encode(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
+#[cfg(windows)]
 pub fn new_seed() -> Result<[u8; 32]> {
     let mut seed = [0u8; 32];
     getrandom::getrandom(&mut seed).map_err(|e| anyhow!("Zufallszahlen nicht verfügbar: {e}"))?;
@@ -91,8 +133,14 @@ pub fn sign(json: &[u8], seed: &[u8; 32]) -> String {
     encode(&SigningKey::from_bytes(seed).sign(json).to_bytes())
 }
 
-/// Prüft Signatur und Inhalt. Erst danach wird das JSON überhaupt gelesen.
+/// Prüft Signatur und Inhalt des Windows-Manifests (Kurzform für die Tests).
+#[cfg(test)]
 pub fn verify_manifest(json: &[u8], sig: &str, key: &[u8; 32]) -> Result<Manifest> {
+    verify_for(Platform::Windows, json, sig, key)
+}
+
+/// Prüft Signatur und Inhalt eines Manifests für `platform`. Erst danach wird das JSON überhaupt gelesen.
+pub fn verify_for(platform: Platform, json: &[u8], sig: &str, key: &[u8; 32]) -> Result<Manifest> {
     let invalid = || anyhow!("Signatur ungültig");
     let sig_bytes: [u8; 64] = base64::engine::general_purpose::STANDARD
         .decode(sig.trim())
@@ -104,8 +152,8 @@ pub fn verify_manifest(json: &[u8], sig: &str, key: &[u8; 32]) -> Result<Manifes
         .map_err(|_| invalid())?;
 
     let m: Manifest = serde_json::from_slice(json).context("Manifest unlesbar")?;
-    if m.product != PRODUCT {
-        bail!("Manifest gehört nicht zum Update-Agent");
+    if m.product != platform.product() {
+        bail!("Manifest gehört nicht zum Update-Agent für dieses System");
     }
     if m.version.contains('-') || m.version.trim().is_empty() {
         bail!("Vorabversionen werden nicht installiert");
@@ -113,8 +161,16 @@ pub fn verify_manifest(json: &[u8], sig: &str, key: &[u8; 32]) -> Result<Manifes
     if m.files.is_empty() {
         bail!("Manifest nennt keine Dateien");
     }
+    // Die Version steckt unter Linux im Dateinamen und in der URL: nur Ziffern und Punkte.
+    if platform == Platform::Linux && !m.version.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        bail!("Version im Manifest ungültig");
+    }
     for f in &m.files {
-        if !FILES.iter().any(|(a, n)| *a == f.arch && *n == f.file) {
+        let known = match platform {
+            Platform::Windows => FILES.iter().any(|(a, n)| *a == f.arch && *n == f.file),
+            Platform::Linux => f.arch == LINUX_ARCH && f.file == deb_name(&m.version),
+        };
+        if !known {
             bail!("Manifest nennt eine unbekannte Datei ({} / {})", f.arch, f.file);
         }
         if f.sha256.len() != 64
@@ -153,6 +209,23 @@ pub fn make_manifest(version: &str, exes: &[(&str, &[u8])], notes: &str) -> Resu
     Ok(serde_json::to_vec(&m)?)
 }
 
+/// Manifest für das Linux-Paket eines Releases.
+pub fn make_linux_manifest(version: &str, deb: &[u8], notes: &str) -> Result<Vec<u8>> {
+    let version = version.trim().trim_start_matches(['v', 'V']).to_string();
+    let m = Manifest {
+        product: PRODUCT_LINUX.into(),
+        version: version.clone(),
+        notes: notes.replace("\r\n", "\n").trim().into(),
+        files: vec![FileEntry {
+            arch: LINUX_ARCH.into(),
+            file: deb_name(&version),
+            sha256: sha256_hex(deb),
+            size: deb.len() as u64,
+        }],
+    };
+    Ok(serde_json::to_vec(&m)?)
+}
+
 // ---------------------------------------------------------------------------
 // Architektur und Prüfsummen
 // ---------------------------------------------------------------------------
@@ -166,12 +239,14 @@ pub fn arch_name(machine: u16) -> Option<&'static str> {
     }
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn IsWow64Process2(process: isize, process_machine: *mut u16, native_machine: *mut u16) -> i32;
     fn GetCurrentProcess() -> isize;
 }
 
+#[cfg(windows)]
 /// Architektur des PCs (nicht des laufenden Programms – eine emulierte x64-EXE auf ARM64 meldet arm64).
 pub fn native_arch() -> &'static str {
     let (mut process, mut native) = (0u16, 0u16);
@@ -246,11 +321,23 @@ fn curl_args(url: &str, max_bytes: u64, out: Option<&Path>) -> Vec<String> {
     a
 }
 
-fn curl(args: &[String], timeout: Duration) -> Result<std::process::Output> {
+#[cfg(windows)]
+fn run_curl(args: &[String], timeout: Duration) -> Result<std::process::Output> {
+    use crate::sys;
     use std::os::windows::process::CommandExt;
     let mut cmd = std::process::Command::new(sys::system_tool("curl.exe"));
     cmd.args(args).creation_flags(crate::ps::CREATE_NO_WINDOW);
-    let out = sys::output(&mut cmd, timeout, "curl")?;
+    sys::output(&mut cmd, timeout, "curl")
+}
+
+#[cfg(target_os = "linux")]
+fn run_curl(args: &[String], timeout: Duration) -> Result<std::process::Output> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    crate::linux::proc::output(crate::linux::proc::CURL, &args, timeout, "curl")
+}
+
+fn curl(args: &[String], timeout: Duration) -> Result<std::process::Output> {
+    let out = run_curl(args, timeout)?;
     if !out.status.success() {
         bail!(
             "Download fehlgeschlagen: {}",
@@ -270,16 +357,20 @@ pub fn download(url: &str, max_bytes: u64, to: &Path) -> Result<()> {
     curl(&curl_args(url, max_bytes, Some(to)), DOWNLOAD_TIMEOUT).map(|_| ())
 }
 
-pub fn fetch_verified(manifest_url: &str, sig_url: &str) -> Result<Manifest> {
+pub fn fetch_verified(platform: Platform, manifest_url: &str, sig_url: &str) -> Result<Manifest> {
     let key = public_key().context(NOT_CONFIGURED)?;
     let json = fetch(manifest_url, SMALL_MAX)?;
     let sig = fetch(sig_url, SMALL_MAX)?;
-    verify_manifest(&json, &String::from_utf8_lossy(&sig), &key)
+    verify_for(platform, &json, &String::from_utf8_lossy(&sig), &key)
 }
 
-/// Manifest der neuesten Version.
-pub fn latest() -> Result<Manifest> {
-    fetch_verified(&latest_url("manifest.json"), &latest_url("manifest.sig"))
+/// Manifest der neuesten freigegebenen Version.
+pub fn latest_of(platform: Platform) -> Result<Manifest> {
+    fetch_verified(
+        platform,
+        &latest_url(platform.manifest_name()),
+        &latest_url(platform.sig_name()),
+    )
 }
 
 /// Liste der Releases (öffentliche GitHub-API, ohne Anmeldung) – enthält auch Vorabversionen.
@@ -302,32 +393,43 @@ pub fn newest_version(json: &[u8]) -> Option<String> {
         .filter(|r| !r.draft)
         .filter_map(|r| r.tag_name.strip_prefix('v').map(str::to_string))
         .filter(|v| !v.is_empty() && v.len() <= 32 && v.chars().all(|c| c.is_ascii_digit() || c == '.'))
-        .max_by(|a, b| crate::apps::compare_versions(a, b))
+        .max_by(|a, b| crate::version::compare_versions(a, b))
 }
 
 /// Manifest der neuesten Version für den Kanal. Beta: auch Vorabversionen; klappt die Abfrage der
 /// Release-Liste nicht, gilt die neueste freigegebene Version.
 pub fn latest_for(beta: bool) -> Result<Manifest> {
+    latest_for_platform(Platform::Windows, beta)
+}
+
+/// Wie `latest_for`, für ein bestimmtes System.
+pub fn latest_for_platform(platform: Platform, beta: bool) -> Result<Manifest> {
     if !beta {
-        return latest();
+        return latest_of(platform);
     }
     let newest = fetch(&releases_api_url(), SMALL_MAX)
         .ok()
         .and_then(|json| newest_version(&json));
     match newest {
-        Some(v) => for_version(&v),
-        None => latest(),
+        Some(v) => version_of(platform, &v),
+        None => latest_of(platform),
     }
 }
 
 /// Manifest einer bestimmten Version (z. B. für „Was ist neu?“).
 pub fn for_version(version: &str) -> Result<Manifest> {
+    version_of(Platform::Windows, version)
+}
+
+pub fn version_of(platform: Platform, version: &str) -> Result<Manifest> {
     fetch_verified(
-        &version_url(version, "manifest.json"),
-        &version_url(version, "manifest.sig"),
+        platform,
+        &version_url(version, platform.manifest_name()),
+        &version_url(version, platform.sig_name()),
     )
 }
 
+#[cfg(windows)]
 /// Lädt die zur Architektur passende EXE nach `to` und prüft Größe und SHA256 gegen das Manifest.
 pub fn download_exe(m: &Manifest, to: &Path) -> Result<FileEntry> {
     let entry = pick_file(m, native_arch())
@@ -378,6 +480,39 @@ mod tests {
 
     fn sample() -> Vec<u8> {
         make_manifest("0.5.0", &[("x64", b"exe"), ("arm64", b"arm")], "Notizen").unwrap()
+    }
+
+    #[test]
+    fn linux_manifest_roundtrip() {
+        let json = make_linux_manifest("v0.5.0", b"deb-inhalt", "Notizen").unwrap();
+        let (json, sig) = signed(&json);
+        let m = verify_for(Platform::Linux, &json, &sig, &key()).unwrap();
+        assert_eq!(m.version, "0.5.0");
+        assert_eq!(m.files[0].file, "update-agent_0.5.0_amd64.deb");
+        assert_eq!(m.files[0].size, 10);
+    }
+
+    #[test]
+    fn manifests_do_not_mix_between_systems() {
+        // Ein Linux-Manifest gilt nie als Windows-Manifest und umgekehrt.
+        let (json, sig) = signed(&make_linux_manifest("0.5.0", b"x", "").unwrap());
+        assert!(verify_manifest(&json, &sig, &key()).is_err());
+        let (json, sig) = signed(&sample());
+        assert!(verify_for(Platform::Linux, &json, &sig, &key()).is_err());
+    }
+
+    #[test]
+    fn linux_file_name_must_match_version() {
+        let mut m: Manifest = serde_json::from_slice(&make_linux_manifest("0.5.0", b"x", "").unwrap()).unwrap();
+        m.files[0].file = "update-agent_0.4.0_amd64.deb".into();
+        let (json, sig) = signed(&serde_json::to_vec(&m).unwrap());
+        assert!(verify_for(Platform::Linux, &json, &sig, &key()).is_err());
+        m.files[0].file = "../../etc/passwd".into();
+        let (json, sig) = signed(&serde_json::to_vec(&m).unwrap());
+        assert!(verify_for(Platform::Linux, &json, &sig, &key()).is_err());
+        // Version mit Pfadzeichen
+        let (json, sig) = signed(&make_linux_manifest("0.5/../1", b"x", "").unwrap());
+        assert!(verify_for(Platform::Linux, &json, &sig, &key()).is_err());
     }
 
     #[test]

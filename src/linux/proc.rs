@@ -15,6 +15,8 @@ pub const APT_GET: &str = "/usr/bin/apt-get";
 pub const SNAP: &str = "/usr/bin/snap";
 pub const FLATPAK: &str = "/usr/bin/flatpak";
 pub const PKEXEC: &str = "/usr/bin/pkexec";
+/// Für das Selbst-Update (Manifest und Paket laden), wie unter Windows `curl.exe` aus System32.
+pub const CURL: &str = "/usr/bin/curl";
 pub const SYSTEMCTL: &str = "/usr/bin/systemctl";
 pub const NOTIFY_SEND: &str = "/usr/bin/notify-send";
 
@@ -119,9 +121,29 @@ pub fn exe_is_protected(exe: &Path) -> bool {
 
 /// Pfad der laufenden Datei (aufgelöst).
 pub fn current_exe() -> Result<PathBuf> {
-    std::env::current_exe()?
+    without_deleted(&std::env::current_exe()?)
         .canonicalize()
         .context("Pfad der Programmdatei")
+}
+
+/// Wurde die Datei inzwischen ersetzt (Selbst-Update), meldet Linux den alten Pfad mit „ (deleted)“.
+/// Dann gilt der Pfad selbst – dort liegt die neue Version.
+fn without_deleted(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_suffix(" (deleted)") {
+        Some(orig) => PathBuf::from(orig),
+        None => path.to_path_buf(),
+    }
+}
+
+/// Dieses Programm durch die (neue) Datei ersetzen, mit `args` – Sperren gehen dabei frei.
+/// Kehrt nur bei einem Fehler zurück.
+pub fn restart_self(args: &[&str]) -> anyhow::Error {
+    use std::os::unix::process::CommandExt;
+    match current_exe() {
+        Ok(exe) => anyhow::Error::new(Command::new(exe).args(args).exec()).context("Neustart fehlgeschlagen"),
+        Err(e) => e,
+    }
 }
 
 /// Pfad und Argumente für `pkexec <eigene Datei> …` – nur aus der geschützten Kopie.
@@ -356,6 +378,18 @@ pub fn reboot_required() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replaced_exe_uses_original_path() {
+        assert_eq!(
+            without_deleted(Path::new("/usr/bin/update-agent (deleted)")),
+            Path::new("/usr/bin/update-agent")
+        );
+        assert_eq!(
+            without_deleted(Path::new("/usr/bin/update-agent")),
+            Path::new("/usr/bin/update-agent")
+        );
+    }
 
     #[test]
     fn user_writable_files_are_not_protected() {

@@ -4,7 +4,7 @@
 //! meldet neue Updates und kann alle Updates installieren oder das Fenster öffnen. Anders als unter Windows
 //! ist das Fenster ein eigener Prozess – unter Wayland lässt sich ein Fenster nicht zuverlässig verstecken.
 
-use super::{gui, install, log, proc, search, Config, Found, Request};
+use super::{gui, install, log, proc, search, selfupdate, Config, Found, Request};
 use crate::text::count;
 use anyhow::{Context, Result};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,6 +30,10 @@ struct Status {
     notified_total: usize,
     /// Menü muss neu beschriftet werden.
     changed: bool,
+    /// Zuletzt gemeldete neue Version des Agenten (keine Wiederholungen).
+    notified_agent: Option<String>,
+    /// Das Programm wurde ersetzt – neu starten, sobald nichts mehr läuft.
+    restart: bool,
 }
 
 type Shared = Arc<Mutex<Status>>;
@@ -129,6 +133,18 @@ fn search_job(s: &Shared) {
             ),
         );
     }
+    // Neue Version des Agenten: einmal melden; installiert wird im Fenster oder vom automatischen Lauf.
+    if let selfupdate::Check::Available(v) = selfupdate::check() {
+        let new = lock(s).notified_agent.as_ref() != Some(&v);
+        if new {
+            proc::notify(
+                "Neue Version des Update-Agents",
+                &format!("Version {v} ist da. Öffne den Update-Agent und klicke auf „Jetzt aktualisieren“."),
+            );
+            lock(s).notified_agent = Some(v);
+        }
+    }
+    lock(s).restart |= selfupdate::replaced_on_disk();
 }
 
 fn install_job(s: &Shared) {
@@ -265,6 +281,9 @@ pub fn run() -> Result<()> {
             let mut seen_stamp = changed_stamp();
             loop {
                 thread::sleep(Duration::from_secs(60));
+                if selfupdate::replaced_on_disk() {
+                    lock(&s2).restart = true;
+                }
                 let stamp = changed_stamp();
                 let window_installed = stamp != seen_stamp;
                 let elapsed = lock(&s2).last_search.map(|t| t.elapsed().ok());
@@ -298,6 +317,13 @@ pub fn run() -> Result<()> {
             }
         }
         let mut g = lock(&s);
+        if g.restart && g.busy.is_none() {
+            // Neue Version: mit der neuen Datei weitermachen (gibt die Sperre frei).
+            drop(g);
+            log(&format!("FEHLER  Tray: {:#}", proc::restart_self(&["tray"])));
+            lock(&s).restart = false;
+            return gtk::glib::ControlFlow::Continue;
+        }
         if std::mem::take(&mut g.changed) {
             items.refresh(&tray, &g);
         }

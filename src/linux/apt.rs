@@ -111,9 +111,51 @@ pub fn upgrade(names: &[String], lock_wait: Duration) -> Result<()> {
     Ok(())
 }
 
+/// Argumente, um eine geprüfte Paketdatei (Selbst-Update) mit apt zu installieren. apt löst dabei
+/// fehlende Abhängigkeiten auf; der absolute Pfad sorgt dafür, dass apt sie als Datei liest.
+fn local_args(deb: &std::path::Path) -> Vec<String> {
+    let mut args: Vec<String> = ["install", "-y", "-q", "-o", "Dpkg::Options::=--force-confold"]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+    args.push("-o".into());
+    args.push(format!("DPkg::Lock::Timeout={}", LOCK_WAIT.as_secs()));
+    args.push("--".into());
+    args.push(deb.display().to_string());
+    args
+}
+
+/// Geprüfte Paketdatei installieren (root). Nur absolute Pfade.
+pub fn install_local(deb: &std::path::Path) -> Result<()> {
+    if !deb.is_absolute() {
+        bail!("Paketdatei braucht einen absoluten Pfad");
+    }
+    let args = local_args(deb);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let st = proc::status(APT_GET, &args, INSTALL_TIMEOUT + LOCK_WAIT, "apt-get install")?;
+    if !st.success() {
+        bail!("apt-get fehlgeschlagen ({st})");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installs_package_file_by_absolute_path() {
+        let a = local_args(std::path::Path::new(
+            "/var/cache/update-agent/update-agent_0.5.0_amd64.deb",
+        ));
+        assert_eq!(
+            a.last().unwrap(),
+            "/var/cache/update-agent/update-agent_0.5.0_amd64.deb"
+        );
+        assert_eq!(a[a.len() - 2], "--");
+        assert!(a.contains(&"DPkg::Lock::Timeout=600".to_string()));
+        assert!(install_local(std::path::Path::new("x.deb")).is_err());
+    }
 
     #[test]
     fn waits_for_apt_lock() {

@@ -1,6 +1,6 @@
 # Baut die Linux-Version (Ubuntu, amd64) als .deb-Paket.
 # Bei jedem Push: Download unter "Actions" -> Lauf -> Artifacts ("update-agent-linux", 14 Tage).
-# Bei einem Tag ruft build.yml diesen Ablauf auf und hängt das Paket an das Release.
+# Bei einem Tag ruft build.yml diesen Ablauf auf; der Release-Job hängt das Paket an und signiert sein Manifest.
 name: Linux-Build
 
 on:
@@ -46,6 +46,7 @@ jobs:
           sudo apt-get install -y -q ./out/*.deb
           update-agent --version
           update-agent check
+          update-agent channel
           # Fenster und Tray auf einem virtuellen Bildschirm starten: dürfen nicht sofort abstürzen.
           sudo apt-get install -y -q --no-install-recommends xvfb
           export XDG_RUNTIME_DIR="$(mktemp -d)"

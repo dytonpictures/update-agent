@@ -137,28 +137,7 @@ pub fn install_version(u: &Upgrade, version: &str, quiet: bool) -> Result<Instal
     }
 }
 
-/// Vergleicht Versionsnummern teilweise numerisch ("1.10" > "1.9").
-pub fn compare_versions(a: &str, b: &str) -> Ordering {
-    let parts = |s: &str| -> Vec<String> {
-        s.split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|p| !p.is_empty())
-            .map(str::to_lowercase)
-            .collect()
-    };
-    let (pa, pb) = (parts(a), parts(b));
-    for i in 0..pa.len().max(pb.len()) {
-        let x = pa.get(i).map_or("0", String::as_str);
-        let y = pb.get(i).map_or("0", String::as_str);
-        let o = match (x.parse::<u64>(), y.parse::<u64>()) {
-            (Ok(m), Ok(n)) => m.cmp(&n),
-            _ => x.cmp(y),
-        };
-        if o != Ordering::Equal {
-            return o;
-        }
-    }
-    Ordering::Equal
-}
+pub use crate::version::compare_versions;
 
 /// Pfeil von der installierten zur Zielversion: ↑ Update, ↓ Downgrade, = gleich.
 pub fn arrow(from: &str, to: &str) -> &'static str {

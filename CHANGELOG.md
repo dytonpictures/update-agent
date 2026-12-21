@@ -10,6 +10,13 @@ was sich für dich ändert.
 
 ## 0.4.9
 
+### Neu
+
+- Linux: Der Update-Agent aktualisiert sich jetzt selbst, wie unter Windows. Gibt es eine neue Version,
+  steht im Fenster ein Hinweis mit dem Knopf „Jetzt aktualisieren“. Sind die automatischen Updates an,
+  passiert das ohne Rückfrage. Installiert wird nur eine geprüfte, neuere Version. Wirksam ab dem
+  nächsten Update nach 0.4.9.
+
 ### Behoben
 
 - Linux: Nach `update-agent update` in der Kommandozeile stimmt die Zahl der erfolgreichen und

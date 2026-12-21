@@ -29,7 +29,7 @@ Architecture: $arch
 Maintainer: Update-Agent <noreply@github.com>
 Section: admin
 Priority: optional
-Depends: apt, libgtk-3-0t64 | libgtk-3-0, libxdo3, libayatana-appindicator3-1, libxkbcommon-x11-0, libegl1
+Depends: apt, curl, libgtk-3-0t64 | libgtk-3-0, libxdo3, libayatana-appindicator3-1, libxkbcommon-x11-0, libegl1
 Recommends: pkexec | policykit-1, libnotify-bin, xdg-utils, fonts-dejavu-core
 Suggests: snapd, flatpak
 Homepage: https://github.com/dytonpictures/update-agent

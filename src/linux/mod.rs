@@ -10,7 +10,8 @@ mod apt;
 mod autostart;
 mod flatpak;
 mod gui;
-mod proc;
+pub(crate) mod proc;
+mod selfupdate;
 mod snap;
 mod tray;
 
@@ -71,6 +72,21 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Update-Agent selbst aktualisieren (signiertes Update aus dem öffentlichen Release)
+    SelfUpdate {
+        /// Nur prüfen, nichts installieren
+        #[arg(long)]
+        check: bool,
+    },
+    /// Update-Kanal des Agenten anzeigen oder ändern: stable (Standard) oder beta (auch Vorabversionen)
+    Channel {
+        /// Neuer Kanal (ändern braucht Rootrechte)
+        #[arg(value_parser = ["stable", "beta"])]
+        kanal: Option<String>,
+    },
+    /// Intern: Root-Teil des Selbst-Updates (über pkexec) – lädt und prüft das Manifest selbst
+    #[command(hide = true)]
+    InstallVerified,
     /// Intern: Programmsymbol als PNG schreiben (für das .deb-Paket)
     #[command(hide = true)]
     WriteIcon { path: PathBuf, size: u32 },
@@ -90,6 +106,9 @@ struct Config {
     disable_snap: bool,
     #[serde(default)]
     disable_flatpak: bool,
+    /// Der systemd-Timer installiert neue Versionen des Agenten nicht selbst (wie unter Windows).
+    #[serde(default)]
+    disable_agent_auto_update: bool,
 }
 
 const SYSTEM_CONFIG: &str = "/etc/update-agent/config.json";
@@ -118,6 +137,7 @@ impl Config {
         self.exclude.extend(user.exclude);
         self.disable_snap |= user.disable_snap;
         self.disable_flatpak |= user.disable_flatpak;
+        self.disable_agent_auto_update |= user.disable_agent_auto_update;
     }
 
     /// Eigene Einstellungen des Benutzers (Fenster): `~/.config/update-agent/config.json`.
@@ -585,6 +605,12 @@ fn update(yes: bool, quiet: bool) -> Result<bool> {
             r.done.len(),
             r.failed.len()
         ));
+        // Wie der geplante Task unter Windows: neue Version des Agenten ohne Rückfrage, außer abgeschaltet.
+        if !cfg.disable_agent_auto_update && matches!(selfupdate::check(), selfupdate::Check::Available(_)) {
+            if let Err(e) = selfupdate::install_as_root() {
+                log(&format!("FEHLER  Selbst-Update: {e:#}"));
+            }
+        }
         return Ok(r.failed.is_empty());
     }
     println!("Suche Updates …\n");
@@ -626,6 +652,34 @@ fn update(yes: bool, quiet: bool) -> Result<bool> {
     Ok(failed == 0)
 }
 
+fn self_update(check_only: bool) -> Result<bool> {
+    if proc::is_root() && !check_only {
+        match selfupdate::install_as_root()? {
+            Some(v) => println!("Der Update-Agent wurde auf Version {v} aktualisiert."),
+            None => println!("Der Update-Agent ist aktuell ({}).", crate::VERSION),
+        }
+        return Ok(true);
+    }
+    match selfupdate::check() {
+        selfupdate::Check::UpToDate => println!("Der Update-Agent ist aktuell ({}).", crate::VERSION),
+        selfupdate::Check::NotConfigured => println!("{}", crate::ota::NOT_CONFIGURED),
+        selfupdate::Check::Failed(e) => bail!("Suche nach einer neuen Version fehlgeschlagen: {e}"),
+        selfupdate::Check::Available(v) => {
+            println!("Neue Version des Update-Agents: {} → {v}", crate::VERSION);
+            if check_only {
+                return Ok(true);
+            }
+            let (st, _) = proc::run_as_root_streamed(&["install-verified".to_string()], RESULT_PREFIX)?;
+            if proc::root_cancelled(&st) {
+                println!("Abgebrochen – es wurde nichts installiert.");
+                return Ok(true);
+            }
+            return Ok(st.success());
+        }
+    }
+    Ok(true)
+}
+
 /// Läuft eine grafische Sitzung (dann öffnet der Start ohne Befehl das Fenster)?
 fn graphical_session() -> bool {
     ["WAYLAND_DISPLAY", "DISPLAY"]
@@ -661,6 +715,22 @@ fn run(cli: Cli) -> Result<bool> {
                 println!("{RESULT_PREFIX}{}", serde_json::to_string(&r)?);
             }
             Ok(r.failed.is_empty())
+        }
+        Cmd::SelfUpdate { check } => self_update(check),
+        Cmd::Channel { kanal } => {
+            if let Some(k) = kanal {
+                selfupdate::set_beta(k == "beta")?;
+                log(&format!("Update-Kanal: {k}"));
+            }
+            println!("Update-Kanal: {}", selfupdate::name(selfupdate::beta()));
+            Ok(true)
+        }
+        Cmd::InstallVerified => {
+            match selfupdate::install_as_root()? {
+                Some(v) => println!("Der Update-Agent wurde auf Version {v} aktualisiert."),
+                None => println!("Der Update-Agent ist schon aktuell ({}).", crate::VERSION),
+            }
+            Ok(true)
         }
         Cmd::WriteIcon { path, size } => {
             let size = size.clamp(16, 512);
@@ -787,16 +857,19 @@ mod tests {
         sys.restrict_with(Config {
             exclude: vec!["gimp".into()],
             disable_snap: true,
-            disable_flatpak: false,
+            disable_agent_auto_update: true,
+            ..Default::default()
         });
         assert!(sys.is_excluded("vlc") && sys.is_excluded("gimp") && sys.disable_snap);
+        assert!(sys.disable_agent_auto_update);
         // Ein Benutzer kann eine vom System abgeschaltete Quelle nicht wieder einschalten.
         let mut sys = Config {
             disable_flatpak: true,
+            disable_agent_auto_update: true,
             ..Default::default()
         };
         sys.restrict_with(Config::default());
-        assert!(sys.disable_flatpak);
+        assert!(sys.disable_flatpak && sys.disable_agent_auto_update);
     }
 
     #[test]
