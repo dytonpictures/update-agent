@@ -25,8 +25,8 @@ use std::time::Duration;
 pub const RELEASES_REPO: &str = "dytonpictures/update-agent";
 pub const PRODUCT: &str = "update-agent";
 pub const PRODUCT_LINUX: &str = "update-agent-linux";
-/// Einzige Architektur des Linux-Pakets (Name wie bei dpkg).
-pub const LINUX_ARCH: &str = "amd64";
+/// Architekturen des Linux-Pakets (Namen wie bei dpkg).
+pub const LINUX_ARCHS: [&str; 2] = ["amd64", "arm64"];
 
 /// Für welches System ein Manifest gilt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,9 +58,25 @@ impl Platform {
     }
 }
 
-/// Dateiname des Linux-Pakets einer Version (so baut es `packaging/linux/build-deb.sh`).
-pub fn deb_name(version: &str) -> String {
-    format!("update-agent_{version}_{LINUX_ARCH}.deb")
+/// Dateiname des Linux-Pakets einer Version und Architektur (so baut es `packaging/linux/build-deb.sh`).
+pub fn deb_name(version: &str, arch: &str) -> String {
+    format!("update-agent_{version}_{arch}.deb")
+}
+
+/// Zerlegt `Architektur=Pfad` (Kommandozeile von `make-manifest`); `option` steht in der Fehlermeldung.
+pub fn split_spec<'a>(spec: &'a str, option: &str) -> Result<(&'a str, &'a str)> {
+    spec.split_once('=')
+        .with_context(|| format!("{option} erwartet Architektur=Pfad, nicht '{spec}'"))
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // nur das Linux-Selbst-Update nutzt es
+/// dpkg-Architektur zum Namen, den der Kernel meldet (`uname -m`); `None`: dafür gibt es kein Paket.
+pub fn linux_arch(machine: &str) -> Option<&'static str> {
+    match machine {
+        "x86_64" => Some("amd64"),
+        "aarch64" => Some("arm64"),
+        _ => None,
+    }
 }
 /// Erlaubte Paare aus Prozessor-Architektur und Dateiname – nichts anderes wird geladen.
 pub const FILES: [(&str, &str); 2] = [("x64", "update-agent.exe"), ("arm64", "update-agent-arm64.exe")];
@@ -168,7 +184,7 @@ pub fn verify_for(platform: Platform, json: &[u8], sig: &str, key: &[u8; 32]) ->
     for f in &m.files {
         let known = match platform {
             Platform::Windows => FILES.iter().any(|(a, n)| *a == f.arch && *n == f.file),
-            Platform::Linux => f.arch == LINUX_ARCH && f.file == deb_name(&m.version),
+            Platform::Linux => LINUX_ARCHS.contains(&f.arch.as_str()) && f.file == deb_name(&m.version, &f.arch),
         };
         if !known {
             bail!("Manifest nennt eine unbekannte Datei ({} / {})", f.arch, f.file);
@@ -209,19 +225,29 @@ pub fn make_manifest(version: &str, exes: &[(&str, &[u8])], notes: &str) -> Resu
     Ok(serde_json::to_vec(&m)?)
 }
 
-/// Manifest für das Linux-Paket eines Releases.
-pub fn make_linux_manifest(version: &str, deb: &[u8], notes: &str) -> Result<Vec<u8>> {
+/// Manifest für die Linux-Pakete eines Releases: je Architektur `(amd64 | arm64, Inhalt der .deb)`.
+pub fn make_linux_manifest(version: &str, debs: &[(&str, &[u8])], notes: &str) -> Result<Vec<u8>> {
     let version = version.trim().trim_start_matches(['v', 'V']).to_string();
+    if debs.is_empty() {
+        bail!("Kein Linux-Paket angegeben");
+    }
+    let mut files = Vec::new();
+    for (arch, bytes) in debs {
+        if !LINUX_ARCHS.contains(arch) {
+            bail!("Unbekannte Architektur '{arch}' (erlaubt: amd64, arm64)");
+        }
+        files.push(FileEntry {
+            arch: arch.to_string(),
+            file: deb_name(&version, arch),
+            sha256: sha256_hex(bytes),
+            size: bytes.len() as u64,
+        });
+    }
     let m = Manifest {
         product: PRODUCT_LINUX.into(),
-        version: version.clone(),
+        version,
         notes: notes.replace("\r\n", "\n").trim().into(),
-        files: vec![FileEntry {
-            arch: LINUX_ARCH.into(),
-            file: deb_name(&version),
-            sha256: sha256_hex(deb),
-            size: deb.len() as u64,
-        }],
+        files,
     };
     Ok(serde_json::to_vec(&m)?)
 }
@@ -484,18 +510,56 @@ mod tests {
 
     #[test]
     fn linux_manifest_roundtrip() {
-        let json = make_linux_manifest("v0.5.0", b"deb-inhalt", "Notizen").unwrap();
+        let json = make_linux_manifest("v0.5.0", &[("amd64", b"deb-inhalt"), ("arm64", b"arm")], "Notizen").unwrap();
         let (json, sig) = signed(&json);
         let m = verify_for(Platform::Linux, &json, &sig, &key()).unwrap();
         assert_eq!(m.version, "0.5.0");
         assert_eq!(m.files[0].file, "update-agent_0.5.0_amd64.deb");
         assert_eq!(m.files[0].size, 10);
+        assert_eq!(m.files[1].arch, "arm64");
+        assert_eq!(m.files[1].file, "update-agent_0.5.0_arm64.deb");
+        assert_eq!(m.files[1].sha256, sha256_hex(b"arm"));
+    }
+
+    #[test]
+    fn linux_manifest_knows_only_amd64_and_arm64() {
+        assert!(make_linux_manifest("0.5.0", &[("armhf", b"x")], "").is_err());
+        assert!(make_linux_manifest("0.5.0", &[], "").is_err());
+        // Auch ein signiertes Manifest mit fremder Architektur oder vertauschtem Dateinamen wird abgelehnt.
+        let mut m: Manifest =
+            serde_json::from_slice(&make_linux_manifest("0.5.0", &[("amd64", b"x")], "").unwrap()).unwrap();
+        m.files[0].arch = "arm64".into(); // Dateiname nennt noch amd64
+        let (json, sig) = signed(&serde_json::to_vec(&m).unwrap());
+        assert!(verify_for(Platform::Linux, &json, &sig, &key()).is_err());
+        m.files[0].arch = "i386".into();
+        m.files[0].file = "update-agent_0.5.0_i386.deb".into();
+        let (json, sig) = signed(&serde_json::to_vec(&m).unwrap());
+        assert!(verify_for(Platform::Linux, &json, &sig, &key()).is_err());
+    }
+
+    #[test]
+    fn splits_arch_and_path() {
+        assert_eq!(split_spec("amd64=out/a.deb", "--deb").unwrap(), ("amd64", "out/a.deb"));
+        // Der Pfad darf selbst ein "=" enthalten.
+        assert_eq!(split_spec("x64=C:/a=b.exe", "--exe").unwrap(), ("x64", "C:/a=b.exe"));
+        assert!(split_spec("out/a.deb", "--deb")
+            .unwrap_err()
+            .to_string()
+            .contains("--deb"));
+    }
+
+    #[test]
+    fn linux_arch_from_kernel_name() {
+        assert_eq!(linux_arch("x86_64"), Some("amd64"));
+        assert_eq!(linux_arch("aarch64"), Some("arm64"));
+        assert_eq!(linux_arch("armv7l"), None);
+        assert_eq!(linux_arch(""), None);
     }
 
     #[test]
     fn manifests_do_not_mix_between_systems() {
         // Ein Linux-Manifest gilt nie als Windows-Manifest und umgekehrt.
-        let (json, sig) = signed(&make_linux_manifest("0.5.0", b"x", "").unwrap());
+        let (json, sig) = signed(&make_linux_manifest("0.5.0", &[("amd64", b"x")], "").unwrap());
         assert!(verify_manifest(&json, &sig, &key()).is_err());
         let (json, sig) = signed(&sample());
         assert!(verify_for(Platform::Linux, &json, &sig, &key()).is_err());
@@ -503,7 +567,8 @@ mod tests {
 
     #[test]
     fn linux_file_name_must_match_version() {
-        let mut m: Manifest = serde_json::from_slice(&make_linux_manifest("0.5.0", b"x", "").unwrap()).unwrap();
+        let mut m: Manifest =
+            serde_json::from_slice(&make_linux_manifest("0.5.0", &[("amd64", b"x")], "").unwrap()).unwrap();
         m.files[0].file = "update-agent_0.4.0_amd64.deb".into();
         let (json, sig) = signed(&serde_json::to_vec(&m).unwrap());
         assert!(verify_for(Platform::Linux, &json, &sig, &key()).is_err());
@@ -511,7 +576,7 @@ mod tests {
         let (json, sig) = signed(&serde_json::to_vec(&m).unwrap());
         assert!(verify_for(Platform::Linux, &json, &sig, &key()).is_err());
         // Version mit Pfadzeichen
-        let (json, sig) = signed(&make_linux_manifest("0.5/../1", b"x", "").unwrap());
+        let (json, sig) = signed(&make_linux_manifest("0.5/../1", &[("amd64", b"x")], "").unwrap());
         assert!(verify_for(Platform::Linux, &json, &sig, &key()).is_err());
     }
 
