@@ -2,7 +2,7 @@
 
 **Was gebaut wird:** Nutzer bekommen 0.4.9, zuerst als Vorabversion. „latest“ nur auf ausdrücklichen Wunsch.
 
-**Blockiert durch:** 01 (Signaturschlüssel und Repository absichern), 14 (Release-Ablauf härten), 15 (Schnellere CI, Testdateien je Pull Request)
+**Blockiert durch:** 01 (Signaturschlüssel und Repository absichern), 14 (Release-Ablauf härten), 15 (Schnellere CI, Testdateien je Pull Request), 17 (Rückweg nach einem fehlerhaften Agent-Update)
 
 **Status:** bereit
 
