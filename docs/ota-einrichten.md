@@ -32,7 +32,9 @@ Anmeldung von `https://github.com/dytonpictures/update-agent/releases/latest/dow
 
 ## 3. Privaten Schlüssel als Secret anlegen
 
-1. Auf GitHub: *Settings → Secrets and variables → Actions → New repository secret*.
+1. Auf GitHub: *Settings → Environments → release → Environment secrets → Add secret*. Die Umgebung
+   `release` gilt nur für Tags `v*`; der Release-Lauf wartet dort, bis ein Maintainer ihn bestätigt.
+   Kein *Repository secret* anlegen – das könnte jeder Workflow auf jedem Branch lesen.
 2. Name: `UPDATE_SIGNING_KEY`, Wert: der Inhalt von `signing-key.secret.txt` (eine Zeile).
 3. Den Schlüssel zusätzlich an einem sicheren Ort aufbewahren (z. B. im Passwort-Manager). GitHub zeigt
    Secrets nie wieder an. Geht er verloren, ist ein Schlüsselwechsel nötig (unten).
@@ -56,6 +58,7 @@ eingebauten öffentlichen Schlüssel. Das Linux-Manifest ist getrennt, weil ält
 Manifest mit unbekannten Dateien ablehnen. Passt eines nicht, bricht sie **vor** dem Release ab:
 
 - „Secret UPDATE_SIGNING_KEY fehlt“: Schritt 3.
+- Der Release-Job wartet („Waiting for review“): im Lauf auf *Review deployments* klicken und `release` bestätigen.
 - „verify-manifest fehlgeschlagen“: `update-signing-key.pub` passt nicht zum Secret (Schritt 4 prüfen).
 
 Danach den Tag löschen (`git push --delete origin v0.4.5`), den Fehler beheben und neu taggen.

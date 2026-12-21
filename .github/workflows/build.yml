@@ -125,6 +125,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, linux]
     runs-on: windows-latest
+    # Geschützte Umgebung: nur Tags v*, erst nach Bestätigung durch einen Maintainer.
+    environment: release
     permissions:
       contents: write
     steps:
