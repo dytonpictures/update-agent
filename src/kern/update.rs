@@ -4,6 +4,9 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuellenName {
     Apt,
+    Snap,
+    Flatpak,
+    FlatpakBenutzer,
 }
 
 impl QuellenName {
@@ -11,6 +14,9 @@ impl QuellenName {
     pub fn anzeige(self) -> &'static str {
         match self {
             QuellenName::Apt => "apt",
+            QuellenName::Snap => "Snap",
+            QuellenName::Flatpak => "Flatpak",
+            QuellenName::FlatpakBenutzer => "Flatpak (Benutzer)",
         }
     }
 }
@@ -23,4 +29,11 @@ pub struct Update {
     pub name: String,
     pub von: String,
     pub auf: String,
+}
+
+/// Ein Update eindeutig: Quelle plus Kennung. Ausschlüsse wirken weiter nur über die Kennung.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Schluessel {
+    pub quelle: QuellenName,
+    pub id: String,
 }

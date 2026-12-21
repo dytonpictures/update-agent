@@ -1,5 +1,9 @@
 //! Snap-Pakete (bei Ubuntu vorinstalliert, bei Linux Mint meist gesperrt).
 
+use super::als_updates;
+use crate::kern::ablauf::{erst_zusammen_dann_einzeln, Ergebnis};
+use crate::kern::quelle::Quelle;
+use crate::kern::update::{QuellenName, Update};
 use crate::linux::system::proc::{self, INSTALL_TIMEOUT, QUERY_TIMEOUT, SNAP};
 use crate::linux::Pkg;
 use anyhow::{bail, Result};
@@ -79,6 +83,23 @@ pub fn list() -> Result<Vec<Pkg>> {
         .map(|l| parse_table(&String::from_utf8_lossy(&l.stdout)))
         .unwrap_or_default();
     Ok(combine(&updates, &installed))
+}
+
+/// Snap als Quelle des gemeinsamen Ablaufs.
+pub struct Snap;
+
+impl Quelle for Snap {
+    fn name(&self) -> QuellenName {
+        QuellenName::Snap
+    }
+
+    fn suchen(&self) -> Result<Vec<Update>> {
+        Ok(als_updates(QuellenName::Snap, list()?))
+    }
+
+    fn installieren(&self, ids: &[String]) -> Vec<(String, Ergebnis)> {
+        erst_zusammen_dann_einzeln(ids, &refresh, &refresh)
+    }
 }
 
 /// Genau diese Snaps aktualisieren (root).

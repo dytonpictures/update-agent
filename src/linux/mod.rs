@@ -10,10 +10,10 @@ mod agent;
 mod fenster;
 mod quellen;
 pub(crate) mod system;
-use crate::kern::ablauf;
+use crate::kern::ablauf::{self, Auswahl, Bericht, Ereignis, Ergebnis, Fund};
 use crate::kern::ausschluss::Ausschluesse;
 use crate::kern::quelle::Quelle;
-use crate::kern::update::Update;
+use crate::kern::update::{QuellenName, Schluessel};
 
 use agent::selfupdate;
 use fenster::{gui, tray};
@@ -267,75 +267,68 @@ struct Found {
     errors: Vec<String>,
 }
 
-impl From<Update> for Pkg {
-    fn from(u: Update) -> Self {
-        Self {
-            id: u.id,
-            name: u.name,
-            from: u.von,
-            to: u.auf,
-        }
-    }
-}
-
 impl Found {
     fn total(&self) -> usize {
         self.apt.len() + self.snap.len() + self.flatpak_system.len() + self.flatpak_user.len()
     }
 
-    /// Ausgeschlossenes entfernen.
-    fn without_excluded(mut self, cfg: &Config) -> Self {
-        for list in [
-            &mut self.apt,
-            &mut self.snap,
-            &mut self.flatpak_system,
-            &mut self.flatpak_user,
-        ] {
-            list.retain(|p| !cfg.is_excluded(&p.id));
+    /// Den Fund des gemeinsamen Ablaufs nach Quelle ordnen.
+    fn from_fund(fund: Fund) -> Self {
+        let mut f = Self::default();
+        for u in fund.updates {
+            let ziel = match u.quelle {
+                QuellenName::Apt => &mut f.apt,
+                QuellenName::Snap => &mut f.snap,
+                QuellenName::Flatpak => &mut f.flatpak_system,
+                QuellenName::FlatpakBenutzer => &mut f.flatpak_user,
+            };
+            ziel.push(Pkg {
+                id: u.id,
+                name: u.name,
+                from: u.von,
+                to: u.auf,
+            });
         }
-        self
+        f.errors = fund
+            .fehler
+            .iter()
+            .map(|(q, e)| format!("{}: {e}", q.anzeige()))
+            .collect();
+        f
     }
 }
 
-fn search(cfg: &Config) -> Found {
-    let mut f = Found::default();
-    // apt läuft schon über den gemeinsamen Ablauf, Snap und Flatpak folgen.
-    let apt_quelle = apt::Apt;
-    let quellen: Vec<&dyn Quelle> = if apt::available() {
-        vec![&apt_quelle]
-    } else {
-        Vec::new()
-    };
-    let fund = ablauf::suchen(&quellen, &Ausschluesse(&cfg.exclude));
-    for (quelle, e) in &fund.fehler {
-        log(&format!("FEHLER {}: {e}", quelle.anzeige()));
-        f.errors.push(format!("{}: {e}", quelle.anzeige()));
+/// Die Quellen dieses Laufs: was installiert und nicht abgeschaltet ist. Flatpak-Apps nur für den
+/// Benutzer gibt es für root nicht.
+fn quellen(cfg: &Config) -> Vec<Box<dyn Quelle>> {
+    let mut q: Vec<Box<dyn Quelle>> = Vec::new();
+    if apt::available() {
+        q.push(Box::new(apt::Apt));
     }
-    // Ein Fehler bei einer Quelle verhindert die anderen nicht.
-    let mut get = |what: &str, r: Result<Vec<Pkg>>| {
-        r.unwrap_or_else(|e| {
-            log(&format!("FEHLER {what}: {e:#}"));
-            f.errors.push(format!("{what}: {e:#}"));
-            Vec::new()
-        })
-    };
-    let snap = if snap::available() && !cfg.disable_snap {
-        get("Snap", snap::list())
-    } else {
-        Vec::new()
-    };
-    let (mut fp_system, mut fp_user) = (Vec::new(), Vec::new());
+    if snap::available() && !cfg.disable_snap {
+        q.push(Box::new(snap::Snap));
+    }
     if flatpak::available() && !cfg.disable_flatpak {
-        fp_system = get("Flatpak", flatpak::list("--system"));
+        q.push(Box::new(flatpak::Flatpak::system()));
         if !proc::is_root() {
-            fp_user = get("Flatpak (Benutzer)", flatpak::list("--user"));
+            q.push(Box::new(flatpak::Flatpak::benutzer()));
         }
     }
-    f.apt = fund.updates.into_iter().map(Pkg::from).collect();
-    f.snap = snap;
-    f.flatpak_system = fp_system;
-    f.flatpak_user = fp_user;
-    f.without_excluded(cfg)
+    q
+}
+
+fn refs(quellen: &[Box<dyn Quelle>]) -> Vec<&dyn Quelle> {
+    quellen.iter().map(|q| q.as_ref()).collect()
+}
+
+fn search(cfg: &Config) -> Found {
+    let quellen = quellen(cfg);
+    // Ein Fehler bei einer Quelle verhindert die anderen nicht.
+    let fund = ablauf::suchen(&refs(&quellen), &Ausschluesse(&cfg.exclude));
+    for (quelle, e) in &fund.fehler {
+        log(&format!("FEHLER {}: {e}", quelle.anzeige()));
+    }
+    Found::from_fund(fund)
 }
 
 fn print_list(title: &str, list: &[Pkg]) {
@@ -436,6 +429,19 @@ impl RootResult {
     }
 }
 
+impl From<Bericht> for RootResult {
+    fn from(bericht: Bericht) -> Self {
+        let mut r = Self::default();
+        for (schluessel, ergebnis) in bericht.0 {
+            match ergebnis {
+                Ergebnis::Fertig => r.done.push(schluessel.id),
+                Ergebnis::Fehlgeschlagen(grund) => r.failed.push((schluessel.id, grund)),
+            }
+        }
+        r
+    }
+}
+
 /// Anfang der Ergebniszeile des Root-Teils.
 const RESULT_PREFIX: &str = "UPDATE-AGENT-ERGEBNIS ";
 
@@ -448,54 +454,46 @@ fn parse_result(stdout: &str) -> Option<RootResult> {
         .and_then(|j| serde_json::from_str(j).ok())
 }
 
-/// Erst alle Pakete in einem Aufruf installieren (schnell). Scheitert das, jedes einzeln versuchen,
-/// damit ein kaputtes Paket die anderen nicht aufhält.
-fn install_each(
-    names: Vec<String>,
-    all: &dyn Fn(&[String]) -> Result<()>,
-    one: &dyn Fn(&[String]) -> Result<()>,
-) -> RootResult {
-    let mut r = RootResult::default();
-    let first = match all(&names) {
-        Ok(()) => {
-            r.done = names;
-            return r;
-        }
-        Err(e) => format!("{e:#}"),
-    };
-    if names.len() == 1 {
-        r.failed = names.into_iter().map(|n| (n, first.clone())).collect();
-        return r;
-    }
-    for n in names {
-        match one(std::slice::from_ref(&n)) {
-            Ok(()) => r.done.push(n),
-            Err(e) => r.failed.push((n, format!("{e:#}"))),
+/// Meldungen der Installation auf die Konsole und ins Protokoll schreiben.
+fn melden_ausgabe(e: Ereignis) {
+    match e {
+        Ereignis::Beginn(quelle, ids) => println!(">> {}: {}", quelle.anzeige(), ids.join(" ")),
+        Ereignis::Ende(quelle, ergebnisse) => {
+            let was = quelle.anzeige();
+            let fertig: Vec<&str> = ergebnisse
+                .iter()
+                .filter(|(_, e)| *e == Ergebnis::Fertig)
+                .map(|(id, _)| id.as_str())
+                .collect();
+            if !fertig.is_empty() {
+                log(&format!("OK      {was}: {}", fertig.join(" ")));
+            }
+            for (id, e) in ergebnisse {
+                if let Ergebnis::Fehlgeschlagen(grund) = e {
+                    eprintln!("   Fehler bei {id}: {grund}");
+                    log(&format!("FEHLER  {was} {id}: {grund}"));
+                }
+            }
         }
     }
-    r
 }
 
-/// Eine Gruppe installieren, Ergebnis ausgeben und ins Protokoll schreiben.
-fn run_group(
-    what: &str,
-    names: Vec<String>,
-    all: &dyn Fn(&[String]) -> Result<()>,
-    one: &dyn Fn(&[String]) -> Result<()>,
-) -> RootResult {
-    if names.is_empty() {
-        return RootResult::default();
-    }
-    println!(">> {what}: {}", names.join(" "));
-    let r = install_each(names, all, one);
-    if !r.done.is_empty() {
-        log(&format!("OK      {what}: {}", r.done.join(" ")));
-    }
-    for (n, e) in &r.failed {
-        eprintln!("   Fehler bei {n}: {e}");
-        log(&format!("FEHLER  {what} {n}: {e}"));
-    }
-    r
+/// Diese Updates über den gemeinsamen Ablauf installieren (Ausgabe und Protokoll wie immer).
+fn installieren(quellen: &[&dyn Quelle], auswahl: &Auswahl) -> RootResult {
+    ablauf::installieren(quellen, auswahl, &melden_ausgabe).into()
+}
+
+/// Flatpak-Apps nur für diesen Benutzer installieren (ohne Rootrechte).
+fn install_user_flatpak(ids: Vec<String>) -> RootResult {
+    let auswahl = Auswahl(
+        ids.into_iter()
+            .map(|id| Schluessel {
+                quelle: QuellenName::FlatpakBenutzer,
+                id,
+            })
+            .collect(),
+    );
+    installieren(&[&flatpak::Flatpak::benutzer()], &auswahl)
 }
 
 /// Installiert als root. `requested = None`: alles Gefundene (sudo, systemd-Timer).
@@ -505,51 +503,33 @@ fn root_update(requested: Option<&Selection>) -> Result<RootResult> {
     }
     // Nur die Einstellungen von root – nie aus dem Benutzerordner.
     let cfg = Config::read(std::path::Path::new(SYSTEM_CONFIG))?;
-    let mut result = RootResult::default();
     if apt::available() {
         if let Err(e) = apt::refresh() {
             eprintln!("   {e:#}");
             log(&format!("FEHLER  apt-get update: {e:#}"));
         }
-        let fresh = apt::list().unwrap_or_default();
-        let names = match requested {
-            Some(r) => confirmed(&r.apt, &fresh, &cfg),
-            None => fresh
-                .iter()
-                .filter(|p| !cfg.is_excluded(&p.id))
-                .map(|p| p.id.clone())
-                .collect(),
-        };
-        result.merge(run_group("apt", names, &|n| apt::upgrade(n, apt::LOCK_WAIT), &|n| {
-            apt::upgrade(n, apt::LOCK_WAIT_SINGLE)
-        }));
     }
-    if snap::available() && !cfg.disable_snap {
-        let fresh = snap::list().unwrap_or_default();
-        let names = match requested {
-            Some(r) => confirmed(&r.snap, &fresh, &cfg),
-            None => fresh
-                .iter()
-                .filter(|p| !cfg.is_excluded(&p.id))
-                .map(|p| p.id.clone())
-                .collect(),
+    // Frisch suchen; Fehler einer Quelle bleiben hier wie bisher stumm (dann gibt es dort nichts zu installieren).
+    let quellen = quellen(&cfg);
+    let quellen = refs(&quellen);
+    let fund = Found::from_fund(ablauf::suchen(&quellen, &Ausschluesse(&cfg.exclude)));
+    let mut auswahl = Vec::new();
+    for (quelle, fresh, angefragt) in [
+        (QuellenName::Apt, &fund.apt, requested.map(|r| &r.apt)),
+        (QuellenName::Snap, &fund.snap, requested.map(|r| &r.snap)),
+        (
+            QuellenName::Flatpak,
+            &fund.flatpak_system,
+            requested.map(|r| &r.flatpak),
+        ),
+    ] {
+        let ids = match angefragt {
+            Some(r) => confirmed(r, fresh, &cfg),
+            None => fresh.iter().map(|p| p.id.clone()).collect(),
         };
-        result.merge(run_group("Snap", names, &snap::refresh, &snap::refresh));
+        auswahl.extend(ids.into_iter().map(|id| Schluessel { quelle, id }));
     }
-    if flatpak::available() && !cfg.disable_flatpak {
-        let fresh = flatpak::list("--system").unwrap_or_default();
-        let names = match requested {
-            Some(r) => confirmed(&r.flatpak, &fresh, &cfg),
-            None => fresh
-                .iter()
-                .filter(|p| !cfg.is_excluded(&p.id))
-                .map(|p| p.id.clone())
-                .collect(),
-        };
-        let up = |n: &[String]| flatpak::update("--system", n);
-        result.merge(run_group("Flatpak", names, &up, &up));
-    }
-    Ok(result)
+    Ok(installieren(&quellen, &Auswahl(auswahl)))
 }
 
 /// Was im Fenster oder Tray zur Installation ausgewählt ist.
@@ -590,9 +570,7 @@ fn install(req: &Request, status: &dyn Fn(&str)) -> Result<Outcome> {
     let mut out = Outcome::default();
     if !req.user_flatpak.is_empty() {
         status("Flatpak-Apps werden aktualisiert …");
-        let up = |n: &[String]| flatpak::update("--user", n);
-        out.result
-            .merge(run_group("Flatpak (Benutzer)", req.user_flatpak.clone(), &up, &up));
+        out.result.merge(install_user_flatpak(req.user_flatpak.clone()));
     }
     if !req.root.is_empty() {
         status("Bitte das Passwort eingeben – danach werden die System-Updates installiert …");
@@ -669,8 +647,7 @@ fn update(yes: bool, quiet: bool) -> Result<bool> {
     let mut result = RootResult::default();
     // Flatpaks nur für diesen Benutzer brauchen keine Rootrechte.
     let user_ids: Vec<String> = found.flatpak_user.iter().map(|p| p.id.clone()).collect();
-    let up = |n: &[String]| flatpak::update("--user", n);
-    result.merge(run_group("Flatpak (Benutzer)", user_ids, &up, &up));
+    result.merge(install_user_flatpak(user_ids));
     let sel = Selection::from_found(&found);
     if !sel.is_empty() {
         if proc::is_root() {
@@ -848,41 +825,44 @@ mod tests {
     }
 
     #[test]
-    fn excludes_from_found() {
-        let cfg = Config {
-            exclude: vec!["bash".into()],
-            ..Default::default()
+    fn found_sorts_the_fund_by_source() {
+        let update = |quelle, id: &str| crate::kern::update::Update {
+            quelle,
+            id: id.into(),
+            name: id.into(),
+            von: "1".into(),
+            auf: "2".into(),
         };
-        let f = Found {
-            apt: vec![pkg("bash"), pkg("curl")],
-            ..Default::default()
-        }
-        .without_excluded(&cfg);
-        assert_eq!(f.apt, vec![pkg("curl")]);
-        assert_eq!(f.total(), 1);
+        let fund = Fund {
+            updates: vec![
+                update(QuellenName::Snap, "firefox"),
+                update(QuellenName::Apt, "bash"),
+                update(QuellenName::FlatpakBenutzer, "org.gimp.GIMP"),
+            ],
+            fehler: vec![(QuellenName::Flatpak, "Netz weg".into())],
+        };
+        let f = Found::from_fund(fund);
+        assert_eq!(f.apt, vec![pkg("bash")]);
+        assert_eq!(f.snap, vec![pkg("firefox")]);
+        assert_eq!(f.flatpak_user, vec![pkg("org.gimp.GIMP")]);
+        assert!(f.flatpak_system.is_empty());
+        assert_eq!(f.errors, ["Flatpak: Netz weg"]);
+        assert_eq!(f.total(), 3);
     }
 
     #[test]
-    fn retries_each_package_after_group_failure() {
-        let names = || vec!["gut".to_string(), "kaputt".to_string(), "auch-gut".to_string()];
-        let fail_if_broken = |n: &[String]| {
-            if n.iter().any(|x| x == "kaputt") {
-                bail!("Paket kaputt")
-            }
-            Ok(())
+    fn root_result_from_report() {
+        let s = |id: &str| Schluessel {
+            quelle: QuellenName::Apt,
+            id: id.into(),
         };
-        let r = install_each(names(), &fail_if_broken, &fail_if_broken);
-        assert_eq!(r.done, ["gut", "auch-gut"]);
-        assert_eq!(r.failed, [("kaputt".to_string(), "Paket kaputt".to_string())]);
-
-        // Klappt alles zusammen, gibt es keine Einzelversuche.
-        let r = install_each(names(), &|_| Ok(()), &|_| bail!("darf nicht laufen"));
-        assert_eq!(r.done.len(), 3);
-        assert!(r.failed.is_empty());
-
-        // Ein einzelnes Paket wird nicht doppelt versucht.
-        let r = install_each(vec!["x".into()], &|_| bail!("nein"), &|_| Ok(()));
-        assert_eq!(r.failed, [("x".to_string(), "nein".to_string())]);
+        let bericht = Bericht(vec![
+            (s("bash"), Ergebnis::Fertig),
+            (s("curl"), Ergebnis::Fehlgeschlagen("Netz weg".into())),
+        ]);
+        let r = RootResult::from(bericht);
+        assert_eq!(r.done, ["bash"]);
+        assert_eq!(r.failed, [("curl".to_string(), "Netz weg".to_string())]);
     }
 
     #[test]

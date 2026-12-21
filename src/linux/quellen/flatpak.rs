@@ -3,6 +3,10 @@
 //! Flatpak kennt Apps für alle Benutzer (`--system`, braucht Rootrechte) und nur für den eigenen
 //! Benutzer (`--user`, ohne Rootrechte). Beides wird getrennt gesucht und aktualisiert.
 
+use super::als_updates;
+use crate::kern::ablauf::{erst_zusammen_dann_einzeln, Ergebnis};
+use crate::kern::quelle::Quelle;
+use crate::kern::update::{QuellenName, Update};
 use crate::linux::system::proc::{self, FLATPAK, INSTALL_TIMEOUT, QUERY_TIMEOUT};
 use crate::linux::Pkg;
 use anyhow::{bail, Result};
@@ -52,6 +56,48 @@ pub fn list(scope: &str) -> Result<Vec<Pkg>> {
         bail!("flatpak: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(parse_updates(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Flatpak als Quelle des gemeinsamen Ablaufs: für alle Benutzer (`--system`) oder nur den eigenen.
+pub struct Flatpak {
+    benutzer: bool,
+}
+
+impl Flatpak {
+    pub fn system() -> Self {
+        Self { benutzer: false }
+    }
+
+    pub fn benutzer() -> Self {
+        Self { benutzer: true }
+    }
+
+    fn bereich(&self) -> &'static str {
+        if self.benutzer {
+            "--user"
+        } else {
+            "--system"
+        }
+    }
+}
+
+impl Quelle for Flatpak {
+    fn name(&self) -> QuellenName {
+        if self.benutzer {
+            QuellenName::FlatpakBenutzer
+        } else {
+            QuellenName::Flatpak
+        }
+    }
+
+    fn suchen(&self) -> Result<Vec<Update>> {
+        Ok(als_updates(self.name(), list(self.bereich())?))
+    }
+
+    fn installieren(&self, ids: &[String]) -> Vec<(String, Ergebnis)> {
+        let up = |n: &[String]| update(self.bereich(), n);
+        erst_zusammen_dann_einzeln(ids, &up, &up)
+    }
 }
 
 /// Genau diese Apps aktualisieren (`--system` nur als root).
