@@ -120,7 +120,7 @@ pub fn encode(bytes: &[u8]) -> String {
 #[cfg(windows)]
 pub fn new_seed() -> Result<[u8; 32]> {
     let mut seed = [0u8; 32];
-    getrandom::getrandom(&mut seed).map_err(|e| anyhow!("Zufallszahlen nicht verfügbar: {e}"))?;
+    getrandom::fill(&mut seed).map_err(|e| anyhow!("Zufallszahlen nicht verfügbar: {e}"))?;
     Ok(seed)
 }
 
