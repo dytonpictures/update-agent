@@ -10,7 +10,6 @@
 | `src/linux/`, `packaging/linux/` | `docs/entwicklung/linux.md` |
 | Selbst-Update, Manifest, Signatur, Kanal (`selfupdate.rs`, `ota.rs`) | `docs/entwicklung/selbst-update.md` |
 | Version, CHANGELOG, Tag, Release, `build.yml` | `docs/entwicklung/release.md` |
-| `server-rmm/` (geplante Serverversion, noch nicht benutzbar) | `server-rmm/README.md` |
 
 ## Sprache
 
