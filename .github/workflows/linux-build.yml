@@ -1,0 +1,62 @@
+# Baut die Linux-Version (Ubuntu, amd64) als .deb-Paket zum Ausprobieren.
+# Ergebnis nur als Download unter "Actions" -> Lauf -> Artifacts ("update-agent-linux", 14 Tage).
+# Bewusst KEIN Release: Linux-Pakete werden erst veröffentlicht, wenn das freigegeben ist.
+name: Linux-Build
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Entwicklerpakete für Fenster und Tray (GTK, AppIndicator, xdo)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libgtk-3-dev libxdo-dev libayatana-appindicator3-dev
+
+      - name: Tests
+        run: cargo test --release --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: .deb-Paket
+        run: |
+          sh packaging/linux/build-deb.sh out
+          rm -rf out/pkg
+          cd out && sha256sum *.deb > SHA256SUMS
+
+      - name: Paket probeweise installieren
+        run: |
+          sudo apt-get install -y -q ./out/*.deb
+          update-agent --version
+          update-agent check
+          # Fenster und Tray auf einem virtuellen Bildschirm starten: dürfen nicht sofort abstürzen.
+          sudo apt-get install -y -q --no-install-recommends xvfb
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          for role in gui tray; do
+            st=0
+            timeout 20 xvfb-run -a update-agent "$role" || st=$?
+            echo "$role: Exit-Code $st (124 = lief bis zum Zeitlimit)"
+            test "$st" -eq 124
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update-agent-linux
+          path: out/
+          retention-days: 14

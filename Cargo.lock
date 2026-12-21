@@ -4017,6 +4017,7 @@ dependencies = [
  "ed25519-dalek",
  "eframe",
  "getrandom 0.2.17",
+ "gtk",
  "raw-window-handle",
  "serde",
  "serde_json",

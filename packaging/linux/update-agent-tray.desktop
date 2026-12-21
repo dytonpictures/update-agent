@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Update-Agent
+Comment=Sucht im Hintergrund nach Updates
+Exec=/usr/bin/update-agent tray
+Icon=update-agent
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

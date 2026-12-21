@@ -1,0 +1,13 @@
+[Unit]
+Description=Update-Agent: System-Updates installieren (apt, Snap, Flatpak)
+Documentation=https://github.com/dytonpictures/update-agent
+Wants=network-online.target
+After=network-online.target apt-daily.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/update-agent update --yes --quiet
+# Nicht mitten in einer Installation abbrechen, nur eine harte Grenze.
+TimeoutStartSec=4h
+Nice=10
+IOSchedulingClass=idle
