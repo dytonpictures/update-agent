@@ -1,0 +1,32 @@
+# Selbst-Update (OTA)
+
+Code: `selfupdate.rs`, `ota.rs`, `linux/selfupdate.rs`. Quelle sind die öffentlichen Releases dieses Repos, ohne Anmeldung. Einrichtung und Schlüsselwechsel: `../ota-einrichten.md`.
+
+## Invarianten
+
+- Installiert wird nur, was ein signiertes Manifest beschreibt und eine **höhere** Version hat. Ein leerer eingebauter Schlüssel `update-signing-key.pub` heißt `NotConfigured`: nie installieren.
+- Der Teil mit Admin- oder Rootrechten (`install-verified`) lädt und prüft das Manifest **selbst**. Nie eine Prüfsumme oder Version vom Aufrufer übernehmen, nie die Temp-Datei elevated starten.
+- Der Kanal kommt nur aus einer Datei, die allein ein Admin ändern kann. „Beta“ gibt mehr frei, darf also nie aus Benutzerordnern (`%APPDATA%`) kommen.
+- Die Einstellung `disable_agent_auto_update` darf nur abschalten.
+- Der private Schlüssel liegt nur im Secret `UPDATE_SIGNING_KEY`; die CI signiert mit `sign-manifest` und prüft mit `verify-manifest`.
+
+## Windows
+
+`ota.rs` lädt `manifest.json` + `manifest.sig` über `curl.exe` aus System32 (nur HTTPS, Größenlimit), prüft die Ed25519-Signatur und wählt per `IsWow64Process2` die x64- oder ARM64-Datei. Die EXE muss Größe und SHA256 aus dem Manifest haben.
+
+Wege:
+1. **Geplanter Task** (`update --quiet`, Admin, installierte Kopie) lädt direkt nach `Program Files\UpdateAgent\update-agent.new.exe` und installiert ohne Rückfrage, außer `disable_agent_auto_update`.
+2. **Klick oder `self-update` ohne Admin:** Laden in einen nicht vorhersagbaren Temp-Ordner, dann startet **die installierte, geschützte Kopie** per UAC `install-verified --from …`. Sie liest den Kanal aus `kanal.txt`, prüft die Version (`selfupdate::expected_entry`), kopiert nach `update-agent.new.exe`, prüft dort Größe und SHA256 und ruft `installer::install_from` auf. Der Aufrufer hält über `--keep-pid` die `WorkLock`.
+
+Nach einem Update durch den Task startet sich die GUI selbst neu (Tray-Timer alle 10 min und nach jeder Suche, `gui::should_restart`, nur wenn nichts läuft) und meldet „von A auf B“ über `last-version.txt`.
+
+**Kanal (#18):** `selfupdate::channel()` liest `kanal.txt` im geschützten Programmordner, änderbar nur per UAC bzw. `update-agent channel beta|stable`. Beta nimmt über `ota::latest_for` die höchste Version aus der öffentlichen Release-Liste der GitHub-API (inkl. Vorabversionen, Tags nur `v` + Ziffern/Punkte), sonst `releases/latest`.
+
+## Linux
+
+Wie unter Windows, mit diesen Unterschieden:
+- Eigenes signiertes `manifest-linux.json` (Produkt `update-agent-linux`, gleicher Schlüssel). Es bleibt getrennt, weil ältere Windows-Agenten unbekannte Dateien ablehnen – nie ins Windows-Manifest packen.
+- `install-verified` legt das Paket nach `/var/cache/update-agent/` (root, 0700) und installiert per `apt-get install <absoluter Pfad>`.
+- Kanal nur aus `/etc/update-agent/kanal.txt`.
+- Der Timer aktualisiert ohne Rückfrage, außer `disable_agent_auto_update` (nur in `/etc`, Fenster „Allgemein“ schaltet es und den Kanal per pkexec `agent-auto-update on|off` / `channel`).
+- Fenster und Tray starten neu, wenn `/proc/self/exe` „(deleted)“ meldet.
