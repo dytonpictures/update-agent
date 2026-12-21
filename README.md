@@ -349,13 +349,15 @@ Abwandlungen mit apt (Linux Mint, Pop!_OS, Zorin, Kubuntu) sollten genauso laufe
 für alle Benutzer brauchen Rootrechte, Flatpak-Apps nur für den eigenen Benutzer nicht.
 
 **Installieren:** Ab Version 0.4.8 hängt das Paket `update-agent_<version>_amd64.deb` mit seiner
-`.sha256`-Datei an jedem [Release](https://github.com/dytonpictures/update-agent/releases). Zwischenstände
-gibt es unter *Actions → Linux-Build → Artifacts*. Ab 0.4.9 aktualisiert sich der Agent danach selbst
+`.sha256`-Datei an jedem [Release](https://github.com/dytonpictures/update-agent/releases). Ab 0.4.9 gibt es
+dazu `update-agent_<version>_arm64.deb` für ARM-Rechner (zum Beispiel Raspberry Pi 4/5 mit 64-Bit-Ubuntu oder
+Ubuntu auf ARM-Servern). Zwischenstände gibt es unter *Actions → Linux-Build → Artifacts*. Ab 0.4.9
+aktualisiert sich der Agent danach selbst und wählt dabei das Paket für den eigenen Prozessor
 (siehe unten, „Neue Versionen des Agenten“).
 
 ```bash
-sha256sum -c update-agent_0.4.9_amd64.deb.sha256
-sudo apt install ./update-agent_0.4.9_amd64.deb
+sha256sum -c update-agent_0.4.9_amd64.deb.sha256   # auf ARM: ..._arm64.deb.sha256
+sudo apt install ./update-agent_0.4.9_amd64.deb    # auf ARM: ..._arm64.deb
 ```
 
 Danach steht **Update-Agent** im Startmenü (Anwendungen). Ab der nächsten Anmeldung startet das Symbol im

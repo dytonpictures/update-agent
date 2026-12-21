@@ -80,14 +80,14 @@ fn expected_entry(m: &Manifest, current: &str, arch: &str) -> Result<Option<File
     if !is_newer(&m.version, current) {
         return Ok(None);
     }
-    if arch != "x86_64" {
+    let Some(deb_arch) = ota::linux_arch(arch) else {
         bail!("Für diesen Prozessor ({arch}) gibt es noch kein Paket");
-    }
+    };
     let entry = m
         .files
         .iter()
-        .find(|f| f.arch == ota::LINUX_ARCH)
-        .context("Im Manifest fehlt das Linux-Paket")?;
+        .find(|f| f.arch == deb_arch)
+        .with_context(|| format!("Im Manifest fehlt das Linux-Paket für {deb_arch}"))?;
     Ok(Some(entry.clone()))
 }
 
@@ -151,12 +151,14 @@ mod tests {
             product: ota::PRODUCT_LINUX.into(),
             version: version.into(),
             notes: String::new(),
-            files: vec![FileEntry {
-                arch: "amd64".into(),
-                file: ota::deb_name(version),
-                sha256: "0".repeat(64),
-                size: 10,
-            }],
+            files: ["amd64", "arm64"]
+                .map(|arch| FileEntry {
+                    arch: arch.into(),
+                    file: ota::deb_name(version, arch),
+                    sha256: "0".repeat(64),
+                    size: 10,
+                })
+                .into(),
         }
     }
 
@@ -174,8 +176,15 @@ mod tests {
         // Gleiche oder ältere Version: nichts zu tun.
         assert!(expected_entry(&manifest("0.4.9"), "0.4.9", "x86_64").unwrap().is_none());
         assert!(expected_entry(&manifest("0.4.8"), "0.4.9", "x86_64").unwrap().is_none());
+        // ARM64 bekommt das ARM-Paket, nie das für x86.
+        let e = expected_entry(&manifest("0.5.0"), "0.4.9", "aarch64").unwrap().unwrap();
+        assert_eq!(e.file, "update-agent_0.5.0_arm64.deb");
         // Anderer Prozessor: kein Paket.
-        assert!(expected_entry(&manifest("0.5.0"), "0.4.9", "aarch64").is_err());
+        assert!(expected_entry(&manifest("0.5.0"), "0.4.9", "armv7l").is_err());
+        // Fehlt das Paket für diesen Prozessor im Manifest, bricht das Update ab.
+        let mut nur_x86 = manifest("0.5.0");
+        nur_x86.files.retain(|f| f.arch == "amd64");
+        assert!(expected_entry(&nur_x86, "0.4.9", "aarch64").is_err());
     }
 
     #[test]

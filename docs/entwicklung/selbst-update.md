@@ -26,6 +26,7 @@ Nach einem Update durch den Task startet sich die GUI selbst neu (Tray-Timer all
 
 Wie unter Windows, mit diesen Unterschieden:
 - Eigenes signiertes `manifest-linux.json` (Produkt `update-agent-linux`, gleicher Schlüssel). Es bleibt getrennt, weil ältere Windows-Agenten unbekannte Dateien ablehnen – nie ins Windows-Manifest packen.
+- Das Manifest nennt je ein Paket für `amd64` und `arm64` (Dateiname `update-agent_<Version>_<Architektur>.deb`). Der Agent nimmt nur das Paket seines Prozessors (`ota::linux_arch`); fehlt es, bricht das Update ab. Andere Architekturen lehnt die Prüfung des Manifests ab.
 - `install-verified` legt das Paket nach `/var/cache/update-agent/` (root, 0700) und installiert per `apt-get install <absoluter Pfad>`.
 - Kanal nur aus `/etc/update-agent/kanal.txt`.
 - Der Timer aktualisiert ohne Rückfrage, außer `disable_agent_auto_update` (nur in `/etc`, Fenster „Allgemein“ schaltet es und den Kanal per pkexec `agent-auto-update on|off` / `channel`).

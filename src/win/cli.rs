@@ -184,9 +184,10 @@ enum Cmd {
         /// Architektur=Pfad, z. B. x64=target/release/update-agent.exe (mehrfach)
         #[arg(long, required_unless_present = "deb", conflicts_with = "deb")]
         exe: Vec<String>,
-        /// Linux-Paket (.deb) – erzeugt stattdessen das Linux-Manifest (manifest-linux.json)
+        /// Architektur=Pfad, z. B. amd64=out/update-agent_0.5.0_amd64.deb (mehrfach) – erzeugt stattdessen
+        /// das Linux-Manifest (manifest-linux.json)
         #[arg(long)]
-        deb: Option<std::path::PathBuf>,
+        deb: Vec<String>,
         #[arg(long)]
         version: String,
         /// Datei mit den Release-Notizen
@@ -399,23 +400,22 @@ fn run(cli: Cli) -> Result<bool> {
         } => {
             let notes = std::fs::read_to_string(&notes).with_context(|| format!("{} nicht lesbar", notes.display()))?;
             let notes = notes.trim_start_matches('\u{feff}');
-            if let Some(deb) = deb {
-                let bytes = std::fs::read(&deb).with_context(|| format!("{} nicht lesbar", deb.display()))?;
-                std::fs::write(&out, ota::make_linux_manifest(&version, &bytes, notes)?)?;
-                println!("Linux-Manifest geschrieben: {}", out.display());
-                return Ok(true);
-            }
+            let linux = !deb.is_empty();
+            let (option, specs) = if linux { ("--deb", &deb) } else { ("--exe", &exe) };
             let mut files = Vec::new();
-            for spec in &exe {
-                let (arch, path) = spec
-                    .split_once('=')
-                    .with_context(|| format!("--exe erwartet Architektur=Pfad, nicht '{spec}'"))?;
+            for spec in specs {
+                let (arch, path) = ota::split_spec(spec, option)?;
                 let bytes = std::fs::read(path).with_context(|| format!("{path} nicht lesbar"))?;
-                files.push((arch.to_string(), bytes));
+                files.push((arch, bytes));
             }
-            let refs: Vec<(&str, &[u8])> = files.iter().map(|(a, b)| (a.as_str(), b.as_slice())).collect();
-            std::fs::write(&out, ota::make_manifest(&version, &refs, notes)?)?;
-            println!("Manifest geschrieben: {}", out.display());
+            let refs: Vec<(&str, &[u8])> = files.iter().map(|(a, b)| (*a, b.as_slice())).collect();
+            if linux {
+                std::fs::write(&out, ota::make_linux_manifest(&version, &refs, notes)?)?;
+                println!("Linux-Manifest geschrieben: {}", out.display());
+            } else {
+                std::fs::write(&out, ota::make_manifest(&version, &refs, notes)?)?;
+                println!("Manifest geschrieben: {}", out.display());
+            }
             Ok(true)
         }
         Cmd::SignManifest { input, out } => {

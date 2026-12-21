@@ -1,7 +1,7 @@
 # Baut update-agent.exe in der Cloud (Windows-Runner).
 # Ergebnis jedes Pushs: Download unter "Actions" -> Lauf -> Artifacts.
 # Bei einem Tag (z. B. v0.4.5) wird zusätzlich ein GitHub-Release erstellt – mit beiden EXE-Dateien
-# (x64, ARM64), dem Linux-Paket und je einem signierten Manifest für Windows und Linux, über das sich
+# (x64, ARM64), den Linux-Paketen (amd64, ARM64) und je einem signierten Manifest für Windows und Linux, über das sich
 # installierte Agenten selbst aktualisieren (siehe docs/ota-einrichten.md und README, "Auf andere PCs verteilen").
 # Reihenfolge: Windows bauen und testen -> Linux bauen und testen -> Release (signiert beide Manifeste).
 name: Build
@@ -150,20 +150,23 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: update-agent-linux
+          pattern: update-agent-linux-*
+          merge-multiple: true
           path: out
 
       - name: Linux-Paket prüfen
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}".TrimStart('v')
-          $deb = "update-agent_${version}_amd64.deb"
-          if (-not (Test-Path "out/$deb")) { Get-ChildItem out; throw "Paket $deb fehlt (Version in Cargo.toml?)" }
-          $expected = ((Get-Content out/SHA256SUMS | Where-Object { $_ -match [regex]::Escape($deb) }) -split '\s+')[0]
-          $hash = (Get-FileHash "out/$deb" -Algorithm SHA256).Hash.ToLower()
-          if ($hash -ne $expected) { throw "Prüfsumme von $deb stimmt nicht" }
-          "$hash  $deb" | Out-File -Encoding ascii -NoNewline "out/$deb.sha256"
-          "$deb SHA256: $hash"
+          foreach ($arch in "amd64", "arm64") {
+            $deb = "update-agent_${version}_${arch}.deb"
+            if (-not (Test-Path "out/$deb")) { Get-ChildItem out; throw "Paket $deb fehlt (Version in Cargo.toml?)" }
+            $expected = ((Get-Content "out/SHA256SUMS-$arch" | Where-Object { $_ -match [regex]::Escape($deb) }) -split '\s+')[0]
+            $hash = (Get-FileHash "out/$deb" -Algorithm SHA256).Hash.ToLower()
+            if ($hash -ne $expected) { throw "Prüfsumme von $deb stimmt nicht" }
+            "$hash  $deb" | Out-File -Encoding ascii -NoNewline "out/$deb.sha256"
+            "$deb SHA256: $hash"
+          }
 
       # Signierte Manifeste für das Selbst-Update (Windows: manifest.json, Linux: manifest-linux.json –
       # getrennt, weil ältere Windows-Agenten unbekannte Dateien ablehnen). Der private Schlüssel liegt nur im
@@ -184,8 +187,7 @@ jobs:
           & $exe verify-manifest --in manifest.json --sig manifest.sig
           if ($LASTEXITCODE -ne 0) { throw "verify-manifest fehlgeschlagen – passt update-signing-key.pub zum Secret?" }
           Get-Content manifest.json
-          $deb = "out/update-agent_${version}_amd64.deb"
-          & $exe make-manifest --deb $deb --version $version --notes release-notes.md --out manifest-linux.json
+          & $exe make-manifest --deb "amd64=out/update-agent_${version}_amd64.deb" --deb "arm64=out/update-agent_${version}_arm64.deb" --version $version --notes release-notes.md --out manifest-linux.json
           if ($LASTEXITCODE -ne 0) { throw "make-manifest (Linux) fehlgeschlagen" }
           & $exe sign-manifest --in manifest-linux.json --out manifest-linux.sig
           if ($LASTEXITCODE -ne 0) { throw "sign-manifest (Linux) fehlgeschlagen" }
@@ -203,12 +205,12 @@ jobs:
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}".TrimStart('v')
-          $deb = "out/update-agent_${version}_amd64.deb"
           gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" `
             target/release/update-agent.exe target/release/update-agent.exe.sha256 `
             target/release/update-agent-arm64.exe target/release/update-agent-arm64.exe.sha256 `
             manifest.json manifest.sig manifest-linux.json manifest-linux.sig `
-            $deb "$deb.sha256" `
+            "out/update-agent_${version}_amd64.deb" "out/update-agent_${version}_amd64.deb.sha256" `
+            "out/update-agent_${version}_arm64.deb" "out/update-agent_${version}_arm64.deb.sha256" `
             update-agent-sbom-windows.cdx.json update-agent-sbom-linux.cdx.json `
             --prerelease --title "Update-Agent ${{ github.ref_name }}" --notes-file release-notes.md
           if ($LASTEXITCODE -ne 0) { throw "Release konnte nicht erstellt werden" }

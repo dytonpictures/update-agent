@@ -1,5 +1,5 @@
-# Baut die Linux-Version (Ubuntu, amd64) als .deb-Paket.
-# Bei jedem Push: Download unter "Actions" -> Lauf -> Artifacts ("update-agent-linux", 14 Tage).
+# Baut die Linux-Version (Ubuntu) als .deb-Paket – für amd64 und für ARM64, je auf einem Rechner dieser Architektur.
+# Bei jedem Push: Download unter "Actions" -> Lauf -> Artifacts ("update-agent-linux-amd64", "update-agent-linux-arm64", 14 Tage).
 # Bei einem Tag ruft build.yml diesen Ablauf auf; der Release-Job hängt das Paket an und signiert sein Manifest.
 name: Linux-Build
 
@@ -14,7 +14,16 @@ permissions:
 
 jobs:
   deb:
-    runs-on: ubuntu-latest
+    name: deb (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
         with:
@@ -39,7 +48,7 @@ jobs:
         run: |
           sh packaging/linux/build-deb.sh out
           rm -rf out/pkg
-          cd out && sha256sum *.deb > SHA256SUMS
+          cd out && sha256sum *.deb > SHA256SUMS-${{ matrix.arch }}
 
       - name: Paket probeweise installieren
         run: |
@@ -59,6 +68,6 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: update-agent-linux
+          name: update-agent-linux-${{ matrix.arch }}
           path: out/
           retention-days: 14
