@@ -1380,9 +1380,9 @@ impl App {
                 lock(s).busy = Some(crate::kern::text::confirm_uac("Einstellung wird gespeichert"));
                 ctx.request_repaint();
                 let channel = if beta {
-                    crate::win::agent::selfupdate::Channel::Beta
+                    crate::win::agent::selfupdate::Kanal::Beta
                 } else {
-                    crate::win::agent::selfupdate::Channel::Stable
+                    crate::win::agent::selfupdate::Kanal::Stabil
                 };
                 let result = if admin {
                     crate::win::agent::selfupdate::set_channel(channel)
@@ -1396,7 +1396,7 @@ impl App {
                 };
                 let mut g = lock(s);
                 // Was wirklich gilt, steht in der Datei im Programmordner.
-                g.beta = crate::win::agent::selfupdate::channel() == crate::win::agent::selfupdate::Channel::Beta;
+                g.beta = crate::win::agent::selfupdate::channel().vorabversionen();
                 g.log(match result {
                     Ok(()) if beta => "Beta eingeschaltet: Du bekommst jetzt auch Vorabversionen.".to_string(),
                     Ok(()) => "Beta ausgeschaltet: Ab jetzt nur noch freigegebene Versionen.".to_string(),

@@ -6,7 +6,7 @@ Code: `win/agent/selfupdate.rs`, `kern/ota.rs`, `linux/agent/selfupdate.rs`. Que
 
 - Installiert wird nur, was ein signiertes Manifest beschreibt und eine **höhere** Version hat. Ein leerer eingebauter Schlüssel `update-signing-key.pub` heißt `NotConfigured`: nie installieren.
 - Der Teil mit Admin- oder Rootrechten (`install-verified`) lädt und prüft das Manifest **selbst**. Nie eine Prüfsumme oder Version vom Aufrufer übernehmen, nie die Temp-Datei elevated starten.
-- Der Kanal kommt nur aus einer Datei, die allein ein Admin ändern kann. „Beta“ gibt mehr frei, darf also nie aus Benutzerordnern (`%APPDATA%`) kommen.
+- Der Kanal (`kern::kanal::Kanal`) kommt nur aus einer Datei, die allein ein Admin ändern kann. „Beta“ gibt mehr frei, darf also nie aus Benutzerordnern (`%APPDATA%`) kommen.
 - Die Einstellung `disable_agent_auto_update` darf nur abschalten.
 - Der private Schlüssel liegt nur im Secret `UPDATE_SIGNING_KEY`; die CI signiert mit `sign-manifest` und prüft mit `verify-manifest`.
 

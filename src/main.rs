@@ -25,6 +25,6 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn main() {
-    eprintln!("Der Update-Agent läuft bisher nur unter Windows und Linux (Ubuntu). macOS folgt später.");
+    eprintln!("Der Update-Agent läuft nur unter Windows und Linux.");
     std::process::exit(2);
 }

@@ -5,6 +5,7 @@
 //! und installiert es mit apt. Der Kanal (stable/beta) steht in `/etc/update-agent/kanal.txt`
 //! („beta“ gibt mehr frei – darf darum nie aus dem Benutzerordner kommen).
 
+use crate::kern::kanal::Kanal;
 use crate::kern::ota::{self, FileEntry, Manifest, Platform};
 use crate::kern::version::is_newer;
 use crate::linux::log;
@@ -28,13 +29,9 @@ pub enum Check {
     Failed(String),
 }
 
-fn channel_is_beta(text: Option<&str>) -> bool {
-    text.is_some_and(|t| t.trim().eq_ignore_ascii_case("beta"))
-}
-
 /// Kanal „Beta“ (auch Vorabversionen)? Nur aus der Datei, die root gehört.
 pub fn beta() -> bool {
-    channel_is_beta(std::fs::read_to_string(CHANNEL_FILE).ok().as_deref())
+    Kanal::aus_datei(std::fs::read_to_string(CHANNEL_FILE).ok().as_deref()).vorabversionen()
 }
 
 /// Kanal ändern (nur als root).
@@ -160,13 +157,6 @@ mod tests {
                 })
                 .into(),
         }
-    }
-
-    #[test]
-    fn channel_is_stable_unless_file_says_beta() {
-        assert!(!channel_is_beta(None));
-        assert!(channel_is_beta(Some("Beta\n")));
-        assert!(!channel_is_beta(Some("nightly")));
     }
 
     #[test]
