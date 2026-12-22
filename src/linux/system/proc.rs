@@ -378,6 +378,16 @@ pub fn reboot_required() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn cancelled_password_prompt_is_not_an_error_but_other_codes_are() {
+        let status = |code: i32| ExitStatus::from_raw(code << 8);
+        assert!(root_cancelled(&status(126)), "Abfrage abgebrochen");
+        assert!(root_cancelled(&status(127)), "nicht berechtigt");
+        assert!(!root_cancelled(&status(0)));
+        assert!(!root_cancelled(&status(1)), "ein echter Fehler des Root-Teils");
+    }
 
     #[test]
     fn replaced_exe_uses_original_path() {

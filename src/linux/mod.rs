@@ -376,6 +376,19 @@ impl Selection {
         self.apt.is_empty() && self.snap.is_empty() && self.flatpak.is_empty()
     }
 
+    /// Der Wunsch als Schlüssel (Quelle und Kennung). Flatpak ist hier immer die Systeminstallation;
+    /// Benutzer-Flatpaks laufen ohne Rootrechte und kommen nie über diese Grenze.
+    fn schluessel(&self) -> Vec<Schluessel> {
+        [
+            (QuellenName::Apt, &self.apt),
+            (QuellenName::Snap, &self.snap),
+            (QuellenName::Flatpak, &self.flatpak),
+        ]
+        .into_iter()
+        .flat_map(|(quelle, ids)| ids.iter().map(move |id| Schluessel { quelle, id: id.clone() }))
+        .collect()
+    }
+
     fn from_found(f: &Found) -> Self {
         let ids = |l: &[Pkg]| l.iter().map(|p| p.id.clone()).collect();
         Self {
@@ -403,15 +416,6 @@ impl Selection {
         }
         a
     }
-}
-
-/// Nur, was angefragt UND frisch als veraltet bestätigt UND nicht ausgeschlossen ist.
-fn confirmed(requested: &[String], fresh: &[Pkg], cfg: &Config) -> Vec<String> {
-    requested
-        .iter()
-        .filter(|r| fresh.iter().any(|p| &p.id == *r) && !cfg.is_excluded(r))
-        .cloned()
-        .collect()
 }
 
 /// Ergebnis eines Installationslaufs, je Paket-ID.
@@ -512,24 +516,12 @@ fn root_update(requested: Option<&Selection>) -> Result<RootResult> {
     // Frisch suchen; Fehler einer Quelle bleiben hier wie bisher stumm (dann gibt es dort nichts zu installieren).
     let quellen = quellen(&cfg);
     let quellen = refs(&quellen);
-    let fund = Found::from_fund(ablauf::suchen(&quellen, &Ausschluesse(&cfg.exclude)));
-    let mut auswahl = Vec::new();
-    for (quelle, fresh, angefragt) in [
-        (QuellenName::Apt, &fund.apt, requested.map(|r| &r.apt)),
-        (QuellenName::Snap, &fund.snap, requested.map(|r| &r.snap)),
-        (
-            QuellenName::Flatpak,
-            &fund.flatpak_system,
-            requested.map(|r| &r.flatpak),
-        ),
-    ] {
-        let ids = match angefragt {
-            Some(r) => confirmed(r, fresh, &cfg),
-            None => fresh.iter().map(|p| p.id.clone()).collect(),
-        };
-        auswahl.extend(ids.into_iter().map(|id| Schluessel { quelle, id }));
-    }
-    Ok(installieren(&quellen, &Auswahl(auswahl)))
+    let ausschluesse = Ausschluesse(&cfg.exclude);
+    let fund = ablauf::suchen(&quellen, &ausschluesse);
+    // Bestätigen: nur, was angefragt UND frisch gefunden UND nicht ausgeschlossen ist (`kern::ablauf`).
+    let wunsch = requested.map(Selection::schluessel);
+    let auswahl = ablauf::bestaetigen(wunsch.as_deref(), &fund, &ausschluesse);
+    Ok(installieren(&quellen, &auswahl))
 }
 
 /// Was im Fenster oder Tray zur Installation ausgewählt ist.
@@ -799,14 +791,23 @@ mod tests {
     }
 
     #[test]
-    fn root_part_installs_only_confirmed_and_not_excluded() {
-        let cfg = Config {
-            exclude: vec!["Firefox".into()],
-            ..Default::default()
+    fn selection_becomes_keys_per_source() {
+        let sel = Selection {
+            apt: vec!["bash".into(), "vim".into()],
+            snap: vec!["vlc".into()],
+            flatpak: vec!["org.gimp.GIMP".into()],
         };
-        let fresh = [pkg("bash"), pkg("firefox")];
-        let req = ["bash".to_string(), "firefox".into(), "erfunden".into()];
-        assert_eq!(confirmed(&req, &fresh, &cfg), vec!["bash".to_string()]);
+        let key = |quelle, id: &str| Schluessel { quelle, id: id.into() };
+        assert_eq!(
+            sel.schluessel(),
+            vec![
+                key(QuellenName::Apt, "bash"),
+                key(QuellenName::Apt, "vim"),
+                key(QuellenName::Snap, "vlc"),
+                key(QuellenName::Flatpak, "org.gimp.GIMP"),
+            ]
+        );
+        assert!(Selection::default().schluessel().is_empty());
     }
 
     #[test]

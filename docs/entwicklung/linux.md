@@ -7,7 +7,7 @@
 - **Kommandozeile:** `check`, `update`, intern `elevated-update [--json]` und `write-icon`.
 - **Quellen:** apt, Snap, Flatpak.
 - **Pakete:** `.deb` für amd64 und arm64 (`packaging/linux/build-deb.sh` baut für den Rechner, auf dem es läuft; die CI nutzt dafür je einen Runner `ubuntu-24.04` und `ubuntu-24.04-arm`). Das Symbol-Zeichnen (`write-icon`) läuft im Skript mit der frisch gebauten Datei, deshalb baut ein ARM-Paket nur auf ARM.
-- **Rootrechte** nur über `pkexec` aus der root-eigenen Datei (`proc::exe_is_protected`) oder über sudo/systemd-Timer. Der Root-Teil sucht frisch, installiert nur Bestätigtes und liest Einstellungen nur aus `/etc/update-agent/`.
+- **Rootrechte** nur über `pkexec` aus der root-eigenen Datei (`proc::exe_is_protected`) oder über sudo/systemd-Timer. Der Root-Teil sucht frisch, installiert nur Bestätigtes (die Regel steht einmal im Kern: `kern::ablauf::bestaetigen`, mit Tests) und liest Einstellungen nur aus `/etc/update-agent/`.
 - **Sperren** per `flock` (`proc::Lock`) in `$XDG_RUNTIME_DIR/update-agent/`.
 - **Gemeinsam mit Windows:** `icon.rs`, `text.rs`, `version.rs`, `ota.rs` (Plattformteile per `cfg`).
 - **Selbst-Update** (`linux/agent/selfupdate.rs`): `selbst-update.md`.
