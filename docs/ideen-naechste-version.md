@@ -348,3 +348,15 @@ PowerShell wird an 13 Stellen gestartet, `reg.exe` an mehreren. Win32-FFI ist ve
 | D1 | Release nur bei grüner CI, Rechte eng fassen | mittel | S |
 | D2 | ~~Echte Release-Notizen für „Was ist neu“~~ – erledigt | – | – |
 | D3 | ~~Unzuverlässiger Test (globale Sperre)~~ – erledigt | – | – |
+
+---
+
+## Ideen von Marc (Dezember 2026, aus Kommentaren im Code)
+
+Ohne Ticket, noch nicht bewertet. Was schon ein Ticket hat, steht unten dabei.
+
+- **Tray-Symbol mit kleiner Animation, solange sich der Agent selbst aktualisiert.** Das Symbol (`kern/icon.rs`) wird zur Laufzeit gezeichnet; für eine Animation bräuchte es mehrere Bilder oder einen Takt im Tray. Offen: wie lange läuft ein Selbst-Update, und lohnt sich der Aufwand?
+- **Programme, die ihre Updates von GitHub holen** und nicht in winget, Chocolatey, apt, Snap oder Flatpak stehen. Zu prüfen: Gibt es eine verlässliche Quelle (zum Beispiel GitHub-Releases mit Prüfsumme oder Signatur), und wie wird sie als zusätzliche `Quelle` im Kern eingebunden (`kern::quelle`)? Sicherheitsfrage vorweg: Eine solche Quelle darf nie etwas aus Benutzerordnern freigeben (CLAUDE.md, Sicherheits-Invarianten).
+- **Sicherung im Installationsordner**, damit man bei einem fehlerhaften Agent-Update immer einen Rückweg hat: Ticket 17 (Sicherung und `rollback`) und 18 (automatisch).
+- **Ausschlussliste:** saubere Liste, Mehrfachauswahl, „Rückgängig“: Ticket 19. Die Logik dafür steht schon im Kern (`kern::ausschluss::Ausschlussliste`).
+- **Update-Kanäle als Auswahl in der Oberfläche**, falls weitere Kanäle dazukommen: Ticket 20. Die Liste der Kanäle steht schon im Kern (`kern::kanal::Kanal::alle`).

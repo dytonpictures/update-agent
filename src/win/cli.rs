@@ -480,15 +480,15 @@ fn run(cli: Cli) -> Result<bool> {
         }
         Cmd::SelfUpdate { check } => self_update(check),
         Cmd::Channel { kanal } => {
-            use selfupdate::Channel;
+            use selfupdate::Kanal;
             if let Some(k) = kanal {
-                let c = if k == "beta" { Channel::Beta } else { Channel::Stable };
+                let c = Kanal::aus_name(&k).unwrap_or(Kanal::Stabil);
                 selfupdate::set_channel(c)?;
                 log(&format!("Update-Kanal: {k}"));
             }
             match selfupdate::channel() {
-                Channel::Beta => println!("Update-Kanal: beta (auch Vorabversionen)"),
-                Channel::Stable => println!("Update-Kanal: stable (nur freigegebene Versionen)"),
+                Kanal::Beta => println!("Update-Kanal: beta (auch Vorabversionen)"),
+                Kanal::Stabil => println!("Update-Kanal: stable (nur freigegebene Versionen)"),
             }
             Ok(true)
         }
@@ -839,7 +839,7 @@ fn unattended_agent_update_allowed(cfg: &Config, admin: bool, quiet: bool) -> bo
 /// Gibt die installierte Version zurück; Fehler landen nur im Log.
 fn self_update_unattended() -> Option<String> {
     let result = (|| -> Result<Option<String>> {
-        let m = ota::latest_for(selfupdate::channel() == selfupdate::Channel::Beta)?;
+        let m = ota::latest_for(selfupdate::channel().vorabversionen())?;
         if !selfupdate::is_newer(&m.version, installer::VERSION) {
             return Ok(None);
         }

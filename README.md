@@ -458,7 +458,13 @@ src/
 │   ├── ota.rs        Signiertes Manifest (Ed25519), Wahl x64/ARM64, Laden über curl
 │   ├── icon.rs       Programmsymbol (Schild), PNG-Encoder, Windows-Ressource fürs EXE-Symbol (auch von build.rs genutzt)
 │   ├── text.rs       Textbausteine (Mehrzahl „1 Update / 3 Updates“, Hinweis zur Windows-Abfrage)
-│   └── version.rs    Versionen vergleichen
+│   ├── version.rs    Versionen vergleichen
+│   ├── update.rs     Ein Update und seine Quelle (Begriffe: `GLOSSARY.md`)
+│   ├── quelle.rs     Schnittstelle jeder Quelle (suchen, installieren)
+│   ├── ablauf.rs     Gemeinsamer Ablauf: alle Quellen suchen, Auswahl installieren, Bericht
+│   ├── ausschluss.rs Ausschlüsse; bearbeitbare Liste mit Mehrfachauswahl und Rückgängig
+│   ├── kanal.rs      Update-Kanal (stabil, beta) und seine Kanal-Datei
+│   └── rollback.rs   Rückweg nach einem fehlerhaften Agent-Update (Entscheidung, Sperrliste)
 ├── win/              Windows
 │   ├── cli.rs        Kommandozeile (clap) und Ablauf von check/update
 │   ├── quellen/      Woher Updates kommen

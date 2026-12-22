@@ -417,7 +417,7 @@ impl App {
         };
         lock(&app.s).hwnd = app.hwnd;
         lock(&app.s).problem = crate::win::agent::report::pending_problem();
-        lock(&app.s).beta = crate::win::agent::selfupdate::channel() == crate::win::agent::selfupdate::Channel::Beta;
+        lock(&app.s).beta = crate::win::agent::selfupdate::channel().vorabversionen();
 
         // Ohne Fenster-Handle könnten wir das Fenster nicht zurückholen – dann kein Tray.
         if app.hwnd != 0 {
