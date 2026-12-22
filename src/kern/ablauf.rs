@@ -87,6 +87,23 @@ pub fn erst_zusammen_dann_einzeln(
         .collect()
 }
 
+/// Bestätigen (Rechteteil): Der Rechteteil installiert nur, was er mit einer eigenen, frischen Suche (`fund`)
+/// selbst gefunden hat. `wunsch` kommt vom Aufrufer (Fenster, Tray) und gilt nur, soweit er mit dem Fund
+/// übereinstimmt (Quelle und Kennung) und nichts ausgeschlossen ist; die Reihenfolge des Wunsches bleibt.
+/// `None` (sudo, Timer): alles Gefundene, abzüglich der Ausschlüsse.
+pub fn bestaetigen(wunsch: Option<&[Schluessel]>, fund: &Fund, ausschluesse: &Ausschluesse) -> Auswahl {
+    let gefunden = |k: &Schluessel| fund.updates.iter().any(|u| u.quelle == k.quelle && u.id == k.id);
+    let erlaubt = |k: &Schluessel| !ausschluesse.enthaelt(&k.id);
+    let schluessel = |u: &Update| Schluessel {
+        quelle: u.quelle,
+        id: u.id.clone(),
+    };
+    Auswahl(match wunsch {
+        Some(w) => w.iter().filter(|k| gefunden(k) && erlaubt(k)).cloned().collect(),
+        None => fund.updates.iter().map(schluessel).filter(erlaubt).collect(),
+    })
+}
+
 /// Alle Quellen nacheinander durchsuchen; Ausgeschlossenes fehlt im Fund.
 pub fn suchen(quellen: &[&dyn Quelle], ausschluesse: &Ausschluesse) -> Fund {
     let mut fund = Fund::default();
@@ -135,6 +152,84 @@ mod tests {
                 })
                 .collect()
         }
+    }
+
+    fn s(quelle: QuellenName, id: &str) -> Schluessel {
+        Schluessel { quelle, id: id.into() }
+    }
+
+    fn fund(updates: &[(QuellenName, &str)]) -> Fund {
+        Fund {
+            updates: updates.iter().map(|(q, id)| update(*q, id)).collect(),
+            fehler: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rechteteil_installiert_nur_was_die_frische_suche_bestaetigt() {
+        let fund = fund(&[(QuellenName::Apt, "bash"), (QuellenName::Snap, "vlc")]);
+        let wunsch = [
+            s(QuellenName::Apt, "bash"),
+            s(QuellenName::Apt, "erfunden"),
+            s(QuellenName::Snap, "vlc"),
+        ];
+        let auswahl = bestaetigen(Some(&wunsch), &fund, &Ausschluesse(&[]));
+        assert_eq!(
+            auswahl.0,
+            vec![s(QuellenName::Apt, "bash"), s(QuellenName::Snap, "vlc")]
+        );
+    }
+
+    #[test]
+    fn dieselbe_kennung_in_anderer_quelle_zaehlt_nicht() {
+        // "firefox" steht nur als apt-Update an; als Snap angefragt wird es nicht installiert.
+        let fund = fund(&[(QuellenName::Apt, "firefox")]);
+        let wunsch = [s(QuellenName::Snap, "firefox")];
+        assert!(bestaetigen(Some(&wunsch), &fund, &Ausschluesse(&[])).0.is_empty());
+    }
+
+    #[test]
+    fn ausgeschlossenes_wird_nie_bestaetigt_auch_nicht_ungefragt() {
+        // Der Fund enthält das Ausgeschlossene hier absichtlich (zweite Sicherung neben `suchen`).
+        let fund = fund(&[(QuellenName::Apt, "firefox"), (QuellenName::Apt, "bash")]);
+        let ausgeschlossen = ["Firefox".to_string()];
+        let wunsch = [s(QuellenName::Apt, "firefox"), s(QuellenName::Apt, "bash")];
+        let mit_wunsch = bestaetigen(Some(&wunsch), &fund, &Ausschluesse(&ausgeschlossen));
+        assert_eq!(mit_wunsch.0, vec![s(QuellenName::Apt, "bash")]);
+        let ohne_wunsch = bestaetigen(None, &fund, &Ausschluesse(&ausgeschlossen));
+        assert_eq!(ohne_wunsch.0, vec![s(QuellenName::Apt, "bash")]);
+    }
+
+    #[test]
+    fn ohne_wunsch_wird_alles_gefundene_installiert() {
+        let fund = fund(&[(QuellenName::Apt, "a"), (QuellenName::Flatpak, "b.c.D")]);
+        let auswahl = bestaetigen(None, &fund, &Ausschluesse(&[]));
+        assert_eq!(
+            auswahl.0,
+            vec![s(QuellenName::Apt, "a"), s(QuellenName::Flatpak, "b.c.D")]
+        );
+        // Ein leerer Wunsch ist kein "alles": dann wird nichts installiert.
+        assert!(bestaetigen(Some(&[]), &fund, &Ausschluesse(&[])).0.is_empty());
+    }
+
+    #[test]
+    fn reihenfolge_des_wunsches_bleibt() {
+        let fund = fund(&[
+            (QuellenName::Apt, "a"),
+            (QuellenName::Apt, "b"),
+            (QuellenName::Apt, "c"),
+        ]);
+        let wunsch = [s(QuellenName::Apt, "c"), s(QuellenName::Apt, "a")];
+        let auswahl = bestaetigen(Some(&wunsch), &fund, &Ausschluesse(&[]));
+        assert_eq!(auswahl.0, vec![s(QuellenName::Apt, "c"), s(QuellenName::Apt, "a")]);
+    }
+
+    #[test]
+    fn kennungen_werden_genau_verglichen() {
+        // Groß-/Kleinschreibung ist bei der Bestätigung nicht egal (nur bei Ausschlüssen).
+        let fund = fund(&[(QuellenName::Apt, "bash")]);
+        let wunsch = [s(QuellenName::Apt, "BASH"), s(QuellenName::Apt, "bash ")];
+        assert!(bestaetigen(Some(&wunsch), &fund, &Ausschluesse(&[])).0.is_empty());
     }
 
     fn update(quelle: QuellenName, id: &str) -> Update {
