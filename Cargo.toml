@@ -16,7 +16,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # Oberfläche und Tray (Windows und Linux)
-eframe = { version = "0.31", features = ["persistence"] }
+eframe = { version = "0.38", features = ["persistence"] }
 tray-icon = "0.26"
 
 # Selbst-Update (Windows und Linux): Signatur und Prüfsummen
