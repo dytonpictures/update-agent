@@ -261,56 +261,81 @@ impl App {
     // ------------------------------------------------------------------
 
     fn report_dialog(&mut self, ctx: &egui::Context, g: &mut Shared) {
-        let Some(text) = &mut self.report_text else {
-            return;
-        };
+        use crate::win::agent::report;
+        use std::sync::mpsc;
+        if let Some(rx) = &self.versand {
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.versand = None;
+                    self.report_text = None;
+                    self.versand_fehler = None;
+                    report::clear_problem();
+                    g.problem = None;
+                    g.log("Fehlerbericht privat übermittelt.");
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                result => {
+                    self.versand = None;
+                    self.versand_fehler = Some(match result {
+                        Ok(Err(e)) => format!("Fehler beim Senden. {e}"),
+                        _ => "Versand unterbrochen.".into(),
+                    });
+                }
+            }
+        }
+        let Some(text) = &mut self.report_text else { return };
+        let privat = report::ziel().is_some();
+        let laeuft = self.versand.is_some();
         let (mut close, mut send) = (false, false);
         egui::Window::new("Fehler melden")
-            .collapsible(false)
-            .resizable(true)
-            .default_width(640.0)
+            .collapsible(false).resizable(true).default_width(620.0)
+            .max_width((ctx.screen_rect().width()-36.).max(200.))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .vscroll(true)
             .show(ctx, |ui| {
-                ui.label(
-                    "Das steht im Bericht. Du kannst alles ändern oder löschen. Benutzername, PC-Name und \
-                     dein Benutzerordner sind schon durch Platzhalter ersetzt.",
-                );
-                ui.label(
-                    RichText::new(
-                        "„Im Browser öffnen“ öffnet eine neue Meldung auf GitHub. Abgeschickt wird sie erst, wenn \
-                         du dort auf „Create“ klickst. Dafür brauchst du ein GitHub-Konto.",
-                    )
-                    .weak()
-                    .small(),
-                );
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(text)
-                            .code_editor()
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(16),
-                    );
+                ui.label("Prüfe den Text und entferne persönliche Angaben und Zugangsdaten.");
+                if privat {
+                    ui.label("Nur dieser Text wird an das Projektteam über Supabase gesendet. Ab drei Kennungen in 30 Tagen können Fehlercode, Quelle und Anzahl öffentlich auf GitHub erscheinen.");
+                } else {
+                    ui.label("GitHub öffnet einen öffentlichen Entwurf im Browser. Erst dort abschicken.");
+                }
+                egui::ScrollArea::vertical().max_height((ctx.screen_rect().height()*0.43).min(360.)).show(ui, |ui| {
+                    ui.add_enabled(!laeuft, egui::TextEdit::multiline(text)
+                        .code_editor().desired_width(f32::INFINITY).desired_rows(16));
                 });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    send = ui.button("Im Browser öffnen").clicked();
-                    close = ui.button("Abbrechen").clicked();
+                let problem = privat.then(|| report::pruefen(text).err()).flatten();
+                if let Some(e) = &problem { ui.colored_label(ORANGE,e.to_string()); }
+                if let Some(e) = &self.versand_fehler { ui.colored_label(ORANGE,e); }
+                ui.horizontal_wrapped(|ui| {
+                    let titel = if laeuft { "Wird gesendet …" } else if privat { "Privat senden" } else { "Im Browser öffnen" };
+                    send = ui.add_enabled(!laeuft && problem.is_none(), egui::Button::new(titel)).clicked();
+                    close = ui.add_enabled(!laeuft, egui::Button::new("Abbrechen")).clicked();
                 });
             });
-        if send {
-            match crate::win::agent::report::open_in_browser(text) {
+        if send && privat {
+            self.versand_fehler = None;
+            let (tx, rx) = mpsc::channel();
+            self.versand = Some(rx);
+            let ctx = ctx.clone();
+            let bericht = text.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(report::senden(bericht));
+                ctx.request_repaint();
+            });
+        } else if send {
+            match report::open_in_browser(text) {
                 Ok(()) => {
-                    crate::win::agent::report::clear_problem();
+                    report::clear_problem();
                     g.problem = None;
                     g.log("Fehlerbericht im Browser geöffnet.");
                     close = true;
                 }
-                Err(e) => g.log(format!("Fehlerbericht: {e:#}")),
+                Err(e) => self.versand_fehler = Some(e.to_string()),
             }
         }
         if close {
             self.report_text = None;
+            self.versand_fehler = None;
         }
     }
 
@@ -575,7 +600,7 @@ impl App {
         if let Some(p) = g.problem.clone() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("Es ist ein Fehler passiert: {p}")).color(ORANGE));
-                if ui.small_button("Fehler melden …").clicked() {
+                if ui.small_button("Fehler melden …").clicked() && self.report_text.is_none() {
                     self.report_text = Some(crate::win::agent::report::collect(g.failure_lines()));
                 }
                 if ui.small_button("Nicht melden").clicked() {
@@ -1396,7 +1421,7 @@ impl App {
 
                 ui.label(RichText::new("Fehler melden").weak());
                 ui.vertical(|ui| {
-                    if ui.button("Fehlerbericht erstellen …").clicked() {
+                    if ui.button("Fehlerbericht erstellen …").clicked() && self.report_text.is_none() {
                         self.report_text = Some(crate::win::agent::report::collect(g.failure_lines()));
                     }
                     ui.horizontal_wrapped(|ui| {

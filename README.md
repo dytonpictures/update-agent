@@ -319,13 +319,16 @@ Beispiel für `config.json` mit einem täglichen Suchfenster von 08:00 bis 18:00
 
 *Einstellungen → Info → Fehlerbericht erstellen …* stellt einen Bericht zusammen: Version, Windows-Version,
 x64/ARM64, fehlgeschlagene Updates und die letzten 100 Log-Zeilen. Benutzername, PC-Name und der
-Benutzerordner werden durch Platzhalter ersetzt. Der Text lässt sich vorher ändern; **Im Browser öffnen**
-öffnet eine vorausgefüllte Meldung auf GitHub (Konto nötig). Abgeschickt wird erst dort.
+Benutzerordner werden durch Platzhalter ersetzt. Prüfe den Text und entferne persönliche Daten und Zugangsdaten.
+
+Mit eingerichtetem [Berichtsserver](docs/entwicklung/berichte.md) überträgt **Privat senden** unter Windows nur den sichtbaren Text an Supabase. Für drei verschiedene Kennungen mit passendem Fehler innerhalb von 30 Tagen erstellt das Projekt ein öffentliches GitHub-Issue mit Quelle, Fehlermerkmal und Zählern. Die einzelnen Berichte bleiben privat. Der stündliche Abruf löscht Berichte, die älter als 30 Tage sind. Bei einem Ausfall erfolgt die Löschung beim nächsten Abruf.
+
+Ohne eingerichteten Server öffnet **Im Browser öffnen** den bisherigen GitHub-Entwurf. Wer ihn dort abschickt, veröffentlicht den Bericht auf GitHub.
 
 Nach einem Absturz, einer fehlgeschlagenen Suche oder fehlgeschlagenen Updates zeigt das Fenster
 „Es ist ein Fehler passiert“ mit **Fehler melden …** und **Nicht melden**. Ohne Klick geht nichts raus.
 
-Jeder Bericht trägt eine **anonyme Kennung** (`ua-` + 32 Zufallszeichen in
+Jeder Bericht trägt eine **zufällige Kennung** (`ua-` + 32 Zufallszeichen in
 `state.json`). Sie entsteht nicht aus Benutzer, PC oder Hardware und zeigt nur,
 welche Berichte vom selben PC kommen; *Zurücksetzen* erzeugt eine neue.
 
@@ -532,7 +535,7 @@ src/
 │   │   ├── selfupdate.rs Agent-Update: Prüfen, Laden, Installieren (Klick, `self-update`, geplanter Task)
 │   │   ├── schedule.rs   Geplanter Task über schtasks (Aufgabendefinition als XML)
 │   │   ├── elevated.rs   Admin-Teil der Oberfläche (eine UAC-Abfrage für Chocolatey/Windows Update)
-│   │   ├── report.rs     Fehlerberichte: anonyme Kennung, Platzhalter für Persönliches, vorausgefülltes GitHub-Issue
+│   │   ├── report.rs     Fehlerberichte mit Vorschau, privatem Versand oder GitHub-Entwurf
 │   │   └── debug.rs      Nur im Debug-Build (`--features debug-tools`): ausführliches Protokoll, Diagnose-Fenster (F12)
 │   ├── daten/ablage.rs   Datenpfade, private Ordner und Übernahme alter Dateien
 │   ├── daten/store.rs    Einstellungen, Zustand und Log mit Rotation

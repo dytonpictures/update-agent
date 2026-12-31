@@ -1,0 +1,4 @@
+project_id = "update-agent-reports"
+
+[functions.reports]
+verify_jwt = false

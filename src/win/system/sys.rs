@@ -623,7 +623,7 @@ pub fn output(cmd: &mut Command, timeout: Duration, what: &str) -> Result<Output
             crate::win::agent::debug::command_text(cmd)
         )
     });
-    let result = output_inner(cmd, timeout, what);
+    let result = output_inner(cmd, timeout, what, None);
     crate::win::agent::debug::trace(|| match &result {
         Ok(o) => format!(
             "Ende {what} nach {} ms: {} – stdout {} Bytes, stderr {} Bytes\n  stdout: {}\n  stderr: {}",
@@ -639,12 +639,24 @@ pub fn output(cmd: &mut Command, timeout: Duration, what: &str) -> Result<Output
     result
 }
 
-fn output_inner(cmd: &mut Command, timeout: Duration, what: &str) -> Result<Output> {
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+/// Vertrauliche Eingabe nie in die Argumentliste oder den Debug-Trace übernehmen.
+pub fn mit_eingabe(cmd: &mut Command, daten: Vec<u8>, timeout: Duration, what: &str) -> Result<Output> {
+    output_inner(cmd, timeout, what, Some(daten))
+}
+
+fn output_inner(cmd: &mut Command, timeout: Duration, what: &str, daten: Option<Vec<u8>>) -> Result<Output> {
+    cmd.stdin(if daten.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = cmd
         .spawn()
         .with_context(|| format!("{what} konnte nicht gestartet werden"))?;
 
+    let schreiber = daten.map(|bytes| {
+        use std::io::Write;
+        let mut eingabe = child.stdin.take().expect("stdin ist gepiped");
+        thread::spawn(move || eingabe.write_all(&bytes))
+    });
     let mut out = child.stdout.take().expect("stdout ist gepiped");
     let mut err = child.stderr.take().expect("stderr ist gepiped");
     let t_out = thread::spawn(move || {
@@ -659,6 +671,9 @@ fn output_inner(cmd: &mut Command, timeout: Duration, what: &str) -> Result<Outp
     });
 
     let status = wait_with_deadline(&mut child, timeout, what)?;
+    if let Some(t) = schreiber {
+        t.join().map_err(|_| anyhow::anyhow!("Eingabe abgebrochen"))??;
+    }
     Ok(Output {
         status,
         stdout: t_out.join().unwrap_or_default(),

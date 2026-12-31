@@ -29,7 +29,7 @@ Selbst-Update: `selbst-update.md`.
 
 **Wiederherstellungspunkt (`restore.rs`):** vor jedem Lauf mit Adminrechten (Admin-Teil, GUI als Admin, `update` als Admin/geplanter Task), abschaltbar über `disable_restore_point`; Fehler blockieren nie ein Update.
 
-**Fehlerbericht (`report.rs`, #14):** anonyme Kennung `ua-` + 32 Hex (`state.json → report_id`, zurücksetzbar), erkannter Fehler in `state.json → pending_problem` (Panic-Hook, `Err` in `main`, fehlgeschlagene Suche/Updates). `redact` ersetzt Benutzername, PC-Name und Profilpfad durch Platzhalter; `issue_url` baut ein vorausgefülltes GitHub-Issue (max. 7000 Zeichen, älteste Log-Zeilen fallen weg). Gesendet wird nichts – der Nutzer schickt es selbst im Browser ab (`sys::open_url`, nur https).
+**Fehlerbericht (`report.rs`, #14):** anonyme Kennung `ua-` + 32 Hex (`state.json → report_id`, zurücksetzbar), erkannter Fehler in `state.json → pending_problem` (Panic-Hook, `Err` in `main`, fehlgeschlagene Suche/Updates). `redact` ersetzt Benutzername, PC-Name und Profilpfad durch Platzhalter; `issue_url` baut ein vorausgefülltes GitHub-Issue (max. 7000 Zeichen, älteste Log-Zeilen fallen weg). Das ist der Weg für Builds ohne Berichtsserver. Mit `REPORT_PROJECT_REF` sendet der Agent erst nach Bestätigung an die [Supabase-Funktion](berichte.md).
 
 **Programminfo (`icon.rs`, `build.rs`):** Symbol, VERSIONINFO-Ressource und Manifest (`asInvoker`, Windows 10/11, lange Pfade) werden ohne Zusatzwerkzeuge in `build.rs` erzeugt (Task-Manager/Explorer zeigen „Update-Agent“, Herausgeber, Version). CI startet die gebaute EXE einmal mit `--version`; ein fehlerhaftes Manifest würde sie am Start hindern.
 

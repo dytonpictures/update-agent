@@ -1,0 +1,23 @@
+name: Fehlerberichte bündeln
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+concurrency: ua-berichte
+jobs:
+  berichte:
+    if: github.repository == 'dytonpictures/update-agent' && github.ref == 'refs/heads/main' && vars.REPORT_PROJECT_REF != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: node .github/scripts/berichte.mjs
+        env:
+          REPORT_PROJECT_REF: ${{ vars.REPORT_PROJECT_REF }}
+          REPORT_WORKER_TOKEN: ${{ secrets.REPORT_WORKER_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}

@@ -90,6 +90,23 @@ jobs:
       - name: Tests
         run: cargo test --locked
 
+  berichte:
+    name: Fehlerberichte (PostgreSQL und API)
+    if: github.event_name != 'schedule'
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: node --test supabase/tests/*.test.mjs
+      - name: Migration und Rollen in einer leeren Datenbank prüfen
+        run: |
+          sudo systemctl start postgresql
+          sudo -u postgres createdb ua_test
+          sudo -u postgres psql -v ON_ERROR_STOP=1 ua_test -c "create role anon; create role authenticated; create role service_role;"
+          cat supabase/migrations/*.sql supabase/tests/*.sql | sudo -u postgres psql -v ON_ERROR_STOP=1 ua_test
+
   deps:
     name: Abhängigkeiten (Sicherheit, Lizenzen, Herkunft)
     timeout-minutes: 30
@@ -107,7 +124,7 @@ jobs:
   required:
     name: CI erfolgreich
     if: always() && github.event_name != 'schedule'
-    needs: [workflows, check, linux, deps]
+    needs: [workflows, check, linux, deps, berichte]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

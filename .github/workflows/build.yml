@@ -38,6 +38,8 @@ jobs:
           path: release-notes.md
 
   build:
+    env:
+      REPORT_PROJECT_REF: ${{ vars.REPORT_PROJECT_REF }}
     needs: ci
     timeout-minutes: 60
     runs-on: windows-2025
@@ -54,6 +56,16 @@ jobs:
       # --locked: genau die Versionen aus Cargo.lock, die CI und cargo-deny geprüft haben.
       - name: Tests
         run: cargo test --release --locked
+
+      - name: Ziel für private Fehlerberichte prüfen
+        shell: pwsh
+        run: |
+          if ($env:REPORT_PROJECT_REF -and $env:REPORT_PROJECT_REF -cnotmatch '^[a-z0-9]{20}$') {
+            throw "Ungültige Supabase-Projektkennung"
+          }
+          if (-not $env:REPORT_PROJECT_REF) {
+            Write-Output "::notice::Kein Berichtsserver eingerichtet. Der GitHub-Entwurf bleibt aktiv."
+          }
 
       - name: Build (x64)
         run: cargo build --release --locked

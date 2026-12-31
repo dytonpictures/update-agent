@@ -335,6 +335,8 @@ pub struct App {
     confirm_uninstall: bool,
     /// Offener Dialog „Fehler melden“ mit dem (änderbaren) Berichtstext.
     report_text: Option<String>,
+    versand: Option<std::sync::mpsc::Receiver<anyhow::Result<()>>>,
+    versand_fehler: Option<String>,
     /// Anonyme Kennung für Fehlerberichte.
     report_id: String,
     /// Installierte Version (beim Start ermittelt), `None` = nicht installiert.
@@ -450,6 +452,8 @@ impl App {
             install_form: None,
             confirm_uninstall: false,
             report_text: None,
+            versand: None,
+            versand_fehler: None,
             report_id: crate::win::agent::report::anon_id(),
             installed: crate::win::agent::installer::installed_version(),
             running_installed: sys::running_installed(),
