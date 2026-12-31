@@ -8,7 +8,7 @@
 //! Deinstallieren entfernt all das wieder; Konfiguration und Log bleiben, außer mit `purge`.
 
 use crate::win::agent::schedule;
-use crate::win::daten::store;
+use crate::win::daten::{ablage, store};
 use crate::win::system::autostart;
 use crate::win::system::ps::{self, CREATE_NO_WINDOW};
 use crate::win::system::sys;
@@ -176,6 +176,8 @@ pub fn install_from(src: &Path, opts: &Options) -> Result<PathBuf> {
     let dst = sys::installed_exe();
     std::fs::create_dir_all(&dir).context("Installationsordner konnte nicht angelegt werden")?;
 
+    ablage::einrichten()?;
+
     if !sys::same_path(&src, &dst) {
         if opts.stop_running {
             stop_installed_instances(opts.keep_pid);
@@ -276,13 +278,39 @@ pub fn run_all_steps<'a>(steps: Vec<(&str, Step<'a>)>, mut on_step: impl FnMut(&
     errors
 }
 
-/// Hintergrundbefehl, der den Programmordner löscht, sobald keine EXE daraus mehr läuft:
-/// bis zu 30 Versuche im Abstand von ~2 Sekunden (ein Fenster, das sich gerade beendet, hält ihn kurz fest).
+/// Nur eigene Programmdateien löschen. Daten anderer Konten bleiben immer erhalten.
+const PROGRAMM_DATEIEN: &[&str] = &[
+    "update-agent.old.exe",
+    "update-agent.new.exe",
+    "task.xml",
+    "system.json",
+    "kanal.txt",
+    "update-agent.exe",
+];
+
+fn programm_entfernen(dir: &Path) -> Result<()> {
+    for name in PROGRAMM_DATEIEN {
+        match std::fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
+    Ok(())
+}
+
+/// Die laufende EXE erst nach Prozessende entfernen. Kein rekursives rmdir.
 pub fn deferred_delete_cmd(dir: &Path) -> String {
     let d = dir.display();
-    // Wichtig: In cmd gehört bei `if … a & b` auch `b` zum if-Zweig – daher klammern und else nutzen.
+    let ping = sys::system_tool("ping.exe");
+    let ping = ping.display();
+    let files = PROGRAMM_DATEIEN
+        .iter()
+        .map(|name| format!(r#""{d}\{name}""#))
+        .collect::<Vec<_>>()
+        .join(" ");
     format!(
-        "for /l %i in (1,1,30) do (rmdir /s /q \"{d}\" 2>nul & if exist \"{d}\" (ping 127.0.0.1 -n 3 >nul) else (exit 0))"
+        r#"for /l %i in (1,1,30) do (del /q {files} 2>nul & if exist "{d}\update-agent.exe" ("{ping}" 127.0.0.1 -n 3 >nul) else (rmdir "{d}" 2>nul & exit 0))"#
     )
 }
 
@@ -290,7 +318,7 @@ pub fn deferred_delete_cmd(dir: &Path) -> String {
 /// übergeben, was cmd nicht versteht (der Pfad wäre kaputt und nichts würde gelöscht).
 pub fn deferred_delete_command(dir: &Path) -> Command {
     let mut cmd = Command::new(sys::system_tool("cmd.exe"));
-    cmd.arg("/c").raw_arg(deferred_delete_cmd(dir));
+    cmd.args(["/d", "/c"]).raw_arg(deferred_delete_cmd(dir));
     cmd
 }
 
@@ -311,15 +339,7 @@ pub fn remove_user_parts(purge: bool) -> Vec<String> {
                 "Konfiguration und Log",
                 Box::new(move || {
                     if purge {
-                        for d in [store::config_path(), store::log_path()]
-                            .iter()
-                            .filter_map(|p| p.parent())
-                        {
-                            if d.exists() {
-                                std::fs::remove_dir_all(d)
-                                    .with_context(|| format!("{} konnte nicht gelöscht werden", d.display()))?;
-                            }
-                        }
+                        ablage::leeren()?;
                     } else {
                         store::log("Deinstalliert (Konfiguration und Log behalten).");
                     }
@@ -396,7 +416,7 @@ pub fn uninstall(purge: bool, keep_pid: Option<u32>, user_parts: bool) -> Result
                     .spawn()
                     .context("Programmordner konnte nicht zum Löschen vorgemerkt werden")?;
             } else if dir2.exists() {
-                std::fs::remove_dir_all(&dir2)
+                programm_entfernen(&dir2)
                     .with_context(|| format!("{} konnte nicht gelöscht werden", dir2.display()))?;
             }
             Ok(())
@@ -528,6 +548,19 @@ mod tests {
         assert_eq!(o.to_args(), vec!["install-self", "--autostart", "--skip-user"]);
     }
 
+    #[test]
+    fn programm_entfernen_behaelt_daten() {
+        let dir = std::env::temp_dir().join(format!("ua-uninstall-{}", std::process::id()));
+        let konto = dir.join("Daten").join("Konto");
+        std::fs::create_dir_all(&konto).unwrap();
+        std::fs::write(konto.join("config.json"), b"{}").unwrap();
+        std::fs::write(dir.join("system.json"), b"{}").unwrap();
+        programm_entfernen(&dir).unwrap();
+        assert!(!dir.join("system.json").exists());
+        assert!(konto.join("config.json").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Echter Lauf: Eine Datei ist 3 s gesperrt (wie eine noch laufende EXE). Der Befehl muss
     /// warten und den Ordner danach löschen. Nur ein Temp-Ordner, nichts im Programmordner.
     #[test]
@@ -535,8 +568,8 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = std::env::temp_dir().join(format!("update-agent-test-loeschen-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        let file = dir.join(r"sub\gesperrt.exe");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("update-agent.exe");
         std::fs::write(&file, b"x").unwrap();
         let locked = std::fs::OpenOptions::new()
             .read(true)

@@ -357,6 +357,14 @@ pub fn run(start_in_tray: bool, focus: bool) -> anyhow::Result<()> {
     if !foreign_copy && win::existing_instance(focus) {
         return Ok(());
     }
+    if sys::running_installed() {
+        if let Err(e) = Config::vorbereiten() {
+            store::log(&format!("Einstellungen konnten nicht vorbereitet werden: {e:#}"));
+            crate::win::agent::report::note_problem(
+                "Bitte config.json prüfen. Die gespeicherten Einstellungen konnten nicht geladen werden.",
+            );
+        }
+    }
     win::detach_console();
 
     let icon = egui::IconData {
@@ -364,7 +372,15 @@ pub fn run(start_in_tray: bool, focus: bool) -> anyhow::Result<()> {
         width: 32,
         height: 32,
     };
+    let fenster = crate::win::daten::ablage::datei("app.ron");
+    if !sys::safe_to_write(&fenster) {
+        anyhow::bail!("Verknüpfung im Pfad der Fenstereinstellungen");
+    }
+    if let Some(dir) = fenster.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     let options = eframe::NativeOptions {
+        persistence_path: Some(fenster),
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
             .with_icon(Arc::new(icon))
@@ -408,9 +424,7 @@ impl App {
             running_installed: sys::running_installed(),
         };
         lock(&app.s).hwnd = app.hwnd;
-        lock(&app.s).letzter_lauf = std::fs::metadata(store::log_path().with_file_name("letzte-suche"))
-            .and_then(|m| m.modified())
-            .ok();
+        lock(&app.s).letzter_lauf = store::letzte_suche();
         lock(&app.s).problem = crate::win::agent::report::pending_problem();
         lock(&app.s).kanal = crate::win::agent::selfupdate::channel();
 
@@ -657,7 +671,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
     let notify_now = total > g.notified_total && !win::is_visible(g.hwnd);
     g.notified_total = total;
     drop(g);
-    let _ = store::write_file(&store::log_path().with_file_name("letzte-suche"), b"");
+    store::suche_merken();
     if notify_now {
         notify::toast(
             &format!("{} verfügbar", crate::kern::text::count(total, "Update")),
@@ -949,7 +963,9 @@ fn run_elevated_part(s: &State, ctx: &egui::Context, items: &[Item], windows: &W
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    let result_file = std::env::temp_dir().join(format!("update-agent-{}-{nonce}.json", std::process::id()));
+    let result_file = crate::win::daten::ablage::eingerichtet()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("update-agent-{}-{nonce}.json", std::process::id()));
     let specs: Vec<String> = items
         .iter()
         .map(|(_, up, target)| match target {

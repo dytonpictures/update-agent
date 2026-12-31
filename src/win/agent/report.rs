@@ -8,29 +8,14 @@
 //! Die anonyme Kennung sind 16 Zufallsbytes (nicht aus Benutzer, PC oder Hardware abgeleitet). Sie
 //! zeigt nur, welche Berichte vom selben PC kommen, und gibt keinerlei Rechte frei.
 
+use crate::win::daten::store::Zustand;
 use anyhow::{bail, Context, Result};
-use std::path::PathBuf;
 
 /// Feste Adresse – andere Ziele öffnet der Bericht nie.
 const ISSUE_BASE: &str = "https://github.com/dytonpictures/update-agent/issues/new";
 /// Browser und GitHub kommen mit längeren Adressen nicht zuverlässig klar.
 const MAX_URL: usize = 7000;
 const LOG_LINES: usize = 100;
-
-fn data_dir() -> PathBuf {
-    crate::win::daten::store::log_path()
-        .parent()
-        .map(PathBuf::from)
-        .unwrap_or_default()
-}
-
-fn id_path() -> PathBuf {
-    data_dir().join("report-id.txt")
-}
-
-fn problem_path() -> PathBuf {
-    data_dir().join("problem.txt")
-}
 
 // ---------------------------------------------------------------------------
 // Anonyme Kennung
@@ -64,7 +49,7 @@ fn random_id() -> Result<String> {
 
 /// Die anonyme Kennung dieses PCs; beim ersten Mal neu erzeugt.
 pub fn anon_id() -> String {
-    if let Ok(s) = std::fs::read_to_string(id_path()) {
+    if let Some(s) = Zustand::aktuell().report_id {
         if is_valid_id(s.trim()) {
             return s.trim().to_string();
         }
@@ -75,7 +60,7 @@ pub fn anon_id() -> String {
 /// Neue Kennung erzeugen (Knopf „Kennung zurücksetzen“).
 pub fn reset_id() -> Result<String> {
     let id = random_id()?;
-    crate::win::daten::store::write_file(&id_path(), &id).context("Kennung speichern")?;
+    Zustand::aendern(|s| s.report_id = Some(id.clone())).context("Kennung speichern")?;
     Ok(id)
 }
 
@@ -90,19 +75,19 @@ pub fn note_problem(what: &str) {
         crate::win::system::sys::local_now().stamp(),
         what.lines().next().unwrap_or(what)
     );
-    let _ = crate::win::daten::store::write_file(&problem_path(), line);
+    let _ = Zustand::aendern(|s| s.pending_problem = Some(line));
 }
 
 /// Gemerkter Fehler, falls einer da ist.
 pub fn pending_problem() -> Option<String> {
-    let s = std::fs::read_to_string(problem_path()).ok()?;
+    let s = Zustand::aktuell().pending_problem?;
     let s = s.trim();
     (!s.is_empty()).then(|| s.chars().take(300).collect())
 }
 
 /// Hinweis erledigt (Bericht geöffnet oder „Nicht melden“).
 pub fn clear_problem() {
-    let _ = std::fs::remove_file(problem_path());
+    let _ = Zustand::aendern(|s| s.pending_problem = None);
 }
 
 // ---------------------------------------------------------------------------
@@ -166,6 +151,9 @@ fn replace_ci(text: &str, needle: &str, with: &str, whole_word: bool) -> String 
 /// Benutzername, PC-Name und Profilpfad durch Platzhalter ersetzen.
 pub fn redact(text: &str, p: &Private) -> String {
     let mut t = replace_ci(text, &p.profile, "%USERPROFILE%", false);
+    if let Some(sid) = crate::win::daten::ablage::sid() {
+        t = replace_ci(&t, sid, "<Konto>", true);
+    }
     t = replace_ci(&t, &p.computer, "<PC>", true);
     t = replace_ci(&t, &p.domain, "<Domäne>", true);
     replace_ci(&t, &p.user, "<Benutzer>", true)

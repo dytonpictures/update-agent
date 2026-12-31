@@ -1,28 +1,21 @@
 //! Konfiguration (Ausschlussliste) und Logdatei.
 
+use crate::kern::konfig::{speichern, Schema};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-fn dir(env_var: &str) -> PathBuf {
-    // Ohne Umgebungsvariable nie ins aktuelle Verzeichnis (mit Adminrechten oft System32).
-    let base = std::env::var_os(env_var)
-        .map(PathBuf::from)
-        .or_else(crate::win::system::sys::local_app_data)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("update-agent")
-}
-
-/// Eigene Dateien schreiben â€“ mit Adminrechten nur, wenn keine VerknÃ¼pfung auf dem Weg liegt
-/// (`sys::safe_to_write`). Der Ordner liegt im Benutzerprofil, das jedes Programm des Benutzers
-/// umbiegen kÃ¶nnte.
+/// Eigene Dateien schreiben – mit Adminrechten nur, wenn keine Verknüpfung auf dem Weg liegt
+/// (`sys::safe_to_write`). Das gilt auch im privaten Datenordner.
 pub fn write_file(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
     if !crate::win::system::sys::safe_to_write(path) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            "VerknÃ¼pfung im Pfad â€“ mit Adminrechten wird hier nicht geschrieben",
+            "Verknüpfung im Pfad – mit Adminrechten wird hier nicht geschrieben",
         ));
     }
     if let Some(parent) = path.parent() {
@@ -31,27 +24,30 @@ pub fn write_file(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()
     fs::write(path, contents)
 }
 
-/// Umbenennen, mit derselben PrÃ¼fung wie `write_file` fÃ¼r Quelle und Ziel.
+/// Umbenennen, mit derselben Prüfung wie `write_file` für Quelle und Ziel.
 fn rename_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if !crate::win::system::sys::safe_to_write(from) || !crate::win::system::sys::safe_to_write(to) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            "VerknÃ¼pfung im Pfad â€“ mit Adminrechten wird hier nicht umbenannt",
+            "Verknüpfung im Pfad – mit Adminrechten wird hier nicht umbenannt",
         ));
     }
     fs::rename(from, to)
 }
 
 pub fn config_path() -> PathBuf {
-    dir("APPDATA").join("config.json")
+    super::ablage::datei("config.json")
 }
 
 pub fn log_path() -> PathBuf {
-    dir("LOCALAPPDATA").join("update-agent.log")
+    super::ablage::datei("update-agent.log")
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default)]
+    schema_version: Schema,
     #[serde(default)]
     pub show_on_start: bool,
     #[serde(default)]
@@ -71,7 +67,7 @@ pub struct Config {
     /// Keinen Wiederherstellungspunkt vor Updates mit Adminrechten anlegen.
     #[serde(default)]
     pub disable_restore_point: bool,
-    /// Den Update-Agent NICHT automatisch Ã¼ber die automatischen Updates aktualisieren.
+    /// Den Update-Agent NICHT automatisch über die automatischen Updates aktualisieren.
     #[serde(default)]
     pub disable_agent_auto_update: bool,
 }
@@ -79,29 +75,36 @@ pub struct Config {
 impl Config {
     pub fn load() -> Result<Self> {
         let path = config_path();
-        if !path.exists() {
+        if !path.try_exists()? {
             return Ok(Self::default());
         }
         let text = fs::read_to_string(&path)?;
-        serde_json::from_str(&text).with_context(|| format!("UngÃ¼ltige Konfiguration: {}", path.display()))
+        serde_json::from_str(&text).with_context(|| format!("Ungültige Konfiguration: {}", path.display()))
     }
 
-    /// Speichert atomar: erst in eine temporÃ¤re Datei, dann umbenennen.
-    /// So bleibt bei Absturz oder Stromausfall nie eine halb geschriebene Datei zurÃ¼ck.
-    pub fn save(&self) -> Result<()> {
+    /// Erste Einrichtung und Upgrade von Einstellungen ohne Versionsangabe.
+    pub fn vorbereiten() -> Result<()> {
         let path = config_path();
-        let tmp = path.with_extension("json.tmp");
-        write_file(&tmp, serde_json::to_string_pretty(self)?)?;
-        rename_file(&tmp, &path).context("Konfiguration konnte nicht gespeichert werden")?;
+        if path.try_exists()? {
+            let raw = fs::read(&path)?;
+            let json: serde_json::Value = serde_json::from_slice(&raw)?;
+            if json.get("schema_version").is_some() {
+                serde_json::from_value::<Self>(json)?;
+                return Ok(());
+            }
+        }
+        Self::modify(|_| {})?;
         Ok(())
     }
 
-    /// LÃ¤dt, Ã¤ndert und speichert in einem Schritt. Ist die Datei beschÃ¤digt, wird
-    /// NICHT Ã¼berschrieben (sonst ginge die Ausschlussliste verloren) â€“ stattdessen Fehler.
+    /// Lädt, ändert und speichert in einem Schritt. Ist die Datei beschädigt, wird
+    /// NICHT überschrieben (sonst ginge die Ausschlussliste verloren) – stattdessen Fehler.
     pub fn modify(f: impl FnOnce(&mut Config)) -> Result<Config> {
+        let path = config_path();
+        let _lock = sperren(&path)?;
         let mut cfg = Self::load()?;
         f(&mut cfg);
-        cfg.save()?;
+        speichern(&path, &cfg)?;
         Ok(cfg)
     }
 
@@ -110,12 +113,98 @@ impl Config {
     }
 }
 
-/// Zuletzt gestartete Agent-Version (fÃ¼r die Meldung "wurde aktualisiert").
-pub fn last_version_path() -> PathBuf {
-    dir("LOCALAPPDATA").join("last-version.txt")
+/// Serialisiert Lesen, Ändern und Speichern zwischen GUI, Task und CLI. Windows
+/// gibt die Sperre auch bei einem Absturz frei und entfernt die temporäre Datei.
+fn sperren(path: &Path) -> Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let lock = path.with_added_extension("lock");
+    if crate::win::system::sys::link_on_path(&lock).is_some() {
+        anyhow::bail!("Verknüpfung im Sperrpfad");
+    }
+    fs::create_dir_all(path.parent().context("Ordner fehlt")?)?;
+    for _ in 0..50 {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .custom_flags(0x04000000) // FILE_FLAG_DELETE_ON_CLOSE
+            .open(&lock)
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || e.raw_os_error() == Some(32) => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            result => return Ok(result?),
+        }
+    }
+    anyhow::bail!("Datei ist belegt: {}", path.display())
 }
 
-/// Vorherige Version, wenn seitdem auf eine neuere aktualisiert wurde â€“ sonst `None`
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Zustand {
+    schema_version: Schema,
+    pub report_id: Option<String>,
+    pub pending_problem: Option<String>,
+    last_version: Option<String>,
+    last_search_unix: Option<u64>,
+    failures: BTreeMap<String, u32>,
+}
+
+fn alt(name: &str) -> Option<String> {
+    let path = super::ablage::bisher(name);
+    if crate::win::system::sys::link_on_path(&path).is_some() {
+        return None;
+    }
+    fs::read_to_string(path).ok().map(|s| s.trim().to_owned())
+}
+
+impl Zustand {
+    fn lesen(path: &Path) -> Result<Self> {
+        match fs::read(path) {
+            Ok(data) => Ok(serde_json::from_slice(&data)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
+                schema_version: Schema,
+                report_id: alt("report-id.txt"),
+                pending_problem: alt("problem.txt"),
+                last_version: alt("last-version.txt"),
+                last_search_unix: fs::metadata(super::ablage::bisher("letzte-suche"))
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs()),
+                failures: alt("failures.json")
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_default(),
+            }),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn aktuell() -> Self {
+        Self::lesen(&super::ablage::datei("state.json")).unwrap_or_default()
+    }
+
+    pub fn aendern<T>(f: impl FnOnce(&mut Self) -> T) -> Result<T> {
+        let path = super::ablage::datei("state.json");
+        let _lock = sperren(&path)?;
+        let mut status = Self::lesen(&path)?;
+        let result = f(&mut status);
+        speichern(&path, &status)?;
+        Ok(result)
+    }
+}
+
+pub fn letzte_suche() -> Option<SystemTime> {
+    UNIX_EPOCH.checked_add(Duration::from_secs(Zustand::aktuell().last_search_unix?))
+}
+
+pub fn suche_merken() {
+    let _ = Zustand::aendern(|s| {
+        s.last_search_unix = SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
+    });
+}
+
+/// Vorherige Version, wenn seitdem auf eine neuere aktualisiert wurde – sonst `None`
 /// (Erstinstallation, gleiche Version oder Downgrade).
 pub fn version_change(previous: Option<&str>, current: &str) -> Option<String> {
     let prev = previous?.trim();
@@ -125,55 +214,37 @@ pub fn version_change(previous: Option<&str>, current: &str) -> Option<String> {
 
 /// Liest die zuletzt gestartete Version, merkt sich die aktuelle und meldet einen Wechsel.
 pub fn note_running_version(current: &str) -> Option<String> {
-    let path = last_version_path();
-    let previous = fs::read_to_string(&path).ok();
-    if previous.as_deref().map(str::trim) != Some(current) {
-        let _ = write_file(&path, current);
-    }
-    version_change(previous.as_deref(), current)
-}
-
-fn failures_path() -> PathBuf {
-    dir("LOCALAPPDATA").join("failures.json")
-}
-
-/// Wie oft ist jedes Paket zuletzt hintereinander fehlgeschlagen? (Paket-ID â†’ Anzahl)
-pub fn failure_counts() -> std::collections::BTreeMap<String, u32> {
-    fs::read_to_string(failures_path())
+    Zustand::aendern(|s| version_change(s.last_version.replace(current.to_owned()).as_deref(), current))
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+        .flatten()
 }
 
-/// Ergebnis merken: Erfolg setzt den ZÃ¤hler zurÃ¼ck, Fehler erhÃ¶ht ihn. Gibt den neuen Stand zurÃ¼ck.
-/// Fehler beim Speichern werden ignoriert â€“ das ist nur ein Hinweis-ZÃ¤hler.
+pub fn failure_counts() -> BTreeMap<String, u32> {
+    Zustand::aktuell().failures
+}
+
+/// Erfolge setzen den Zähler zurück.
 pub fn record_result(id: &str, ok: bool) -> u32 {
-    let mut map = failure_counts();
-    let count = if ok {
-        map.remove(id);
-        0
-    } else {
-        let c = map.entry(id.to_string()).or_insert(0);
-        *c += 1;
-        *c
-    };
-    let path = failures_path();
-    if let Ok(text) = serde_json::to_string_pretty(&map) {
-        let tmp = path.with_extension("json.tmp");
-        if write_file(&tmp, text).is_ok() {
-            let _ = rename_file(&tmp, &path);
+    Zustand::aendern(|s| {
+        if ok {
+            s.failures.remove(id);
+            0
+        } else {
+            let n = s.failures.entry(id.to_owned()).or_default();
+            *n = n.saturating_add(1);
+            *n
         }
-    }
-    count
+    })
+    .unwrap_or(0)
 }
 
-/// Ab dieser GrÃ¶ÃŸe wird das Log nach `update-agent.log.1` verschoben (eine Generation).
+/// Ab dieser Größe wird das Log nach `update-agent.log.1` verschoben (eine Generation).
 const LOG_MAX_BYTES: u64 = 1024 * 1024;
 
 /// Schreibt eine Zeile mit Zeitstempel ins Log (Fehler beim Loggen werden ignoriert).
 pub fn log(msg: &str) {
     let path = log_path();
-    // Mit Adminrechten nie durch eine VerknÃ¼pfung hindurch (sonst Schreiben in fremde Dateien).
+    // Mit Adminrechten nie durch eine Verknüpfung hindurch (sonst Schreiben in fremde Dateien).
     if !crate::win::system::sys::safe_to_write(&path) {
         return;
     }
@@ -192,6 +263,30 @@ pub fn log(msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profil_uebernimmt_alte_einstellungen_aber_keinen_kanal() {
+        let cfg: Config = serde_json::from_str(r#"{"exclude":["Firefox"],"show_on_start":true}"#).unwrap();
+        assert!(cfg.is_excluded("firefox"));
+        assert!(cfg.show_on_start);
+        assert_eq!(serde_json::to_value(cfg).unwrap()["schema_version"], 1);
+        assert!(serde_json::from_str::<Config>(r#"{"schema_version":2}"#).is_err());
+        assert!(serde_json::from_str::<Config>(r#"{"channel":"beta"}"#).is_err());
+    }
+
+    #[test]
+    fn zustand_bleibt_von_einstellungen_getrennt() {
+        let status = Zustand {
+            last_search_unix: Some(1234),
+            pending_problem: Some("Test".to_owned()),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&status).unwrap();
+        let gelesen: Zustand = serde_json::from_str(&json).unwrap();
+        assert_eq!(gelesen.last_search_unix, Some(1234));
+        assert_eq!(gelesen.pending_problem.as_deref(), Some("Test"));
+        assert!(serde_json::from_str::<Config>(&json).is_err());
+    }
 
     #[test]
     fn detects_version_change() {

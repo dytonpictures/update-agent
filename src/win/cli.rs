@@ -291,6 +291,17 @@ pub fn main() -> ExitCode {
 
 /// Gibt `Ok(false)` zurück, wenn einzelne Updates fehlgeschlagen sind.
 fn run(cli: Cli) -> Result<bool> {
+    // Ältere OTA-Installer kennen die Ablage noch nicht. Beim nächsten ohnehin
+    // erhöhten Start nachholen, ohne eine zusätzliche UAC-Abfrage auszulösen.
+    if !matches!(cli.cmd, Some(Cmd::Uninstall { .. } | Cmd::InstallSelf { .. }))
+        && sys::running_installed()
+        && sys::is_admin()
+        && crate::win::daten::ablage::eingerichtet().is_none()
+    {
+        if let Err(e) = crate::win::daten::ablage::einrichten() {
+            log(&format!("Datenablage konnte nicht eingerichtet werden: {e:#}"));
+        }
+    }
     let Some(cmd) = cli.cmd else {
         let tray = sys::running_installed() && Config::load().is_ok_and(|c| !c.show_on_start);
         return gui::run(tray, true).map(|_| true);

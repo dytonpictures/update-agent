@@ -197,9 +197,9 @@ pub fn safe_to_write(path: &Path) -> bool {
 
 /// Liegt die laufende EXE an einem Ort, den nur Administratoren ändern können?
 pub fn exe_is_protected(exe: &Path) -> bool {
-    let pf = program_files().to_string_lossy().to_lowercase();
-    let e = exe.to_string_lossy().to_lowercase();
-    e.starts_with(&(pf + "\\"))
+    // Unter Daten liegen benutzerbeschreibbare Dateien. Nur die installierte EXE
+    // selbst darf mit erhöhten Rechten als geplante Aufgabe starten.
+    same_path(exe, &installed_exe()) && link_on_path(exe).is_none()
 }
 
 // ---------------------------------------------------------------------------

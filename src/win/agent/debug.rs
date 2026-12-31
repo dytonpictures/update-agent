@@ -4,7 +4,7 @@
 //! gebaut (sie kommen als Closure). Der Debug-Build entsteht nur in GitHub Actions als Artefakt
 //! (`.github/workflows/debug-build.yml`) und wird nie als Release oder per Selbst-Update verteilt.
 //!
-//! Protokoll: `%LOCALAPPDATA%\update-agent\update-agent-debug.log` (ab 5 MB nach `.log.1`) und die
+//! Protokoll: `Daten\<SID>\update-agent-debug.log` (ab 5 MB nach `.log.1`) und die
 //! letzten Zeilen im Speicher für das Diagnose-Fenster (F12).
 
 use std::collections::VecDeque;

@@ -254,10 +254,42 @@ Der Task heißt `UpdateAgent` und läuft, **während du angemeldet bist** (winge
 
 ## Konfiguration
 
-Datei: `%APPDATA%\update-agent\config.json` – wird bei Bedarf automatisch angelegt.
+Unter **Einstellungen → Info** öffnest du die tatsächlich verwendeten Ordner. Der installierte Agent speichert unter `C:\Program Files\UpdateAgent`. Die Kanalwahl gilt für den ganzen Rechner und erfordert Administratorrechte. Jedes Windows-Konto hat einen eigenen Datenordner. Die SID ist die eindeutige Windows-Kennung dieses Kontos.
+
+| Pfad im Installationsordner | Inhalt |
+|---|---|
+| `system.json` | Geschützte Kanalwahl für alle Benutzer |
+| `Daten\<SID>\config.json` | Persönliche Einstellungen, Ausschlüsse und Suchregeln |
+| `Daten\<SID>\state.json` | Letzte Suche, zuletzt gestartete Version, Fehlerzähler, offener Fehler und Berichtskennung |
+| `Daten\<SID>\app.ron` | Fensterposition und Ansicht der Oberfläche |
+| `Daten\<SID>\update-agent.log` | Protokoll und bei Bedarf die vorherige Ausgabe mit Endung `.1` |
+
+Bei der Installation richtet der Agent die Datenordner für vorhandene Konten ein. Bei einem Update durch einen alten Installer oder einem neuen Konto holt er das beim nächsten Start mit Administratorrechten nach. Solange kein Datenordner eingerichtet ist, verwendet der Agent wie die portable Version die bisherigen Pfade unter `%APPDATA%\update-agent` und `%LOCALAPPDATA%\update-agent`. Alte Profildateien bleiben bei der Übernahme als Sicherung erhalten. Temporäre Downloads für Selbst-Updates bleiben bis zur Prüfung in einem separaten temporären Ordner.
+
+Die Systemdatei enthält zum Beispiel
 
 ```json
 {
+  "schema_version": 1,
+  "channel": "stable"
+}
+```
+
+Gültig sind `stable`, `beta` und `early-access`. Ohne Systemdatei liest der Agent die bisherige `kanal.txt`. Beim Speichern übernimmt er den Kanal in JSON und entfernt die alte Kanaldatei. Eine beschädigte oder unbekannte Systemkonfiguration schaltet keine Vorabversionen frei.
+
+Beispiel für `config.json` mit einem täglichen Suchfenster von 08:00 bis 18:00 Uhr
+
+```json
+{
+  "schema_version": 1,
+  "show_on_start": false,
+  "suche": {
+    "aktiv": true,
+    "intervall_minuten": 360,
+    "akku": false,
+    "von": 480,
+    "bis": 1080
+  },
   "exclude": ["Mozilla.Firefox", "python"],
   "disable_chocolatey": false
 }
@@ -265,6 +297,9 @@ Datei: `%APPDATA%\update-agent\config.json` – wird bei Bedarf automatisch ange
 
 | Schlüssel | Bedeutung |
 |---|---|
+| `schema_version` | Aktuell 1. Ältere persönliche Einstellungen ohne diese Angabe werden übernommen. |
+| `show_on_start` | `true` öffnet beim Start das Fenster. Standard ist der Infobereich. |
+| `suche` | Abstand von 15 bis 1440 Minuten. `von` und `bis` sind Minuten seit Mitternacht von 0 bis 1439. Gleiche Werte erlauben den ganzen Tag. `akku` erlaubt die Suche im Akkubetrieb. |
 | `exclude` | winget-IDs bzw. Chocolatey-Paketnamen, die nie aktualisiert werden (Groß-/Kleinschreibung egal). |
 | `disable_chocolatey` | `true` = Chocolatey ignorieren, auch wenn es installiert ist. |
 | `disable_office` | `true` = Microsoft 365/Office nicht prüfen. |
@@ -283,12 +318,12 @@ Nach einem Absturz, einer fehlgeschlagenen Suche oder fehlgeschlagenen Updates z
 „Es ist ein Fehler passiert“ mit **Fehler melden …** und **Nicht melden**. Ohne Klick geht nichts raus.
 
 Jeder Bericht trägt eine **anonyme Kennung** (`ua-` + 32 Zufallszeichen in
-`%LOCALAPPDATA%\update-agent\report-id.txt`). Sie entsteht nicht aus Benutzer, PC oder Hardware und zeigt nur,
+`state.json`). Sie entsteht nicht aus Benutzer, PC oder Hardware und zeigt nur,
 welche Berichte vom selben PC kommen; *Zurücksetzen* erzeugt eine neue.
 
 ## Log
 
-Datei: `%LOCALAPPDATA%\update-agent\update-agent.log`
+Datei: `C:\Program Files\UpdateAgent\Daten\<SID>\update-agent.log`
 
 ```
 [2026-12-10 03:00:04] Update gestartet (apps=true, windows=true)
@@ -356,8 +391,8 @@ aktualisiert sich der Agent danach selbst und wählt dabei das Paket für den ei
 (siehe unten, „Neue Versionen des Agenten“).
 
 ```bash
-sha256sum -c update-agent_0.4.11_amd64.deb.sha256   # auf ARM: ..._arm64.deb.sha256
-sudo apt install ./update-agent_0.4.11_amd64.deb    # auf ARM: ..._arm64.deb
+sha256sum -c update-agent_0.4.12_amd64.deb.sha256   # auf ARM: ..._arm64.deb.sha256
+sudo apt install ./update-agent_0.4.12_amd64.deb    # auf ARM: ..._arm64.deb
 ```
 
 Danach steht **Update-Agent** im Startmenü (Anwendungen). Ab der nächsten Anmeldung startet das Symbol im
@@ -393,7 +428,7 @@ unter *Allgemein → Update-Agent automatisch aktualisieren* (fragt nach dem Pas
 `sudo update-agent agent-auto-update off`. Unter *Allgemein* wählst du Stabil, Beta oder Early Access. Installiert wird nur, was mit dem
 eingebauten Schlüssel signiert ist (`manifest-linux.json`), neuer ist und Größe und SHA256 aus dem Manifest
 hat. Der Teil mit Rootrechten lädt und prüft alles selbst. Fenster und Symbol starten danach von selbst
-mit der neuen Version neu. Die Kanalwahl steht in `/etc/update-agent/kanal.txt`.
+mit der neuen Version neu. Die Kanalwahl steht in `/etc/update-agent/system.json`.
 
 **Rootrechte:** Gesucht wird ohne Rootrechte. Zum Installieren startet sich der Agent über `pkexec` neu,
 das nach dem Passwort fragt (wie die UAC-Abfrage unter Windows). Ohne `pkexec` geht `sudo update-agent update`.
@@ -434,7 +469,7 @@ Smart App Control blockiert auch lokale Rust-Builds (Cargo erzeugt und startet u
 
 **Debug-Build zum Ausprobieren:** Über *Actions → Debug-Build → Run workflow* entsteht eine Debug-Fassung (`.github/workflows/debug-build.yml`). Download unter dem
 Lauf → *Artifacts* → `update-agent-debug`. Sie schreibt ein ausführliches Protokoll
-(`%LOCALAPPDATA%\update-agent\update-agent-debug.log`: jeder gestartete Prozess mit Argumenten, Dauer,
+(`Daten\<SID>\update-agent-debug.log`: jeder gestartete Prozess mit Argumenten, Dauer,
 Exit-Code und Ausgabe, PowerShell-Skripte, Aufgaben, Tray-Aktionen), zeigt mit **F12** ein Diagnose-Fenster
 (Bilder pro Sekunde, Zustand, letzte Protokollzeilen) und bringt Debug-Symbole (`.pdb`) für WinDbg oder
 Visual Studio mit. `update-agent-debug.exe --version` zeigt `…+debug`. Dieser Build wird **nie** als
@@ -462,7 +497,8 @@ src/
 │   ├── quelle.rs     Schnittstelle jeder Quelle (suchen, installieren)
 │   ├── ablauf.rs     Gemeinsamer Ablauf: alle Quellen suchen, Auswahl installieren, Bericht
 │   ├── ausschluss.rs Ausschlüsse; bearbeitbare Liste mit Mehrfachauswahl und Rückgängig
-│   ├── kanal.rs      Update-Kanal (Stabil, Beta, Early Access) und Kanal-Datei
+│   ├── kanal.rs      Update-Kanal (Stabil, Beta, Early Access)
+│   ├── konfig.rs     Versionierte Systemkonfiguration und atomare JSON-Speicherung
 │   ├── suche.rs      Regeln und Zeitfenster für die Hintergrundsuche
 │   ├── ansicht.rs    Gemeinsame Navigation und Suchstatus
 │   └── rollback.rs   Rückweg nach einem fehlerhaften Agent-Update (Entscheidung, Sperrliste)
@@ -487,7 +523,8 @@ src/
 │   │   ├── elevated.rs   Admin-Teil der Oberfläche (eine UAC-Abfrage für Chocolatey/Windows Update)
 │   │   ├── report.rs     Fehlerberichte: anonyme Kennung, Platzhalter für Persönliches, vorausgefülltes GitHub-Issue
 │   │   └── debug.rs      Nur im Debug-Build (`--features debug-tools`): ausführliches Protokoll, Diagnose-Fenster (F12)
-│   ├── daten/store.rs    Konfiguration (atomar) und Log (mit Rotation)
+│   ├── daten/ablage.rs   Datenpfade, private Ordner und Übernahme alter Dateien
+│   ├── daten/store.rs    Einstellungen, Zustand und Log mit Rotation
 │   └── fenster/
 │       ├── gui.rs        Oberfläche (egui/eframe): Zustand, Aufgaben, Einzelinstanz
 │       ├── gui/pages.rs  Navigation (Baum) und Seiten, Installations-Dialog
