@@ -335,6 +335,7 @@ fn agent_pruefen(s: &State, ctx: &egui::Context) {
     g.agent_fehler = matches!(ergebnis, selfupdate::Check::Failed(_));
     g.agent_status = match &ergebnis {
         selfupdate::Check::UpToDate => Some("Der Agent ist aktuell.".into()),
+        selfupdate::Check::OhneManifest => Some(selfupdate::OHNE_MANIFEST.into()),
         selfupdate::Check::NotConfigured => Some("Selbst-Update ist in diesem Build nicht eingerichtet.".into()),
         _ => None,
     };

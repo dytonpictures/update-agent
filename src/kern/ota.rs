@@ -567,6 +567,28 @@ struct Asset {
     name: String,
 }
 
+/// Nur für den Hinweis zum alten Stable-Kanal. Die unsignierte API darf
+/// niemals ein Paket freigeben oder eine ungültige Signatur ersetzen.
+#[cfg(target_os = "linux")]
+pub fn ohne_linux_manifest() -> bool {
+    let url = format!("https://api.github.com/repos/{RELEASES_REPO}/releases/latest");
+    fetch(&url, SMALL_MAX).is_ok_and(|json| altes_release(&json))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn altes_release(json: &[u8]) -> bool {
+    let Ok(r) = serde_json::from_slice::<ApiRelease>(json) else {
+        return false;
+    };
+    !r.draft
+        && r.tag_name.strip_prefix('v').is_some_and(release_version)
+        && r.assets.iter().any(|a| a.name == Platform::Windows.manifest_name())
+        && !r
+            .assets
+            .iter()
+            .any(|a| matches!(a.name.as_str(), "manifest-linux.json" | "manifest-linux.sig"))
+}
+
 fn release_version(v: &str) -> bool {
     v.len() <= 32
         && v.split('.').count() == 3
@@ -653,6 +675,16 @@ pub fn check_file(path: &Path, entry: &FileEntry) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fehlendes_linux_manifest_und_unvollstaendige_signatur_unterscheiden() {
+        let alt = br#"{"tag_name":"v0.4.8","assets":[{"name":"manifest.json"}]}"#;
+        assert!(altes_release(alt));
+        for datei in ["manifest-linux.json", "manifest-linux.sig"] {
+            let teil = serde_json::json!({"tag_name":"v0.5.0","assets":[{"name":"manifest.json"},{"name":datei}]});
+            assert!(!altes_release(&serde_json::to_vec(&teil).unwrap()));
+        }
+        assert!(!altes_release(b"{}"));
+    }
     #[test]
     fn newest_version_includes_prereleases_but_not_drafts() {
         let assets = serde_json::json!([{"name":"manifest.json"},{"name":"manifest.sig"}]);

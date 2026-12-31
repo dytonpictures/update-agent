@@ -32,7 +32,6 @@ pub fn available(path: &str) -> bool {
 
 extern "C" {
     fn geteuid() -> u32;
-    fn flock(fd: i32, operation: i32) -> i32;
 }
 
 /// Läuft der Prozess als root?
@@ -263,15 +262,20 @@ pub fn runtime_dir() -> Option<PathBuf> {
 
 /// Sperre über `flock` – frei, sobald der Prozess endet (auch bei Absturz). Hält, solange der Wert lebt.
 pub struct Lock {
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Zwischen fork und exec kann ein Kind noch denselben Dateideskriptor
+        // halten. Dann genügt es nicht, nur unsere Kopie zu schließen.
+        let _ = self.file.unlock();
+    }
 }
 
 impl Lock {
     /// Sperre `name` belegen, ohne zu warten. `None`, wenn ein anderer Prozess sie hält.
     pub fn try_acquire(name: &str) -> Option<Lock> {
-        use std::os::fd::AsRawFd;
-        const LOCK_EX: i32 = 2;
-        const LOCK_NB: i32 = 4;
         let path = runtime_dir()?.join(name);
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -279,7 +283,8 @@ impl Lock {
             .write(true)
             .open(path)
             .ok()?;
-        (unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0).then_some(Lock { _file: file })
+        file.try_lock().ok()?;
+        Some(Lock { file })
     }
 
     /// Hält gerade ein anderer Prozess die Sperre?
@@ -461,8 +466,10 @@ mod tests {
         let first = Lock::try_acquire(&name).expect("erste Sperre");
         // flock gilt pro geöffneter Datei: ein zweites Öffnen im selben Prozess bekommt sie nicht.
         assert!(Lock::is_held(&name));
+        let kopie = first.file.try_clone().unwrap();
         drop(first);
         assert!(!Lock::is_held(&name));
+        drop(kopie);
         if let Some(dir) = runtime_dir() {
             let _ = std::fs::remove_file(dir.join(name));
         }

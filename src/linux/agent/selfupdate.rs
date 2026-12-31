@@ -25,6 +25,8 @@ const EXE: &str = "/usr/bin/update-agent";
 const SYSTEM_DIR: &str = "/etc/update-agent";
 const CACHE_DIR: &str = "/var/cache/update-agent";
 
+pub const OHNE_MANIFEST: &str = "Im Kanal Stabil gibt es für die aktuelle Freigabe noch kein signiertes Linux-Manifest. Der Agent bleibt bei der installierten Version.";
+
 /// Ergebnis der Suche nach einer neuen Version des Agenten.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
@@ -33,6 +35,7 @@ pub enum Check {
     Available(String),
     /// Dieser Build hat keinen öffentlichen Schlüssel – Agent-Updates sind aus.
     NotConfigured,
+    OhneManifest,
     Failed(String),
 }
 
@@ -60,7 +63,8 @@ pub fn check() -> Check {
         Ok(liste) => liste,
         Err(e) => return Check::Failed(format!("{e:#}")),
     };
-    match ota::latest_for_platform(Platform::Linux, channel()) {
+    let kanal = channel();
+    match ota::latest_for_platform(Platform::Linux, kanal) {
         Ok(m)
             if is_newer(&m.version, crate::VERSION)
                 && m.freigegeben()
@@ -69,6 +73,9 @@ pub fn check() -> Check {
             Check::Available(m.version)
         }
         Ok(_) => Check::UpToDate,
+        Err(e) if kanal == Kanal::Stabil && e.to_string().contains("404") && ota::ohne_linux_manifest() => {
+            Check::OhneManifest
+        }
         Err(e) => Check::Failed(format!("{e:#}")),
     }
 }

@@ -685,6 +685,7 @@ fn self_update(check_only: bool) -> Result<bool> {
     }
     match selfupdate::check() {
         selfupdate::Check::UpToDate => println!("Der Update-Agent ist aktuell ({}).", crate::VERSION),
+        selfupdate::Check::OhneManifest => println!("{}", selfupdate::OHNE_MANIFEST),
         selfupdate::Check::NotConfigured => println!("{}", crate::kern::ota::NOT_CONFIGURED),
         selfupdate::Check::Failed(e) => bail!("Suche nach einer neuen Version fehlgeschlagen: {e}"),
         selfupdate::Check::Available(v) => {
