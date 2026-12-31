@@ -1,6 +1,6 @@
 [package]
 name = "update-agent"
-version = "0.4.11"
+version = "0.4.12"
 edition = "2021"
 publish = false
 description = "Einfacher Update-Agent für Windows- und Programm-Updates"
@@ -28,6 +28,7 @@ sha2 = "0.11"
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 getrandom = "0.4"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Authorization"] }
 
 # Nur Linux: GTK-Hauptschleife für das Tray-Symbol (AppIndicator), dieselbe Version wie in tray-icon
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -1248,10 +1248,23 @@ impl App {
                 ui.label(sources.join(", "));
                 ui.end_row();
 
+                if sys::running_installed() {
+                    ui.label(RichText::new("System").weak());
+                    ui.horizontal(|ui| {
+                        let dir = sys::install_dir();
+                        ui.label("system.json")
+                            .on_hover_text(dir.join("system.json").display().to_string());
+                        if ui.small_button("Ordner öffnen").clicked() {
+                            open_path(&dir);
+                        }
+                    });
+                    ui.end_row();
+                }
                 ui.label(RichText::new("Konfiguration").weak());
                 ui.horizontal(|ui| {
-                    ui.label(store::config_path().display().to_string());
-                    if ui.small_button("Öffnen").clicked() {
+                    ui.label("config.json")
+                        .on_hover_text(store::config_path().display().to_string());
+                    if ui.small_button("Ordner öffnen").clicked() {
                         if let Some(dir) = store::config_path().parent() {
                             open_path(dir);
                         }
@@ -1261,7 +1274,8 @@ impl App {
 
                 ui.label(RichText::new("Log").weak());
                 ui.horizontal(|ui| {
-                    ui.label(store::log_path().display().to_string());
+                    ui.label("update-agent.log")
+                        .on_hover_text(store::log_path().display().to_string());
                     if ui.small_button("Öffnen").clicked() {
                         open_path(&store::log_path());
                     }
@@ -1603,9 +1617,9 @@ fn win_line(title: &str, kb: &str) -> String {
 mod tests {
     #[test]
     fn release_notes_are_readable() {
-        let lines = super::notes_lines("### Neu\n- **Beta:** unter *Info* `kanal.txt`\n\nText");
+        let lines = super::notes_lines("### Neu\n- **Beta:** unter *Info* `system.json`\n\nText");
         assert_eq!(lines[0], (true, "Neu".to_string()));
-        assert_eq!(lines[1], (false, "•  Beta: unter Info kanal.txt".to_string()));
+        assert_eq!(lines[1], (false, "•  Beta: unter Info system.json".to_string()));
         assert_eq!(lines[2], (false, String::new()));
         assert_eq!(lines[3], (false, "Text".to_string()));
     }

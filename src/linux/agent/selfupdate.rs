@@ -2,7 +2,7 @@
 //! signiertes Manifest (`manifest-linux.json`) aus dem öffentlichen Release, nur neuere Versionen,
 //! Größe und SHA256 aus dem Manifest. Installiert wird nur als root: Der Root-Teil lädt und prüft das
 //! Manifest selbst (nie Werte vom Aufrufer), lädt das Paket in einen Ordner, der nur root gehört,
-//! und installiert es mit apt. Der Kanal (stable/beta/early-access) steht in `/etc/update-agent/kanal.txt`
+//! und installiert es mit apt. Der Kanal (stable/beta/early-access) steht in `/etc/update-agent/system.json`
 //! („beta“ gibt mehr frei – darf darum nie aus dem Benutzerordner kommen).
 
 use crate::kern::kanal::Kanal;
@@ -15,7 +15,7 @@ use anyhow::{bail, Context, Result};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-const CHANNEL_FILE: &str = "/etc/update-agent/kanal.txt";
+const SYSTEM_DIR: &str = "/etc/update-agent";
 const CACHE_DIR: &str = "/var/cache/update-agent";
 
 /// Ergebnis der Suche nach einer neuen Version des Agenten.
@@ -31,7 +31,7 @@ pub enum Check {
 
 /// Nur die systemweite, root-eigene Datei darf zusätzliche Kanäle freischalten.
 pub fn channel() -> Kanal {
-    Kanal::aus_datei(std::fs::read_to_string(CHANNEL_FILE).ok().as_deref())
+    crate::kern::konfig::kanal(Path::new(SYSTEM_DIR))
 }
 
 pub fn set_channel(kanal: Kanal) -> Result<()> {
@@ -41,13 +41,7 @@ pub fn set_channel(kanal: Kanal) -> Result<()> {
             kanal.name()
         );
     }
-    let path = Path::new(CHANNEL_FILE);
-    std::fs::create_dir_all(path.parent().expect("hat einen Ordner"))?;
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, kanal.name())?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    crate::kern::konfig::kanal_speichern(Path::new(SYSTEM_DIR), kanal)
 }
 
 /// Gibt es eine neuere Version? (ohne Rootrechte)

@@ -1,12 +1,14 @@
 //! Update-Kanal des Agenten: welche Versionen er sich selbst installieren darf. Die Wahl liegt in einer Datei,
-//! die nur ein Admin ändern kann (Windows: `kanal.txt` im Programmordner, Linux: `/etc/update-agent/kanal.txt`).
+//! die nur ein Admin ändern kann (Windows: `system.json` im Programmordner, Linux: `/etc/update-agent/system.json`).
 //! Eine Einstellung aus dem Benutzerprofil dürfte nur einschränken; „Beta“ gibt aber mehr frei – darum nie von dort.
 
 /// Ein Update-Kanal. Weitere Kanäle kommen hier dazu; die Oberfläche zeigt die Auswahl nach `alle()`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Kanal {
     /// Nur freigegebene Versionen.
     #[default]
+    #[serde(rename = "stable")]
     Stabil,
     /// Auch Vorabversionen.
     Beta,
@@ -79,16 +81,6 @@ impl Kanal {
             .copied()
             .find(|k| k.name().eq_ignore_ascii_case(name))
     }
-
-    /// Inhalt der Kanal-Datei; `None` heißt: Datei löschen (stabil ist der Standard).
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn dateiinhalt(self) -> Option<&'static str> {
-        match self {
-            Kanal::Stabil => None,
-            Kanal::Beta => Some("beta\n"),
-            Kanal::EarlyAccess => Some("early-access\n"),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -108,15 +100,6 @@ mod tests {
         assert_eq!(Kanal::aus_datei(Some("beta")), Kanal::Beta);
         assert_eq!(Kanal::aus_datei(Some("Beta\r\n")), Kanal::Beta);
         assert_eq!(Kanal::aus_datei(Some("  BETA  ")), Kanal::Beta);
-    }
-
-    #[test]
-    fn datei_und_lesen_passen_zusammen() {
-        for k in Kanal::alle() {
-            assert_eq!(Kanal::aus_datei(k.dateiinhalt()), *k, "{}", k.name());
-        }
-        assert_eq!(Kanal::Stabil.dateiinhalt(), None);
-        assert_eq!(Kanal::Beta.dateiinhalt(), Some("beta\n"));
     }
 
     #[test]

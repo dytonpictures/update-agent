@@ -8,6 +8,18 @@ Aufbau für Nutzer (einfache Sprache, ohne Emojis – die kann das Fenster unter
 `### Neu`, `### Verbessert`, `### Behoben`, `### Geplant (noch nicht in dieser Version)`. Jeder Punkt sagt,
 was sich für dich ändert.
 
+## 0.4.12
+
+### Neu
+
+- Windows legt Einstellungen, Protokolle und den Fensterzustand im Installationsordner unter `Daten` für jedes Konto getrennt ab. Unter „Einstellungen → Info“ kannst du die Ordner öffnen.
+- Der Update-Kanal steht unter Windows und Linux in `system.json`. Deine persönlichen Einstellungen und der letzte Suchzeitpunkt bleiben davon getrennt.
+
+### Verbessert
+
+- Der Agent übernimmt die bisherigen Einstellungen. Beim Update von 0.4.11 richtet er die neuen Windows-Ordner beim nächsten Start mit Administratorrechten ein. Bis dahin verwendet er die bisherigen Ordner.
+- Eine beschädigte Systemkonfiguration gibt keine Vorabversionen frei. Beim Deinstallieren bleiben persönliche Daten standardmäßig erhalten.
+
 ## 0.4.11
 
 ### Neu

@@ -8,6 +8,7 @@ pub mod ausschluss;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod icon;
 pub mod kanal;
+pub mod konfig;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod ota;
 // Entscheidungen für den Rückweg nach einem Update; die Systeme binden sie mit Ticket 17 an.

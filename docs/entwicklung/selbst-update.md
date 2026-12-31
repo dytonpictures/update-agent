@@ -16,9 +16,9 @@ Code: `win/agent/selfupdate.rs`, `kern/ota.rs`, `linux/agent/selfupdate.rs`. Que
 
 Wege:
 1. **Geplanter Task** (`update --quiet`, Admin, installierte Kopie) lädt direkt nach `Program Files\UpdateAgent\update-agent.new.exe` und installiert ohne Rückfrage, außer `disable_agent_auto_update`.
-2. **Klick oder `self-update` ohne Admin:** Laden in einen nicht vorhersagbaren Temp-Ordner, dann startet **die installierte, geschützte Kopie** per UAC `install-verified --from …`. Sie liest den Kanal aus `kanal.txt`, prüft die Version (`selfupdate::expected_entry`), kopiert nach `update-agent.new.exe`, prüft dort Größe und SHA256 und ruft `installer::install_from` auf. Der Aufrufer hält über `--keep-pid` die `WorkLock`.
+2. **Klick oder `self-update` ohne Admin:** Laden in einen nicht vorhersagbaren Temp-Ordner, dann startet **die installierte, geschützte Kopie** per UAC `install-verified --from …`. Sie liest den Kanal aus `system.json` (vor der Migration aus `kanal.txt`), prüft die Version (`selfupdate::expected_entry`), kopiert nach `update-agent.new.exe`, prüft dort Größe und SHA256 und ruft `installer::install_from` auf. Der Aufrufer hält über `--keep-pid` die `WorkLock`.
 
-Nach einem Update durch den Task startet sich die GUI selbst neu (Tray-Timer alle 10 min und nach jeder Suche, `gui::should_restart`, nur wenn nichts läuft) und meldet „von A auf B“ über `last-version.txt`.
+Nach einem Update durch den Task startet sich die GUI selbst neu (Tray-Timer alle 10 min und nach jeder Suche, `gui::should_restart`, nur wenn nichts läuft) und meldet „von A auf B“ über `state.json → last_version`.
 
 **Kanal** wird über `update-agent channel stable|beta|early-access` mit Administratorrechten gesetzt. Stabil liest `releases/latest`. Beta berücksichtigt auch reguläre Vorabversionen, Early Access zusätzlich Tags mit `-early`. Die Auswahl erfordert Manifest und Signatur für die Plattform. Der Agent prüft die signierte Produktkennung und die numerische Version gegen den gewählten Tag.
 
@@ -28,6 +28,6 @@ Wie unter Windows, mit diesen Unterschieden:
 - Eigenes signiertes `manifest-linux.json` (Produkt `update-agent-linux`, gleicher Schlüssel). Es bleibt getrennt, weil ältere Windows-Agenten unbekannte Dateien ablehnen – nie ins Windows-Manifest packen.
 - Das Manifest nennt je ein Paket für `amd64` und `arm64` (Dateiname `update-agent_<Version>_<Architektur>.deb`). Der Agent nimmt nur das Paket seines Prozessors (`ota::linux_arch`); fehlt es, bricht das Update ab. Andere Architekturen lehnt die Prüfung des Manifests ab.
 - `install-verified` legt das Paket nach `/var/cache/update-agent/` (root, 0700) und installiert per `apt-get install <absoluter Pfad>`.
-- Kanal nur aus `/etc/update-agent/kanal.txt`.
+- Kanal aus `/etc/update-agent/system.json`. Nur wenn die Datei fehlt, wird noch die bisherige `kanal.txt` im selben Ordner gelesen.
 - Der Timer aktualisiert ohne Rückfrage, außer `disable_agent_auto_update` (nur in `/etc`, Fenster „Allgemein“ schaltet es und den Kanal per pkexec `agent-auto-update on|off` / `channel`).
 - Fenster und Tray starten neu, wenn `/proc/self/exe` „(deleted)“ meldet.

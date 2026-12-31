@@ -42,16 +42,8 @@ pub fn classify(m: ota::Manifest, current: &str) -> Check {
 
 pub use crate::kern::kanal::Kanal;
 
-/// Datei im geschützten Programmordner – nur mit Adminrechten änderbar. Eine Einstellung aus dem
-/// Benutzerprofil dürfte nur einschränken; „Beta an“ gibt aber mehr frei.
-const CHANNEL_FILE: &str = "kanal.txt";
-
 pub fn channel() -> Kanal {
-    Kanal::aus_datei(
-        std::fs::read_to_string(sys::install_dir().join(CHANNEL_FILE))
-            .ok()
-            .as_deref(),
-    )
+    crate::kern::konfig::kanal(&sys::install_dir())
 }
 
 /// Kanal speichern (nur mit Adminrechten, nur für die installierte Version).
@@ -63,15 +55,7 @@ pub fn set_channel(c: Kanal) -> Result<()> {
     if !dir.is_dir() {
         bail!("Der Update-Agent ist nicht installiert");
     }
-    let path = dir.join(CHANNEL_FILE);
-    match c.dateiinhalt() {
-        Some(inhalt) => std::fs::write(&path, inhalt).context("Kanal nicht gespeichert")?,
-        None => match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).context("Kanal nicht gespeichert"),
-            _ => {}
-        },
-    }
-    Ok(())
+    crate::kern::konfig::kanal_speichern(&dir, c)
 }
 
 /// Gibt es eine neuere Agent-Version (im eingestellten Kanal)?
