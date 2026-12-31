@@ -3,7 +3,7 @@
 //! Der Bericht enthält Version, Windows-Version, Architektur, eine anonyme Kennung, fehlgeschlagene
 //! Updates und die letzten Log-Zeilen. Benutzername, PC-Name und Profilpfad werden durch Platzhalter
 //! ersetzt. Der Nutzer sieht den Text vorher und kann ihn ändern; der Versand erfolgt an das feste Supabase-Projekt.
-//! Ohne Projekt bleibt der bisherige GitHub-Entwurf verfügbar.
+//! Ohne eingebautes Projekt sind die signierte Freischaltung und der GitHub-Entwurf getrennte Optionen.
 //!
 //! Die anonyme Kennung sind 16 Zufallsbytes (nicht aus Benutzer, PC oder Hardware abgeleitet). Sie
 //! zeigt nur, welche Berichte vom selben PC kommen, und gibt keinerlei Rechte frei.
@@ -269,8 +269,33 @@ fn adresse(projekt: &str) -> Option<String> {
         .then(|| format!("https://{projekt}.supabase.co/functions/v1/reports"))
 }
 
-pub fn ziel() -> Option<String> {
-    adresse(option_env!("REPORT_PROJECT_REF")?)
+#[derive(Clone)]
+pub struct Ziel(String);
+
+pub fn ziel() -> Option<Ziel> {
+    adresse(option_env!("REPORT_PROJECT_REF")?).map(Ziel)
+}
+
+fn freigabe(daten: &[u8], key: &[u8; 32]) -> Result<Ziel> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Freigabe {
+        projekt: String,
+        signatur: String,
+    }
+    let f: Freigabe = serde_json::from_slice(daten)?;
+    let url = adresse(&f.projekt).context("Projektkennung ungültig")?;
+    let text = format!("update-agent/reports/v{}/{}", env!("CARGO_PKG_VERSION"), f.projekt);
+    crate::kern::ota::signatur_pruefen(text.as_bytes(), &f.signatur, key)?;
+    Ok(Ziel(url))
+}
+
+/// Nur nach Klick. Kein Bericht und keine Kennung gehen an GitHub.
+pub fn nachladen() -> Result<Ziel> {
+    use crate::kern::ota;
+    let key = ota::public_key().context("Öffentlicher Schlüssel fehlt")?;
+    let url = ota::version_url(env!("CARGO_PKG_VERSION"), "berichte.json");
+    freigabe(&ota::fetch(&url, 1024)?, &key)
 }
 
 pub fn pruefen(text: &str) -> Result<()> {
@@ -287,12 +312,11 @@ pub fn pruefen(text: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn senden(text: String) -> Result<()> {
+pub fn senden(Ziel(url): Ziel, text: String) -> Result<()> {
     use crate::win::system::{ps, sys};
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     pruefen(&text)?;
-    let url = ziel().context("Berichtsserver nicht eingerichtet")?;
     // Keine Weiterleitung, keine curlrc, kein Bericht in der Prozessliste oder Debug-Ausgabe.
     let mut cmd = Command::new(sys::system_tool("curl.exe"));
     cmd.creation_flags(ps::CREATE_NO_WINDOW).args([
@@ -340,6 +364,21 @@ pub fn open_in_browser(body: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nur_signiertes_projekt_der_eigenen_version() {
+        use crate::kern::ota;
+        let seed = [7u8; 32];
+        let key = ota::public_from_seed(&seed);
+        let projekt = "abcdefghijklmnopqrst";
+        let text = format!("update-agent/reports/v{}/{projekt}", env!("CARGO_PKG_VERSION"));
+        let signatur = ota::sign(text.as_bytes(), &seed);
+        let json = serde_json::json!({ "projekt": projekt, "signatur":signatur }).to_string();
+        assert!(super::freigabe(json.as_bytes(), &key).is_ok());
+        assert!(super::freigabe(json.replace(projekt, "aaaaaaaaaaaaaaaaaaaa").as_bytes(), &key).is_err());
+        let signatur = ota::sign(b"update-agent/reports/v0.0.1/abcdefghijklmnopqrst", &seed);
+        let alt = serde_json::json!({ "projekt":projekt, "signatur":signatur }).to_string();
+        assert!(super::freigabe(alt.as_bytes(), &key).is_err());
+    }
     #[test]
     fn berichtsziel_und_vorschau() {
         assert!(super::adresse("abcdefghijklmnopqrst").is_some());

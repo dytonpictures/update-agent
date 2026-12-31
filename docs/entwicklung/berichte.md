@@ -8,6 +8,12 @@ Vorgesehen ist ein eigenes Supabase-Projekt `update-agent-reports` in Frankfurt 
 2. Nach `supabase login` und `gh auth login` im Repository `bash supabase/einrichten.sh <Projektkennung>` ausführen. Die CLI kann nach dem Datenbankpasswort fragen. Der Befehl spielt die Migration ein, stellt die Funktion `reports` bereit und erzeugt bei jeder Ausführung einen neuen gemeinsamen Worker-Schlüssel. Bei einem Abbruch nach der Rotation die Einrichtung erneut ausführen. Für spätere reine Funktionsupdates genügt `supabase functions deploy reports --project-ref <Projektkennung>`.
 3. Prüfen, dass der Workflow „Fehlerberichte bündeln“ auf `main` läuft. Er wird stündlich ausgelöst und lässt sich manuell starten. Der nächste Windows-Build kompiliert nur die öffentliche Variable `REPORT_PROJECT_REF` ein. Vor einem Release im Dialog prüfen, dass „Privat senden“ erscheint. Für einen Test mit echten Diensten ausschließlich synthetische Daten und eine einzelne Kennung verwenden.
 
+## Server nach dem Build für v0.5.0 aktivieren
+
+Wurde die Beta ohne Projektkennung gebaut, nach der Einrichtung den Workflow „Berichtsserver für v0.5.0 freischalten“ mit `gh workflow run berichtsziel.yml --ref v0.5.0` starten. Ein Maintainer prüft die Projektkennung und bestätigt die geschützte Umgebung `release`. Der Workflow prüft die Ablehnung einer Meldung ohne Kennung und signiert ausschließlich eine validierte Projektkennung für diese Version. Er hängt `berichte.json` einmalig an das bestehende Release an. Die Programme, OTA-Manifeste und die Kanalwahl bleiben unverändert.
+
+Unter Windows ruft „Privaten Versand prüfen“ diese Datei anhand der eingebauten Version ab. Der Agent prüft Signatur und Projektkennung vor dem Anzeigen von „Privat senden“. Die Freigabe wird nur für die laufende Sitzung gehalten. Eine fehlende oder ungültige Freigabe sendet keine Daten. Der GitHub-Entwurf bleibt eine getrennte manuelle Option.
+
 Der Worker verwendet das kurzlebige `GITHUB_TOKEN` mit `issues: write`. Das zufällige `REPORT_WORKER_TOKEN` liegt als Secret bei GitHub und in der Edge Function. Der Supabase-Service-Schlüssel bleibt in der Edge Function. Die Funktion erwartet die standardmäßig bereitgestellten Variablen `SUPABASE_URL` und `SUPABASE_SERVICE_ROLE_KEY`. Bei deaktivierten Legacy-Schlüsseln muss die serverseitige Authentifizierung vor der Inbetriebnahme angepasst werden.
 
 ## Datenfluss

@@ -1,5 +1,6 @@
 //! Kleine grafische Oberfläche (egui/eframe). Das Tray-Schnellmenü liegt in `tray.rs`.
 
+use crate::win::agent::report;
 use crate::win::daten::store::{self, Config};
 use crate::win::engine::{self, Scope};
 use crate::win::fenster::tray;
@@ -335,6 +336,8 @@ pub struct App {
     confirm_uninstall: bool,
     /// Offener Dialog „Fehler melden“ mit dem (änderbaren) Berichtstext.
     report_text: Option<String>,
+    berichtsziel: Option<report::Ziel>,
+    ziel_abfrage: Option<std::sync::mpsc::Receiver<anyhow::Result<report::Ziel>>>,
     versand: Option<std::sync::mpsc::Receiver<anyhow::Result<()>>>,
     versand_fehler: Option<String>,
     /// Anonyme Kennung für Fehlerberichte.
@@ -452,6 +455,8 @@ impl App {
             install_form: None,
             confirm_uninstall: false,
             report_text: None,
+            berichtsziel: report::ziel(),
+            ziel_abfrage: None,
             versand: None,
             versand_fehler: None,
             report_id: crate::win::agent::report::anon_id(),

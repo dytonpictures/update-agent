@@ -233,7 +233,7 @@ pub fn verify_for(platform: Platform, json: &[u8], sig: &str, key: &[u8; 32]) ->
     verify_release(platform, false, json, sig, key)
 }
 
-pub fn verify_release(platform: Platform, early: bool, json: &[u8], sig: &str, key: &[u8; 32]) -> Result<Manifest> {
+pub fn signatur_pruefen(json: &[u8], sig: &str, key: &[u8; 32]) -> Result<()> {
     let invalid = || anyhow!("Signatur ungültig");
     let sig_bytes: [u8; 64] = base64::engine::general_purpose::STANDARD
         .decode(sig.trim())
@@ -242,8 +242,11 @@ pub fn verify_release(platform: Platform, early: bool, json: &[u8], sig: &str, k
         .map_err(|_| invalid())?;
     let key = VerifyingKey::from_bytes(key).map_err(|_| invalid())?;
     key.verify(json, &Signature::from_bytes(&sig_bytes))
-        .map_err(|_| invalid())?;
+        .map_err(|_| invalid())
+}
 
+pub fn verify_release(platform: Platform, early: bool, json: &[u8], sig: &str, key: &[u8; 32]) -> Result<Manifest> {
+    signatur_pruefen(json, sig, key)?;
     let m: Manifest = serde_json::from_slice(json).context("Manifest unlesbar")?;
     if m.product != produkt(platform, early) {
         bail!("Manifest gehört nicht zum Update-Agent für dieses System");

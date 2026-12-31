@@ -284,7 +284,21 @@ impl App {
             }
         }
         let Some(text) = &mut self.report_text else { return };
-        let privat = report::ziel().is_some();
+        if let Some(rx) = &self.ziel_abfrage {
+            match rx.try_recv() {
+                Ok(Ok(ziel)) => {
+                    self.berichtsziel = Some(ziel);
+                    self.ziel_abfrage = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                _ => {
+                    self.ziel_abfrage = None;
+                    self.versand_fehler =
+                        Some("Keine gültige Freigabe gefunden. Es wurde kein Bericht gesendet.".into());
+                }
+            }
+        }
+        let privat = self.berichtsziel.is_some();
         let laeuft = self.versand.is_some();
         let (mut close, mut send) = (false, false);
         egui::Window::new("Fehler melden")
@@ -297,7 +311,20 @@ impl App {
                 if privat {
                     ui.label("Nur dieser Text wird an das Projektteam über Supabase gesendet. Ab drei Kennungen in 30 Tagen können Fehlercode, Quelle und Anzahl öffentlich auf GitHub erscheinen.");
                 } else {
-                    ui.label("GitHub öffnet einen öffentlichen Entwurf im Browser. Erst dort abschicken.");
+                    ui.label("Du kannst bei GitHub prüfen, ob der private Versand freigeschaltet ist. Dabei bleibt dein Bericht auf diesem PC.");
+                    if self.ziel_abfrage.is_some() {
+                        ui.label("Freigabe wird geprüft …");
+                    } else if ui.button("Privaten Versand prüfen").clicked() {
+                        let (tx,rx) = mpsc::channel();
+                        self.ziel_abfrage = Some(rx);
+                        self.versand_fehler = None;
+                        let ctx = ctx.clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(report::nachladen());
+                            ctx.request_repaint();
+                        });
+                    }
+                    ui.weak("Ein GitHub-Entwurf überträgt den Text an GitHub. Erst dort veröffentlichen.");
                 }
                 egui::ScrollArea::vertical().max_height((ctx.screen_rect().height()*0.43).min(360.)).show(ui, |ui| {
                     ui.add_enabled(!laeuft, egui::TextEdit::multiline(text)
@@ -307,19 +334,19 @@ impl App {
                 if let Some(e) = &problem { ui.colored_label(ORANGE,e.to_string()); }
                 if let Some(e) = &self.versand_fehler { ui.colored_label(ORANGE,e); }
                 ui.horizontal_wrapped(|ui| {
-                    let titel = if laeuft { "Wird gesendet …" } else if privat { "Privat senden" } else { "Im Browser öffnen" };
-                    send = ui.add_enabled(!laeuft && problem.is_none(), egui::Button::new(titel)).clicked();
+                    let titel = if laeuft { "Wird gesendet …" } else if privat { "Privat senden" } else { "GitHub-Entwurf öffnen" };
+                    send = ui.add_enabled(!laeuft && self.ziel_abfrage.is_none() && problem.is_none(), egui::Button::new(titel)).clicked();
                     close = ui.add_enabled(!laeuft, egui::Button::new("Abbrechen")).clicked();
                 });
             });
-        if send && privat {
+        if let (true, Some(ziel)) = (send, self.berichtsziel.clone()) {
             self.versand_fehler = None;
             let (tx, rx) = mpsc::channel();
             self.versand = Some(rx);
             let ctx = ctx.clone();
             let bericht = text.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(report::senden(bericht));
+                let _ = tx.send(report::senden(ziel, bericht));
                 ctx.request_repaint();
             });
         } else if send {
@@ -334,6 +361,7 @@ impl App {
             }
         }
         if close {
+            self.ziel_abfrage = None;
             self.report_text = None;
             self.versand_fehler = None;
         }
