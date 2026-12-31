@@ -67,6 +67,20 @@ fn wait(child: &mut std::process::Child, timeout: Duration, what: &str) -> Resul
 
 /// Programm ausführen und Ausgabe sammeln (mit Zeitlimit).
 pub fn output(program: &str, args: &[&str], timeout: Duration, what: &str) -> Result<Output> {
+    output_mit_leser(program, args, timeout, what, |mut out| {
+        let mut v = Vec::new();
+        let _ = out.read_to_end(&mut v);
+        v
+    })
+}
+
+fn output_mit_leser(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    what: &str,
+    lesen: impl FnOnce(std::process::ChildStdout) -> Vec<u8> + Send + 'static,
+) -> Result<Output> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -76,13 +90,9 @@ pub fn output(program: &str, args: &[&str], timeout: Duration, what: &str) -> Re
     let mut child = cmd
         .spawn()
         .with_context(|| format!("{what} konnte nicht gestartet werden"))?;
-    let mut out = child.stdout.take().expect("stdout ist gepiped");
+    let out = child.stdout.take().expect("stdout ist gepiped");
     let mut err = child.stderr.take().expect("stderr ist gepiped");
-    let t_out = thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = out.read_to_end(&mut v);
-        v
-    });
+    let t_out = thread::spawn(move || lesen(out));
     let t_err = thread::spawn(move || {
         let mut v = Vec::new();
         let _ = err.read_to_end(&mut v);
@@ -201,6 +211,21 @@ pub fn run_as_root_captured(args: &[String]) -> Result<Output> {
     let a = root_command(args)?;
     let a: Vec<&str> = a.iter().map(String::as_str).collect();
     output(PKEXEC, &a, ROOT_TIMEOUT, "pkexec")
+}
+
+/// Beim Selbst-Update nur die Fortschrittsmeldungen des installierten Agenten anzeigen.
+pub fn agent_mit_fortschritt(melden: impl Fn(String) + Send + 'static) -> Result<Output> {
+    use std::io::{BufRead, BufReader};
+    let args = root_command(&["install-verified".into()])?;
+    let a: Vec<_> = args.iter().map(String::as_str).collect();
+    output_mit_leser(PKEXEC, &a, ROOT_TIMEOUT, "pkexec", move |out| {
+        for line in BufReader::new(out).lines().map_while(std::result::Result::ok) {
+            if let Some(text) = line.strip_prefix("Update-Agent · ") {
+                melden(text.to_owned());
+            }
+        }
+        Vec::new()
+    })
 }
 
 /// Hat `pkexec` abgebrochen, weil das Passwort nicht eingegeben wurde (126) oder nicht berechtigt (127)?

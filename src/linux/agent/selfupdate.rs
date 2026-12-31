@@ -171,6 +171,10 @@ fn wiederherstellen(dir: &Path, sicherung: &Sicherung, datei: &FileEntry) -> Res
 /// Als root: neueste Version laden, prüfen und installieren. `Ok(None)`: schon aktuell.
 /// Lädt und prüft das signierte Manifest selbst – nimmt nichts vom Aufrufer.
 pub fn install_as_root() -> Result<Option<String>> {
+    mit_fortschritt(|_| {})
+}
+
+pub fn mit_fortschritt(melden: impl FnMut(ota::Fortschritt)) -> Result<Option<String>> {
     if !proc::is_root() {
         bail!("Dieser Teil braucht Rootrechte");
     }
@@ -194,7 +198,7 @@ pub fn install_as_root() -> Result<Option<String>> {
     let vorher = ota::file_sha256(&exe)?;
     let paket = gesichertes_paket(&dir, &vorher);
     let file = dir.join(&entry.file);
-    let result = ota::paket_laden(&m, &entry, &file, |_| {}).and_then(|()| {
+    let result = ota::paket_laden(&m, &entry, &file, melden).and_then(|()| {
         if replaced_on_disk() || !start_ok(crate::VERSION) {
             bail!("Die bisherige Version hat sich geändert oder startet nicht.");
         }

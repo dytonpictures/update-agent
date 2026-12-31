@@ -757,7 +757,18 @@ fn run(cli: Cli) -> Result<bool> {
             Ok(true)
         }
         Cmd::InstallVerified => {
-            match selfupdate::install_as_root()? {
+            match selfupdate::mit_fortschritt(|f| {
+                let prozent = f.geladen.saturating_mul(100) / f.gesamt.max(1);
+                if f.geladen == f.gesamt {
+                    println!("Update-Agent · Prüfe und installiere Paket …");
+                } else {
+                    println!(
+                        "Update-Agent · Download {prozent} % · {} KiB/s · Versuch {}",
+                        f.bytes_pro_sekunde / 1024,
+                        f.versuch
+                    );
+                }
+            })? {
                 Some(v) => println!("Der Update-Agent wurde auf Version {v} aktualisiert."),
                 None => println!("Der Update-Agent ist schon aktuell ({}).", crate::VERSION),
             }

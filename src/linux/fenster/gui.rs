@@ -361,15 +361,24 @@ fn agent_pruefen(s: &State, ctx: &egui::Context) {
 
 /// Agent über den Root-Teil aktualisieren (polkit fragt nach dem Passwort).
 fn agent_update_job(s: &State, ctx: &egui::Context) {
-    let msg = match proc::run_as_root_captured(&["install-verified".to_string()]) {
+    let state = s.clone();
+    let fenster = ctx.clone();
+    let msg = match proc::agent_mit_fortschritt(move |text| {
+        lock(&state).busy = Some(text);
+        fenster.request_repaint();
+    }) {
         Ok(o) if proc::root_cancelled(&o.status) => {
             "Abgebrochen – der Update-Agent wurde nicht aktualisiert.".to_string()
         }
         Ok(o) if o.status.success() => {
             let mut g = lock(s);
             g.agent_update = None;
-            g.restart = true;
-            "Der Update-Agent wurde aktualisiert und startet gleich neu.".to_string()
+            g.restart = selfupdate::replaced_on_disk();
+            if g.restart {
+                "Der Update-Agent wurde aktualisiert und startet gleich neu.".to_string()
+            } else {
+                "Keine neue Version zur Installation verfügbar.".to_string()
+            }
         }
         Ok(o) => {
             let err = String::from_utf8_lossy(&o.stderr);
