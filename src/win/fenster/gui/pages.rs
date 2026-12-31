@@ -462,7 +462,7 @@ impl App {
         // Volle Breite, Text linksbündig (wie in einem Baum/Explorer).
         let clicked = ui
             .with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                ui.add(egui::SelectableLabel::new(selected, text))
+                ui.add(egui::Button::selectable(selected, text))
             })
             .inner
             .clicked();

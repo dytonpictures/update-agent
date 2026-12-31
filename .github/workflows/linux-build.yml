@@ -45,7 +45,7 @@ jobs:
         run: |
           sh packaging/linux/build-deb.sh out
           rm -rf out/pkg
-          cd out && sha256sum *.deb > SHA256SUMS-${{ matrix.arch }}
+          cd out && sha256sum -- *.deb > SHA256SUMS-${{ matrix.arch }}
 
       - name: Paket probeweise installieren
         run: |
