@@ -16,7 +16,7 @@ Code: `win/agent/selfupdate.rs`, `kern/ota.rs`, `linux/agent/selfupdate.rs`. Que
 
 Wege:
 1. **Geplanter Task** (`update --quiet`, Admin, installierte Kopie) lädt direkt nach `Program Files\UpdateAgent\update-agent.new.exe` und installiert ohne Rückfrage, außer `disable_agent_auto_update`.
-2. **Klick oder `self-update` ohne Admin:** Laden in einen nicht vorhersagbaren Temp-Ordner, dann startet **die installierte, geschützte Kopie** per UAC `install-verified --from …`. Sie liest den Kanal aus `system.json` (vor der Migration aus `kanal.txt`), prüft die Version (`selfupdate::expected_entry`), kopiert nach `update-agent.new.exe`, prüft dort Größe und SHA256 und ruft `installer::install_from` auf. Der Aufrufer hält über `--keep-pid` die `WorkLock`.
+2. **Klick oder `self-update` ohne Admin:** Laden in einen nicht vorhersagbaren Temp-Ordner, dann startet **die installierte, geschützte Kopie** per UAC `install-verified --from …`. Sie liest den Kanal aus `system.json` (vor der Migration aus `kanal.txt`), prüft die Version (`selfupdate::expected_entry`), kopiert nach `update-agent.new.exe`, prüft dort Größe und SHA256 und tauscht die EXE im Programmordner aus. Der Aufrufer hält über `--keep-pid` die `WorkLock`.
 
 Nach einem Update durch den Task startet sich die GUI selbst neu (Tray-Timer alle 10 min und nach jeder Suche, `gui::should_restart`, nur wenn nichts läuft) und meldet „von A auf B“ über `state.json → last_version`.
 
@@ -31,3 +31,11 @@ Wie unter Windows, mit diesen Unterschieden:
 - Kanal aus `/etc/update-agent/system.json`. Nur wenn die Datei fehlt, wird noch die bisherige `kanal.txt` im selben Ordner gelesen.
 - Der Timer aktualisiert ohne Rückfrage, außer `disable_agent_auto_update` (nur in `/etc`, Fenster „Allgemein“ schaltet es und den Kanal per pkexec `agent-auto-update on|off` / `channel`).
 - Fenster und Tray starten neu, wenn `/proc/self/exe` „(deleted)“ meldet.
+
+## Verteilung und Rückweg ab 0.5.0
+
+Die Workflow-Variable `OTA_ROLLOUT` gibt den Anteil von 0 bis 100 für beide signierten Manifeste vor. Ohne Variable gilt 100. Die Zuordnung erfolgt lokal aus Gerätekennung und Tag. Eine Änderung der Variable beeinflusst nur neu erzeugte Manifeste. Ältere Clients unterstützen diese Steuerung noch nicht. Sie ist kein Zugriffsschutz.
+
+Ein Download hat bis zu drei Versuche innerhalb desselben Zeitlimits. Nur der zweite setzt eine Teildatei aus diesem Lauf fort. Die Startprüfung kontrolliert die Ausgabe von `--version`. Sie testet weder das Fenster noch alle Paketquellen.
+
+Windows behält die vorherige EXE und ihre Prüfdaten im geschützten Programmordner. Die Rückkehr prüft beide Dateien gegen die gesicherten Hashes. Linux speichert nach erfolgreicher Installation `letztes.deb` und `letztes.json` im geschützten Cache. Ohne passende Sicherung ist kein automatischer Rückweg möglich. Zurückgenommene Versionen stehen in `gesperrte-versionen.json` neben der Systemkonfiguration.

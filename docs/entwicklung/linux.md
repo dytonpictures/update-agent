@@ -15,3 +15,7 @@
 ## Bauen und Testen
 
 `cargo clippy` und `cargo test` laufen lokal und brauchen `libgtk-3-dev libxdo-dev libayatana-appindicator3-dev`. In CI prüft der Job „Linux“; `linux-build.yml` baut das `.deb`-Artefakt.
+
+## Oberfläche und Automatisierung ab 0.5.0
+
+`fenster/system.rs` liest den systemd-Timer und installierte dpkg-Pakete im Hintergrund. Dashboard, Versionsverlauf, Suchfenster und Protokollfilter liegen in `kern`. Die Warteschlange zeigt die Auswahl der aktuellen Sitzung. Für Installationen gelten weiterhin die systemweiten Regeln des Timers.

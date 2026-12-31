@@ -64,7 +64,7 @@ fn protected_exe() -> Result<PathBuf> {
 /// Ohne Adminrechte: der App-Alias im lokalen App-Ordner des Benutzers (Pfad über die Windows-API,
 /// nicht über PATH). MIT Adminrechten nie von dort – den Alias kann jedes Programm des Benutzers
 /// austauschen, und der automatische Lauf würde es dann mit Adminrechten starten.
-fn exe() -> Result<PathBuf> {
+pub(crate) fn exe() -> Result<PathBuf> {
     if sys::is_admin() {
         return protected_exe();
     }
@@ -156,8 +156,11 @@ pub fn list_upgrades() -> Result<Vec<Upgrade>> {
 }
 
 /// Aktualisiert ein Paket still. `quiet` unterdrückt die Ausgabe (Oberfläche).
-pub fn upgrade(id: &str, quiet: bool) -> Result<Installed> {
+pub fn upgrade(id: &str, quiet: bool, version: Option<&str>) -> Result<Installed> {
     let mut args = vec!["upgrade", "--id", id];
+    if let Some(v) = version {
+        args.extend(["--version", v]);
+    }
     args.extend(UPGRADE_ARGS);
     install_run(&args, quiet)
 }

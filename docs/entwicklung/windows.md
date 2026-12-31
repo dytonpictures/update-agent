@@ -36,3 +36,7 @@ Selbst-Update: `selbst-update.md`.
 **Benachrichtigungen (`notify.rs`):** Toasts über PowerShell mit eigener App-ID (`HKCU\Software\Classes\AppUserModelId\UpdateAgent`, Absender „Update-Agent“ mit Symbol).
 
 **Debug-Build (`debug.rs`, Feature `debug-tools`):** nur über `.github/workflows/debug-build.yml` (manuell, Artefakt, nie Release): ausführliches Protokoll `update-agent-debug.log`, Diagnosefenster mit F12, Version mit „+debug“. Hooks über `debug::trace(|| …)` kosten im normalen Build nichts.
+
+## Oberfläche und Automatisierung ab 0.5.0
+
+`engine.rs` bündelt die Quellenwahl und die Paketaufträge für Kommandozeile, Tray und Fenster. `regeln.rs` prüft die Bedingungen bei `update --quiet`. Versionssperren gelten auch für gezielte Installationen. Die Aufgabenplanung liefert über `zeitplan.ps1` die lokalen Ausführungszeiten. Benutzerdefinierte Trigger werden nicht als normale Uhrzeiten übernommen. Die Warteschlange zeigt die Auswahl der aktuellen Sitzung.

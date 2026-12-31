@@ -155,25 +155,18 @@ pub fn run(choco_specs: &[String], windows: &WinChoice, result: &Path) -> Result
 
     if !choco_specs.is_empty() {
         let exe = choco::exe();
-        let outdated: Vec<String> = match &exe {
-            Some(e) => choco::list_upgrades(e)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|u| u.id)
-                .collect(),
-            None => Vec::new(),
-        };
+        let outdated = exe
+            .as_deref()
+            .and_then(|e| choco::list_upgrades(e).ok())
+            .unwrap_or_default();
         for spec in choco_specs {
             let (id, version) = split_spec(spec);
-            let result = match &exe {
-                None => Err(anyhow!("Chocolatey nicht gefunden")),
-                Some(_) if !outdated.iter().any(|o| o.eq_ignore_ascii_case(id)) => Err(anyhow!(
+            let result = match outdated.iter().find(|u| u.id.eq_ignore_ascii_case(id)) {
+                Some(up) => crate::win::engine::ausfuehren(up, version, true),
+                None if exe.is_none() => Err(anyhow!("Chocolatey nicht gefunden")),
+                None => Err(anyhow!(
                     "Paket ist nicht (mehr) in der Liste veralteter Chocolatey-Pakete"
                 )),
-                Some(e) => match version {
-                    Some(v) => choco::install_version(e, id, v, true),
-                    None => choco::upgrade(e, id, true),
-                },
             };
             let item = ItemResult::new(id, result);
             report.items.push(item);

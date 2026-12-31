@@ -795,6 +795,11 @@ pub fn local_now() -> LocalTime {
 pub const BUSY_ELSEWHERE: &str =
     "Es läuft schon eine Installation (anderes Fenster, Kommandozeile oder automatische Updates) – bitte später erneut versuchen.";
 
+pub fn akkustand() -> Option<u8> {
+    let mut st = PowerStatus::default();
+    (unsafe { GetSystemPowerStatus(&mut st) } != 0 && st.battery_life_percent <= 100).then_some(st.battery_life_percent)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

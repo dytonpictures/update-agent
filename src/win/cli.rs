@@ -7,9 +7,9 @@ use crate::win::agent::schedule;
 use crate::win::agent::selfupdate;
 use crate::win::daten::store;
 use crate::win::daten::store::{log, Config};
+use crate::win::engine::{self, package, Scope};
 use crate::win::fenster::gui;
 use crate::win::quellen::apps;
-use crate::win::quellen::office;
 use crate::win::quellen::winupdate;
 use crate::win::system::notify;
 use crate::win::system::ps;
@@ -84,7 +84,7 @@ enum Cmd {
     },
     /// Automatische Updates über die Aufgabenplanung einrichten
     Schedule {
-        /// Uhrzeit (HH:MM)
+        /// Uhrzeiten (HH:MM, mehrere mit Komma)
         #[arg(long, default_value = "03:00")]
         time: String,
         /// Nur wöchentlich an diesem Tag (MON, TUE, WED, THU, FRI, SAT, SUN)
@@ -164,6 +164,8 @@ enum Cmd {
         #[arg(long)]
         check: bool,
     },
+    /// Letzte gesicherte Agent-Version wiederherstellen (Administrator)
+    Rollback,
     /// Update-Kanal des Agenten anzeigen oder ändern: stable (Standard), beta oder early-access
     Channel {
         /// Neuer Kanal (ändern braucht Administratorrechte)
@@ -181,6 +183,8 @@ enum Cmd {
     /// Manifest für ein Release erzeugen (CI)
     #[command(hide = true)]
     MakeManifest {
+        #[arg(long, default_value_t = 100)]
+        rollout: u8,
         /// Architektur=Pfad, z. B. x64=target/release/update-agent.exe (mehrfach)
         #[arg(long, required_unless_present = "deb", conflicts_with = "deb")]
         exe: Vec<String>,
@@ -239,25 +243,6 @@ enum Cmd {
     },
 }
 
-#[derive(clap::Args, Clone, Copy)]
-struct Scope {
-    /// Nur Programme (winget und – falls installiert – Chocolatey)
-    #[arg(long, conflicts_with = "windows")]
-    apps: bool,
-    /// Nur Windows Update
-    #[arg(long)]
-    windows: bool,
-}
-
-impl Scope {
-    fn apps(self) -> bool {
-        self.apps || !self.windows
-    }
-    fn windows(self) -> bool {
-        self.windows || !self.apps
-    }
-}
-
 #[derive(Subcommand)]
 enum ExcludeCmd {
     /// winget-ID ausschließen (z. B. Mozilla.Firefox)
@@ -311,6 +296,12 @@ fn run(cli: Cli) -> Result<bool> {
             let hidden = tray && !Config::load().is_ok_and(|c| c.show_on_start);
             gui::run(hidden, !hidden).map(|_| true)
         }
+        Cmd::Rollback => {
+            let _lock = sys::WorkLock::try_acquire().context(sys::BUSY_ELSEWHERE)?;
+            let v = selfupdate::rollback()?;
+            println!("Wiederhergestellt: {v}. Agent neu starten.");
+            Ok(true)
+        }
         Cmd::Check { scope } => check(scope),
         Cmd::Update {
             scope,
@@ -326,10 +317,11 @@ fn run(cli: Cli) -> Result<bool> {
         }
         Cmd::Install { id, version, choco } => {
             let _lock = sys::WorkLock::try_acquire().context(sys::BUSY_ELSEWHERE)?;
+            engine::pruefe_id(&id)?;
             let up = package(&id, choco);
             println!(">> Installiere {id} {version} über {} ...", up.source.label());
             let line = format!("[{}] {id} -> {version} (gezielt)", up.source.label());
-            match apps::install_version(&up, &version, false) {
+            match engine::ausfuehren(&up, Some(&version), false) {
                 Ok(done) => {
                     let reboot = done == apps::Installed::RebootRequired;
                     log(&format!(
@@ -351,6 +343,7 @@ fn run(cli: Cli) -> Result<bool> {
             }
         }
         Cmd::Versions { id, choco } => {
+            engine::pruefe_id(&id)?;
             let vs = apps::list_versions(&package(&id, choco))?;
             if vs.is_empty() {
                 println!("Keine Versionen gefunden – stimmt die ID? (winget: exakte ID wie 'Mozilla.Firefox')");
@@ -373,7 +366,7 @@ fn run(cli: Cli) -> Result<bool> {
             } else if show {
                 print!("{}", schedule::show()?);
             } else {
-                validate_time(&time)?;
+                schedule::validate_times(&time)?;
                 schedule::create(&time, day.as_deref())?;
                 let when = day.map(|d| format!("jeden {d}")).unwrap_or_else(|| "täglich".into());
                 println!("Automatische Updates eingerichtet: {when} um {time}.");
@@ -412,6 +405,7 @@ fn run(cli: Cli) -> Result<bool> {
         } => uninstall(quiet, purge, keep_pid, skip_user),
         Cmd::GenSigningKey { out } => gen_signing_key(&out),
         Cmd::MakeManifest {
+            rollout,
             exe,
             deb,
             version,
@@ -430,10 +424,16 @@ fn run(cli: Cli) -> Result<bool> {
             }
             let refs: Vec<(&str, &[u8])> = files.iter().map(|(a, b)| (*a, b.as_slice())).collect();
             if linux {
-                std::fs::write(&out, ota::make_linux_manifest(&version, &refs, notes)?)?;
+                std::fs::write(
+                    &out,
+                    ota::mit_rollout(&ota::make_linux_manifest(&version, &refs, notes)?, rollout)?,
+                )?;
                 println!("Linux-Manifest geschrieben: {}", out.display());
             } else {
-                std::fs::write(&out, ota::make_manifest(&version, &refs, notes)?)?;
+                std::fs::write(
+                    &out,
+                    ota::mit_rollout(&ota::make_manifest(&version, &refs, notes)?, rollout)?,
+                )?;
                 println!("Manifest geschrieben: {}", out.display());
             }
             Ok(true)
@@ -549,7 +549,7 @@ fn check(scope: Scope) -> Result<bool> {
     let cfg = Config::load()?;
     if scope.apps() {
         println!("== Programm-Updates ==");
-        let found = apps::find(&cfg);
+        let found = scope.programme(&cfg);
         for e in &found.errors {
             eprintln!("  Fehler: {e}");
         }
@@ -559,7 +559,7 @@ fn check(scope: Scope) -> Result<bool> {
         if found.choco_available {
             println!("  (Chocolatey erkannt – Updates brauchen Administratorrechte)");
         }
-        if found.upgrades.is_empty() {
+        if found.upgrades.is_empty() && found.errors.is_empty() {
             println!("  Alles aktuell.");
         }
         for u in &found.upgrades {
@@ -583,7 +583,7 @@ fn check(scope: Scope) -> Result<bool> {
     if scope.windows() {
         println!("== Windows Update ==");
         println!("  Suche läuft (kann etwas dauern)...");
-        let ups = winupdate::search()?;
+        let ups = scope.system()?;
         if ups.is_empty() {
             println!("  Alles aktuell.");
         }
@@ -609,6 +609,12 @@ fn win_cli_line(u: &winupdate::WinUpdate) -> String {
 
 fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
     let cfg = Config::load()?;
+    if quiet {
+        if let Some(reason) = cfg.automation.pause()? {
+            log(&format!("Automatische Installation verschoben: {reason}"));
+            return Ok(true);
+        }
+    }
     let admin = ps::is_admin();
     let mut do_windows = scope.windows();
     if do_windows && !admin {
@@ -625,8 +631,13 @@ fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
     ));
 
     // --- Programme ---
+    let offen = if quiet && scope.apps() && cfg.automation.laufende {
+        engine::prozesse()?
+    } else {
+        Vec::new()
+    };
     let apps: Vec<apps::Upgrade> = if scope.apps() {
-        let found = apps::find(&cfg);
+        let found = scope.programme(&cfg);
         for e in &found.errors {
             eprintln!("Fehler: {e}");
             log(&format!("FEHLER: {e}"));
@@ -635,7 +646,14 @@ fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
         let (ok, skipped): (Vec<_>, Vec<_>) = found
             .upgrades
             .into_iter()
-            .filter(|u| !cfg.is_excluded(&u.id))
+            .filter(|u| !engine::gesperrt(&cfg, u))
+            .filter(|u| {
+                let aktiv = engine::aktiv(u, &offen);
+                if aktiv {
+                    log(&format!("{} ist geöffnet – übersprungen", u.id));
+                }
+                !aktiv
+            })
             .partition(|u| admin || !u.source.needs_admin());
         if !skipped.is_empty() {
             println!(
@@ -650,7 +668,7 @@ fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
 
     if scope.apps() {
         println!("== Programm-Updates ==");
-        if apps.is_empty() {
+        if apps.is_empty() && all_ok {
             println!("  Alles aktuell.");
         }
         for u in &apps {
@@ -670,7 +688,7 @@ fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
     if do_windows {
         println!("== Windows Update ==\n  Suche läuft...");
         // Ein Fehler hier darf die Programm-Updates nicht verhindern (geplanter Task).
-        match winupdate::search() {
+        match scope.system() {
             Ok(ups) => {
                 // Optionale Updates (Treiber, Vorschau) installiert `update` nie – nur in der Oberfläche.
                 win_count = ups.iter().filter(|u| !u.optional).count();
@@ -728,7 +746,21 @@ fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
     for u in &apps {
         println!("\n>> Aktualisiere {} ...", u.name);
         let line = format!("[{}] {} {} -> {}", u.source.label(), u.id, u.version, u.available);
-        match apps::upgrade(u, quiet) {
+        let mut outcome = engine::ausfuehren(u, None, quiet);
+        if outcome.is_err() && quiet && cfg.automation.wiederholen {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let neu = Config::load()?;
+            if !engine::gesperrt(&neu, u)
+                && neu.automation.pause()?.is_none()
+                && (!neu.automation.laufende || !engine::aktiv(u, &engine::prozesse()?))
+                && apps::find(&neu).upgrades.contains(u)
+            {
+                log(&format!("Zweiter Versuch nach erneuter Prüfung: {}", u.id));
+                outcome = engine::ausfuehren(u, None, quiet);
+            }
+        }
+        store::record_result(&u.id, outcome.is_ok());
+        match outcome {
             Ok(apps::Installed::Done) => {
                 n_ok += 1;
                 log(&format!("OK      {line}"));
@@ -750,7 +782,12 @@ fn update(scope: Scope, yes: bool, reboot: bool, quiet: bool) -> Result<bool> {
 
     if win_count > 0 {
         println!("\n>> Windows-Updates werden heruntergeladen und installiert (kann lange dauern)...");
-        match winupdate::install_all() {
+        let result = if quiet {
+            winupdate::install_geplant(cfg.automation.warte_tage)
+        } else {
+            winupdate::install_all()
+        };
+        match result {
             Ok(summary) => {
                 for r in &summary.results {
                     println!("   {}", r.line());
@@ -870,26 +907,7 @@ fn unattended_agent_update_allowed(cfg: &Config, admin: bool, quiet: bool) -> bo
 /// Laufende Agent-Prozesse (Tray) laufen weiter und starten sich später selbst neu.
 /// Gibt die installierte Version zurück; Fehler landen nur im Log.
 fn self_update_unattended() -> Option<String> {
-    let result = (|| -> Result<Option<String>> {
-        let m = ota::latest_for(selfupdate::channel())?;
-        if !selfupdate::is_newer(&m.version, installer::VERSION) {
-            return Ok(None);
-        }
-        let staged = sys::install_dir().join("update-agent.new.exe");
-        let _ = std::fs::remove_file(&staged);
-        let installed = ota::download_exe(&m, &staged).and_then(|_| {
-            let opts = installer::Options {
-                keep_pid: Some(std::process::id()),
-                skip_user: true,
-                stop_running: false,
-                ..installer::Options::current()
-            };
-            installer::install_from(&staged, &opts)
-        });
-        let _ = std::fs::remove_file(&staged);
-        installed?;
-        Ok(Some(m.version))
-    })();
+    let result = selfupdate::unattended();
     match result {
         Ok(Some(v)) => {
             println!("Update-Agent auf Version {v} aktualisiert.");
@@ -1023,29 +1041,6 @@ fn uninstall(quiet: bool, purge: bool, keep_pid: Option<u32>, skip_user: bool) -
         if purge { " (inkl. Konfiguration und Log)" } else { "" }
     );
     Ok(true)
-}
-
-/// Paket-Beschreibung für gezielte Befehle (installierte Version ist hier egal).
-fn package(id: &str, choco: bool) -> apps::Upgrade {
-    let is_office = id.eq_ignore_ascii_case("office") || id.eq_ignore_ascii_case(office::ID);
-    let source = if is_office {
-        apps::Source::Office
-    } else if choco {
-        apps::Source::Choco
-    } else {
-        apps::Source::Winget
-    };
-    apps::Upgrade {
-        name: id.to_string(),
-        id: if is_office {
-            office::ID.to_string()
-        } else {
-            id.to_string()
-        },
-        version: String::new(),
-        available: String::new(),
-        source,
-    }
 }
 
 fn confirm(question: &str) -> Result<bool> {

@@ -221,7 +221,7 @@ fn log(msg: &str) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1024 * 1024) {
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > crate::kern::verlauf::grenze(&path)) {
         let _ = std::fs::rename(&path, path.with_extension("log.1"));
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {

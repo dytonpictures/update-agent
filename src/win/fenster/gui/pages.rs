@@ -1,8 +1,11 @@
 //! Fensteraufbau: Navigationsbaum links, Seiten rechts.
+use crate::win::engine::{self, Scope};
 
+#[path = "werkzeuge.rs"]
+mod werkzeuge;
 use super::{
-    banner, draw_header, draw_row, install, load_versions, lock, open_path, search, spinner, start_job, win, App,
-    InstallForm, Page, RowActions, Shared, GREEN, ORANGE, SCHED_NO, SCHED_UNKNOWN, SCHED_YES, TITLE,
+    banner, draw_header, draw_row, install, load_versions, lock, open_path, spinner, start_job, win, App, InstallForm,
+    Page, RowActions, Shared, GREEN, ORANGE, TITLE,
 };
 use crate::win::agent::installer;
 use crate::win::agent::schedule;
@@ -28,6 +31,17 @@ const DAYS: [(&str, Option<&str>); 8] = [
 /// Was auf einer Seite angeklickt wurde und nach dem Zeichnen ausgeführt wird.
 #[derive(Default)]
 struct Actions {
+    scope: Scope,
+    ota: bool,
+    abbrechen: bool,
+    schutz: bool,
+    inventory: bool,
+    diagnose: bool,
+    versions: Option<(String, bool)>,
+    ziel: Option<(crate::win::quellen::apps::Upgrade, String)>,
+    rollback: bool,
+    purge: bool,
+
     search: bool,
     install: bool,
     elevate: bool,
@@ -145,6 +159,10 @@ impl eframe::App for App {
             self.navigation(ctx, &g);
         }
 
+        if self.page == Page::Schedule && !self.plan_offen {
+            self.refresh_schedule_status(ctx);
+        }
+        self.plan_offen = self.page == Page::Schedule;
         if self.page == Page::Updates && ctx.screen_rect().height() >= 560.0 {
             // Kompakter Verlauf unter der Update-Liste
             egui::TopBottomPanel::bottom("log")
@@ -165,8 +183,52 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().show(ctx, |ui| match self.page {
             Page::Updates => self.page_updates(ui, &mut g, busy, &mut acts),
-            Page::History => page_history(ui, &mut g),
+            Page::History => {
+                page_title(ui, "Verlauf");
+                self.verlauf.anzeigen(ui, &store::log_path(), &g.log);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("Anzeige der Sitzung leeren").clicked() {
+                        g.log.clear();
+                    }
+                    if ui.small_button("Logdatei öffnen").clicked() {
+                        open_path(&store::log_path());
+                    }
+                });
+            }
+            Page::Dashboard => {
+                egui::ScrollArea::vertical().id_salt(self.page).show(ui, |ui| {
+                    let u = crate::kern::ansicht::Uebersicht {
+                        kanal: g.kanal,
+                        zuletzt: g.last_search.as_deref(),
+                        aufgabe: g.busy.as_deref(),
+                        offen: g.pending_total(),
+                        unvollstaendig: g.suchfehler || g.agent_update_note.is_some(),
+                        regeln: &self.cfg.suche,
+                    };
+                    let n = g.apps.iter().filter(|r| r.selected && r.pending()).count() + g.win_choice().count(&g.win);
+                    acts.search |= u.dashboard(
+                        ui,
+                        &mut self.page,
+                        n,
+                        g.reboot_pending,
+                        g.agent_update.as_ref().map(|r| r.version.as_str()),
+                    );
+                    if let Some(note) = &g.problem {
+                        ui.colored_label(ORANGE, note);
+                        if ui.button("Details zu Updates").clicked() {
+                            self.page = Page::Updates;
+                        }
+                    }
+                });
+            }
+            Page::System | Page::Packages | Page::Queue | Page::Agent => {
+                egui::ScrollArea::vertical()
+                    .id_salt(self.page)
+                    .show(ui, |ui| self.werkzeuge(ui, &mut g, busy, &mut acts));
+            }
+
             Page::General => {
+                crate::kern::ansicht::design(ui);
                 egui::ScrollArea::vertical()
                     .id_salt(self.page)
                     .show(ui, |ui| self.page_general(ui, &mut g, busy, &mut acts));
@@ -310,7 +372,7 @@ impl App {
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    let valid = !form.schedule || crate::win::cli::validate_time(&form.time).is_ok();
+                    let valid = !form.schedule || schedule::validate_times(&form.time).is_ok();
                     let go = egui::Button::new(RichText::new("Installieren").strong().color(Color32::WHITE))
                         .fill(Color32::from_rgb(30, 136, 229));
                     if ui
@@ -351,11 +413,15 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.label("Entfernt Programm, Startmenü-Eintrag, Autostart und automatische Updates.");
-                ui.label(RichText::new("Konfiguration und Log bleiben erhalten.").weak());
+                ui.checkbox(&mut self.purge, "Meine Einstellungen und Protokolle dauerhaft löschen");
+                if self.purge {
+                    ui.colored_label(ORANGE, "Auch die alten Profildateien werden gelöscht.");
+                }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!busy, egui::Button::new("Deinstallieren")).clicked() {
                         acts.uninstall = true;
+                        acts.purge = self.purge;
                         self.confirm_uninstall = false;
                     }
                     if ui.button("Abbrechen").clicked() {
@@ -424,7 +490,12 @@ impl App {
                         } else {
                             "Updates".to_string()
                         };
+                        self.nav_item(ui, Page::Dashboard, "Dashboard");
                         self.nav_item(ui, Page::Updates, &updates);
+                        self.nav_item(ui, Page::Queue, "Warteschlange");
+                        self.nav_item(ui, Page::Packages, "Programme");
+                        self.nav_item(ui, Page::System, "System");
+                        self.nav_item(ui, Page::Agent, "Update-Agent");
                         self.nav_item(ui, Page::History, "Verlauf");
                     });
 
@@ -467,9 +538,6 @@ impl App {
             .inner
             .clicked();
         if clicked {
-            if page == Page::Schedule {
-                self.refresh_schedule_status(ui.ctx()); // beim Öffnen frisch abfragen
-            }
             self.page = page;
             ui.ctx().request_repaint(); // neue Seite sofort zeichnen
         }
@@ -560,6 +628,26 @@ impl App {
                 )
                 .on_hover_text("Taste F5")
                 .clicked();
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.menu_button("Nur …", |ui| {
+                    for scope in [
+                        Scope {
+                            apps: true,
+                            windows: false,
+                        },
+                        Scope {
+                            windows: true,
+                            apps: false,
+                        },
+                    ] {
+                        if ui.button(scope.titel()).clicked() {
+                            acts.scope = scope;
+                            acts.search = true;
+                            ui.close();
+                        }
+                    }
+                });
+            });
         });
 
         // Hinweise – nur, wenn sie gerade etwas bedeuten
@@ -967,25 +1055,44 @@ impl App {
     fn page_schedule(&mut self, ui: &mut egui::Ui, g: &mut Shared, busy: bool, acts: &mut Actions) {
         page_title(ui, "Automatisch installieren");
 
-        let raw = self.sched_status.load(std::sync::atomic::Ordering::SeqCst);
-        let status = raw == SCHED_YES;
-        let protected = std::env::current_exe().is_ok_and(|e| sys::exe_is_protected(&e));
-
-        section(ui, "Status", |ui| match raw {
-            SCHED_YES => {
-                ui.label(RichText::new("● Eingerichtet").color(GREEN));
+        let protected = sys::running_installed();
+        if let Some(rx) = &self.plan {
+            match rx.try_recv() {
+                Ok(value) => {
+                    self.plan = None;
+                    self.plan_vorhanden = value.as_ref().ok().map(Option::is_some);
+                    self.plan_text = match value {
+                        Ok(Some(p)) => {
+                            self.sched_time = p.zeiten.clone();
+                            self.sched_day = p.tag;
+                            p.to_string()
+                        }
+                        Ok(None) => {
+                            self.sched_time = "03:00".into();
+                            self.sched_day = None;
+                            "Nicht eingerichtet".into()
+                        }
+                        Err(e) => format!("Zeitplan nicht lesbar: {e:#}"),
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.plan = None;
+                    self.plan_text = "Abfrage abgebrochen".into();
+                }
+                Err(_) => {}
             }
-            SCHED_NO => {
-                ui.label(RichText::new("○ Nicht eingerichtet").weak());
-            }
-            _ => {
-                ui.horizontal(|ui| {
-                    spinner(ui, 12.0);
-                    ui.label(RichText::new("wird geprüft …").weak());
-                });
+        }
+        let status = self.plan_vorhanden == Some(true);
+        section(ui, "Aufgabenplanung", |ui| {
+            if self.plan.is_some() {
+                ui.label("Windows wird abgefragt …");
+            } else {
+                ui.label(&self.plan_text);
+                if ui.add_enabled(!busy, egui::Button::new("Neu einlesen")).clicked() {
+                    self.refresh_schedule_status(ui.ctx());
+                }
             }
         });
-
         if !protected {
             let mut open = false;
             banner(
@@ -1007,9 +1114,42 @@ impl App {
             ui.add_space(6.0);
         }
 
+        section(ui, "Bedingungen für automatische Installationen", |ui| {
+            let mut r = self.cfg.automation.clone();
+            ui.checkbox(&mut r.nur_netz, "Nur im Netzbetrieb");
+            ui.checkbox(&mut r.ungetaktet, "Nur bei ungetakteter Verbindung");
+            ui.checkbox(&mut r.vollbild_pause, "Bei Vollbild, Präsentation oder Spiel pausieren");
+            ui.checkbox(&mut r.laufende, "Erkannte laufende Programme überspringen");
+            ui.checkbox(
+                &mut r.wiederholen,
+                "Fehlgeschlagene Programm-Updates einmal nach erneuter Prüfung versuchen",
+            );
+            for (name, wert, max) in [
+                ("Freier Speicher (GiB)", &mut r.frei_gb, 1024u16),
+                ("Inaktivität (Minuten)", &mut r.inaktiv_min, 1440),
+                ("Wartezeit für reguläre Windows-Updates (Tage)", &mut r.warte_tage, 90),
+            ] {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(name);
+                    ui.add(egui::DragValue::new(wert).range(0..=max));
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Mindestakku (%)");
+                ui.add(egui::DragValue::new(&mut r.akku_min).range(0..=100));
+            });
+            ui.weak("0 deaktiviert die jeweilige Grenze. Windows-Sicherheitsupdates haben keine Wartezeit. Nicht erfüllte Bedingungen werden beim nächsten Termin erneut geprüft.");
+            if self.cfg.automation != r {
+                match Config::modify(|cfg| cfg.automation = r) {
+                    Ok(cfg) => self.cfg = cfg,
+                    Err(e) => g.log(format!("Regeln nicht gespeichert: {e:#}")),
+                }
+            }
+        });
         section(ui, "Zeitplan", |ui| {
-            ui.add_enabled_ui(protected && !busy, |ui| {
-                ui.horizontal(|ui| {
+            ui.add_enabled_ui(protected && !busy && self.plan_vorhanden.is_some(), |ui| {
+                ui.weak("Eine oder mehrere Uhrzeiten, z. B. 08:00,18:30");
+                ui.horizontal_wrapped(|ui| {
                     let current = DAYS
                         .iter()
                         .find(|(_, d)| *d == self.sched_day)
@@ -1022,7 +1162,7 @@ impl App {
                             }
                         });
                     ui.label("um");
-                    ui.add(egui::TextEdit::singleline(&mut self.sched_time).desired_width(50.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.sched_time).desired_width(182.0));
                     ui.label("Uhr");
                 });
                 ui.add_space(4.0);
@@ -1030,7 +1170,7 @@ impl App {
                     let label = if status { "Ändern" } else { "Einrichten" };
                     // schtasks /RL HIGHEST braucht Adminrechte – ohne sie über eine UAC-Abfrage.
                     if ui.button(label).clicked() {
-                        match crate::win::cli::validate_time(&self.sched_time) {
+                        match schedule::validate_times(&self.sched_time) {
                             Ok(()) => {
                                 acts.schedule = Some(ScheduleChange::Set {
                                     time: self.sched_time.clone(),
@@ -1058,6 +1198,47 @@ impl App {
     // ------------------------------------------------------------------
 
     fn page_exclusions(&mut self, ui: &mut egui::Ui, busy: bool, acts: &mut Actions) {
+        ui.collapsing("Einzelne Programmversionen sperren", |ui| {
+            let mut liste = self.cfg.automation.versionen.clone();
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.sperre).hint_text("Mozilla.Firefox=140.0"));
+                let text = self.sperre.trim();
+                let valid = text
+                    .split_once('=')
+                    .is_some_and(|(id, v)| engine::pruefe_id(id).is_ok() && !v.is_empty() && !v.contains('='));
+                if ui
+                    .add_enabled(!busy && valid, egui::Button::new("Version sperren"))
+                    .clicked()
+                    && !liste.iter().any(|v| v.eq_ignore_ascii_case(text))
+                {
+                    liste.push(text.to_string());
+                    self.sperre.clear();
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("versionen")
+                .max_height(90.)
+                .show(ui, |ui| {
+                    liste.retain(|v| {
+                        !ui.horizontal(|ui| {
+                            ui.label(v);
+                            ui.add_enabled(!busy, egui::Button::new("Freigeben")).clicked()
+                        })
+                        .inner
+                    });
+                });
+            if liste != self.cfg.automation.versionen {
+                match Config::modify(|c| c.automation.versionen = liste) {
+                    Ok(cfg) => {
+                        self.cfg = cfg;
+                        acts.search = true;
+                    }
+                    Err(e) => {
+                        ui.label(format!("Nicht gespeichert: {e}"));
+                    }
+                }
+            }
+        });
         page_title(ui, "Ausschlüsse");
         hint(
             ui,
@@ -1155,6 +1336,7 @@ impl App {
                             .add_enabled(!busy, egui::Button::new("Deinstallieren …").small())
                             .clicked()
                         {
+                            self.purge = false;
                             self.confirm_uninstall = true;
                         }
                     }
@@ -1306,7 +1488,8 @@ impl App {
     // Aktionen nach dem Zeichnen (ohne gehaltene Sperre)
     // ------------------------------------------------------------------
 
-    fn run_actions(&mut self, ctx: &egui::Context, acts: Actions) {
+    fn run_actions(&mut self, ctx: &egui::Context, mut acts: Actions) {
+        self.werkzeug_aktionen(ctx, &mut acts);
         let admin = self.admin;
         if let Some((id, exclude)) = acts.row.toggle_exclude {
             self.toggle_exclude(&id, exclude);
@@ -1315,14 +1498,25 @@ impl App {
             load_versions(&self.s, ctx, up);
         }
         if acts.search {
-            start_job(&self.s, ctx, admin, search);
+            start_job(&self.s, ctx, admin, move |s, c, _| super::suche(s, c, acts.scope));
         }
         if acts.install {
-            start_job(&self.s, ctx, admin, install);
+            let reboot = std::mem::take(&mut self.reboot_danach) && self.page == Page::Queue;
+            let delay = self.reboot_min * 60;
+            start_job(&self.s, ctx, admin, move |s, c, a| {
+                if install(s, c, a) && reboot && lock(s).reboot_pending {
+                    let msg = match ps::schedule_reboot(delay) {
+                        Ok(()) => format!("Neustart in {} min. Abbrechen unter System.", delay / 60),
+                        Err(e) => format!("Neustart fehlgeschlagen: {e}"),
+                    };
+                    lock(s).log(msg);
+                }
+            });
         }
         if acts.reboot {
-            let msg = match ps::schedule_reboot(60) {
-                Ok(()) => "Neustart in 1 Minute (abbrechen: shutdown /a)".to_string(),
+            let minuten = if self.page == Page::System { self.reboot_min } else { 1 };
+            let msg = match ps::schedule_reboot(minuten * 60) {
+                Ok(()) => format!("Neustart in {minuten} min. Abbrechen unter System."),
                 Err(e) => format!("Neustart konnte nicht geplant werden: {e:#}"),
             };
             lock(&self.s).log(msg);
@@ -1370,7 +1564,7 @@ impl App {
             });
         }
         if let Some(change) = acts.schedule {
-            let (status, ctx2) = (self.sched_status.clone(), ctx.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
             let started = start_job(&self.s, ctx, admin, move |s, ctx, admin| {
                 lock(s).busy = Some(crate::kern::text::confirm_uac("Zeitplan wird gespeichert"));
                 ctx.request_repaint();
@@ -1388,14 +1582,11 @@ impl App {
                     Err(e) => format!("Zeitplan nicht geändert: {e:#}"),
                 };
                 lock(s).log(msg);
-                let v = if schedule::exists() { SCHED_YES } else { SCHED_NO };
-                status.store(v, std::sync::atomic::Ordering::SeqCst);
+                let _ = tx.send(schedule::read());
                 ctx.request_repaint();
             });
             if started {
-                self.sched_status
-                    .store(SCHED_UNKNOWN, std::sync::atomic::Ordering::SeqCst);
-                ctx2.request_repaint();
+                self.plan = Some(rx);
             }
         }
         if let Some(channel) = acts.channel {
@@ -1448,7 +1639,7 @@ impl App {
                 ctx.request_repaint();
                 let me = std::process::id();
                 let result = if admin {
-                    installer::uninstall(false, Some(me), true).map(|_| 0)
+                    installer::uninstall(acts.purge, Some(me), true).map(|_| 0)
                 } else {
                     // Admin-Teil nur für das Rechnerweite; Benutzerbezogenes danach hier (richtiges Konto).
                     installer::run_elevated(&[
@@ -1461,7 +1652,7 @@ impl App {
                 };
                 // Auch nach einem unvollständigen Admin-Teil die eigenen Einträge entfernen – nur bei Abbruch nicht.
                 let user_errors = match (&result, admin) {
-                    (Ok(_), false) => installer::remove_user_parts(false),
+                    (Ok(_), false) => installer::remove_user_parts(acts.purge),
                     _ => Vec::new(),
                 };
                 let mut g = lock(s);
@@ -1500,28 +1691,6 @@ impl App {
 
 // ----------------------------------------------------------------------
 // Seite: Verlauf
-// ----------------------------------------------------------------------
-
-fn page_history(ui: &mut egui::Ui, g: &mut Shared) {
-    page_title(ui, "Verlauf");
-    ui.horizontal(|ui| {
-        if ui.button("Logdatei öffnen").clicked() {
-            open_path(&store::log_path());
-        }
-        if ui
-            .button("Anzeige leeren")
-            .on_hover_text("Die Logdatei bleibt erhalten.")
-            .clicked()
-        {
-            g.log.clear();
-        }
-    });
-    ui.add_space(6.0);
-    log_view(ui, &g.log);
-}
-
-// ----------------------------------------------------------------------
-// Bausteine
 // ----------------------------------------------------------------------
 
 fn log_view(ui: &mut egui::Ui, lines: &[String]) {

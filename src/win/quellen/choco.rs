@@ -80,9 +80,13 @@ pub fn list_upgrades(exe: &Path) -> Result<Vec<Upgrade>> {
     Ok(parse_outdated(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// Aktualisiert ein Paket auf die neueste Version.
-pub fn upgrade(exe: &Path, id: &str, quiet: bool) -> Result<Installed> {
-    let (code, out) = run(exe, &["upgrade", id, "-y", "--no-progress"], quiet, INSTALL_TIMEOUT)?;
+/// Aktualisiert ein Paket ohne Downgrade.
+pub fn upgrade(exe: &Path, id: &str, quiet: bool, version: Option<&str>) -> Result<Installed> {
+    let mut args = vec!["upgrade", id, "-y", "--no-progress"];
+    if let Some(v) = version {
+        args.extend(["--version", v]);
+    }
+    let (code, out) = run(exe, &args, quiet, INSTALL_TIMEOUT)?;
     outcome(code, &out)
 }
 

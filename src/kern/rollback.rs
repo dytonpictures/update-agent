@@ -1,14 +1,17 @@
 //! Rückweg nach einem In-place-Update: Wann ein Rechner auf die gesicherte Version zurückgeht und welche
-//! Versionen er danach nicht mehr annimmt. Nur Entscheidungen und Dateiformate – gelesen und geschrieben wird
-//! je System (Windows: `Program Files\UpdateAgent\`, Linux: `/var/cache/update-agent/`, `/etc/update-agent/`).
+//! Versionen er danach nicht mehr annimmt. Die Aufrufer legen die geschützten Verzeichnisse fest
+//! (Windows: `Program Files\UpdateAgent\`, Linux: `/var/cache/update-agent/`, `/etc/update-agent/`).
 //!
 //! Sicherheitsregeln, die die Funktionen hier schon erzwingen:
 //! - Zurück geht es nur auf eine **ältere** gesicherte Version, nie auf dieselbe oder eine neuere.
 //! - Die Sperrliste kann nur **einschränken** (Versionen nicht installieren), nie etwas freigeben.
-//! - Alles, was aus einer Datei kommt, wird als Versionsnummer geprüft (Ziffern und Punkte), sonst ignoriert.
+//! - Ungültige Versionsnummern in der gespeicherten Sperrliste stoppen das Update.
 
 use super::version::{compare_versions, is_newer};
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::path::Path;
 
 /// So oft darf der Wächter (Task, Timer) die neue Version ohne Start-Marke erleben, bevor er zurückrollt.
 /// Ein einzelner Lauf reicht nicht: Direkt nach dem Update ist die Marke noch gar nicht geschrieben.
@@ -98,9 +101,149 @@ pub fn sperren_text(gesperrt: &[String]) -> String {
     gesperrt.iter().map(|v| format!("{v}\n")).collect()
 }
 
+/// Gehört ausschließlich in den geschützten Programmordner. Die Sicherung
+/// darf nur genau den Austausch rückgängig machen, für den sie erstellt wurde.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sicherung {
+    pub vorher: String,
+    pub vorher_sha256: String,
+    pub nachher: String,
+    pub nachher_sha256: String,
+}
+
+impl Sicherung {
+    pub fn pruefen(&self, laufend: &str, aktuell: &str, alt: &str) -> Result<()> {
+        if self.nachher != laufend
+            || self.nachher_sha256 != aktuell
+            || self.vorher_sha256 != alt
+            || gueltige_version(laufend).is_none()
+            || gueltige_version(&self.vorher).is_none()
+            || !is_newer(laufend, &self.vorher)
+        {
+            bail!("Die Sicherung passt nicht zur installierten Version.");
+        }
+        Ok(())
+    }
+}
+
+/// Der noch laufende alte Agent überwacht die ersten Startversuche selbst.
+/// Die Marke ist die Antwort des Kindprozesses, keine Datei aus dem Benutzerprofil.
+pub fn startpruefung(s: &Sicherung, mut probe: impl FnMut() -> bool) -> Entscheidung {
+    let mut zustand = Zustand {
+        laufend: &s.nachher,
+        gestartet_ok: None,
+        sicherung: Some(&s.vorher),
+        fehlversuche: 0,
+    };
+    loop {
+        if probe() {
+            zustand.gestartet_ok = Some(&s.nachher);
+        } else {
+            zustand.fehlversuche += 1;
+        }
+        match entscheiden(&zustand) {
+            Entscheidung::Abwarten => continue,
+            ergebnis => return ergebnis,
+        }
+    }
+}
+
+/// Entweder steht am bisherigen Ort die vollständige neue oder wieder die alte Datei.
+pub fn tauschen(ziel: &Path, quelle: &Path, sicherung: &Path) -> Result<()> {
+    std::fs::rename(ziel, sicherung).context("Vorhandene Version konnte nicht gesichert werden")?;
+    if let Err(e) = std::fs::rename(quelle, ziel) {
+        std::fs::rename(sicherung, ziel).context("Programmdatei konnte nicht wiederhergestellt werden")?;
+        return Err(e).context("Neue Version konnte nicht eingesetzt werden");
+    }
+    Ok(())
+}
+
+pub const SPERRLISTE: &str = "gesperrte-versionen.json";
+
+pub fn sperren(dir: &Path) -> Result<Vec<String>> {
+    match std::fs::read(dir.join(SPERRLISTE)) {
+        Ok(bytes) => {
+            let liste: Vec<String> = serde_json::from_slice(&bytes).context("Sperrliste unlesbar")?;
+            if liste.iter().any(|v| gueltige_version(v).as_ref() != Some(v)) {
+                bail!("Ungültiger Eintrag in der Sperrliste");
+            }
+            Ok(liste)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn sperren_hinzufuegen(dir: &Path, version: &str) -> Result<()> {
+    let liste = mit_sperre(&sperren(dir)?, version);
+    super::konfig::speichern(&dir.join(SPERRLISTE), &liste)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dateitausch_erhaelt_letzte_geraeteversion_bei_fehler() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("ua-tausch-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let ziel = dir.join("agent");
+        let neu = dir.join("agent.neu");
+        let alt = dir.join("agent.alt");
+        fs::write(&ziel, b"vorher").unwrap();
+        assert!(tauschen(&ziel, &neu, &alt).is_err());
+        assert_eq!(fs::read(&ziel).unwrap(), b"vorher");
+        fs::write(&neu, b"nachher").unwrap();
+        tauschen(&ziel, &neu, &alt).unwrap();
+        assert_eq!(fs::read(&ziel).unwrap(), b"nachher");
+        assert_eq!(fs::read(&alt).unwrap(), b"vorher");
+        tauschen(&ziel, &alt, &neu).unwrap();
+        assert_eq!(fs::read(&ziel).unwrap(), b"vorher");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sicherung_bindet_beide_dateien_und_versionen() {
+        let s = Sicherung {
+            vorher: "1.0.0".into(),
+            nachher: "1.1.0".into(),
+            vorher_sha256: "alt".into(),
+            nachher_sha256: "neu".into(),
+        };
+        assert!(s.pruefen("1.1.0", "neu", "alt").is_ok());
+        assert!(s.pruefen("1.1.1", "neu", "alt").is_err());
+        assert!(s.pruefen("1.1.0", "falsch", "alt").is_err());
+        assert!(s.pruefen("1.1.0", "neu", "falsch").is_err());
+        let mut versuch = 0;
+        assert_eq!(
+            startpruefung(&s, || {
+                versuch += 1;
+                versuch == 2
+            }),
+            Entscheidung::Nichts
+        );
+        assert_eq!(startpruefung(&s, || false), Entscheidung::ZurueckAuf("1.0.0".into()));
+        let neuer = Sicherung {
+            vorher: "1.2.0".into(),
+            ..s
+        };
+        assert!(neuer.pruefen("1.1.0", "neu", "alt").is_err());
+    }
+
+    #[test]
+    fn sperrliste_bleibt_bestehen_und_fehler_oeffnen_sie_nicht() {
+        let dir = std::env::temp_dir().join(format!("ua-sperren-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        sperren_hinzufuegen(&dir, "1.2.3").unwrap();
+        sperren_hinzufuegen(&dir, "1.02.3").unwrap();
+        assert_eq!(sperren(&dir).unwrap(), ["1.2.3"]);
+        std::fs::write(dir.join(SPERRLISTE), b"[broken").unwrap();
+        assert!(sperren(&dir).is_err());
+        assert!(sperren_hinzufuegen(&dir, "1.3.0").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn z<'a>(laufend: &'a str, ok: Option<&'a str>, sicherung: Option<&'a str>, fehl: u32) -> Zustand<'a> {
         Zustand {

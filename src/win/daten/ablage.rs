@@ -79,6 +79,7 @@ const DATEIEN: &[&str] = &[
     "config.json",
     "app.ron",
     "update-agent.log",
+    "update-agent.groesse.json",
     "update-agent.log.1",
     "update-agent-debug.log",
     "update-agent-debug.log.1",
