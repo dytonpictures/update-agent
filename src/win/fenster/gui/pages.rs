@@ -40,8 +40,8 @@ struct Actions {
     update_agent: bool,
     /// Geplanten Task einrichten/ändern oder entfernen
     schedule: Option<ScheduleChange>,
-    /// Update-Kanal ändern: `true` = Beta (auch Vorabversionen)
-    channel: Option<bool>,
+    /// Gewünschter Update-Kanal
+    channel: Option<crate::kern::kanal::Kanal>,
 }
 
 enum ScheduleChange {
@@ -85,6 +85,10 @@ impl ScheduleChange {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // eframe zeigt das Fenster nach dem ersten Zeichnen unabhängig von with_visible.
+        if std::mem::take(&mut self.tray_start) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(!tray::active()));
+        }
         crate::win::agent::debug::frame();
         if crate::win::agent::debug::ON {
             let summary = lock(&self.s).debug_summary();
@@ -137,12 +141,15 @@ impl eframe::App for App {
             acts.search = true;
         }
 
-        self.navigation(ctx, &g);
+        if !self.page.kompakt(ctx, g.pending_total(), g.kanal) {
+            self.navigation(ctx, &g);
+        }
 
-        if self.page == Page::Updates {
+        if self.page == Page::Updates && ctx.screen_rect().height() >= 560.0 {
             // Kompakter Verlauf unter der Update-Liste
             egui::TopBottomPanel::bottom("log")
                 .resizable(true)
+                .max_height(ctx.screen_rect().height() * 0.32)
                 .default_height(110.0)
                 .show(ctx, |ui| {
                     ui.add_space(4.0);
@@ -159,10 +166,22 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| match self.page {
             Page::Updates => self.page_updates(ui, &mut g, busy, &mut acts),
             Page::History => page_history(ui, &mut g),
-            Page::General => self.page_general(ui, &mut g, busy, &mut acts),
-            Page::Schedule => self.page_schedule(ui, &mut g, busy, &mut acts),
+            Page::General => {
+                egui::ScrollArea::vertical()
+                    .id_salt(self.page)
+                    .show(ui, |ui| self.page_general(ui, &mut g, busy, &mut acts));
+            }
+            Page::Schedule => {
+                egui::ScrollArea::vertical()
+                    .id_salt(self.page)
+                    .show(ui, |ui| self.page_schedule(ui, &mut g, busy, &mut acts));
+            }
             Page::Exclusions => self.page_exclusions(ui, busy, &mut acts),
-            Page::About => self.page_about(ui, &mut g, busy, &mut acts),
+            Page::About => {
+                egui::ScrollArea::vertical()
+                    .id_salt(self.page)
+                    .show(ui, |ui| self.page_about(ui, &mut g, busy, &mut acts));
+            }
         });
 
         self.install_dialog(ctx, busy, &mut acts);
@@ -473,30 +492,16 @@ impl App {
                 || !g.win_choice().is_empty());
 
         // Statuszeile
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if let Some(msg) = &g.busy {
-                spinner(ui, 16.0);
-                ui.label(msg);
-            } else if !g.searched {
-                ui.label(RichText::new("Noch nicht gesucht").weak());
-            } else if pending_total == 0 {
-                ui.label(RichText::new("✓ Alles aktuell").color(GREEN).strong());
-            } else {
-                ui.label(
-                    RichText::new(format!(
-                        "{} verfügbar",
-                        crate::kern::text::count(pending_total, "Update")
-                    ))
-                    .strong(),
-                );
-            }
-            if let Some(t) = &g.last_search {
-                ui.label(RichText::new(format!("· zuletzt gesucht {t}")).weak());
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("Update-Agent {}", installer::VERSION)).weak());
-            });
+        crate::kern::ansicht::Uebersicht {
+            kanal: g.kanal,
+            offen: pending_total,
+            zuletzt: g.last_search.as_deref(),
+            aufgabe: g.busy.as_deref(),
+            unvollstaendig: g.suchfehler || g.agent_update_note.is_some(),
+            regeln: &self.cfg.suche,
+        }
+        .anzeigen(ui, |ui| {
+            spinner(ui, 16.0);
         });
         // Erkannter Fehler: anbieten, ihn zu melden (#14). Gesendet wird nichts ohne Klick.
         if let Some(p) = g.problem.clone() {
@@ -523,7 +528,7 @@ impl App {
 
         // Aktionen
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let label = if selected_count > 0 {
                 format!("{} installieren", crate::kern::text::count(selected_count, "Update"))
             } else {
@@ -589,8 +594,8 @@ impl App {
         }
         if let Some(prev) = g.updated_from.clone() {
             let mut text = format!("Update-Agent wurde von {prev} auf {} aktualisiert.", installer::VERSION);
-            if g.beta {
-                text.push_str(" Du testest eine Vorabversion – wenn etwas nicht klappt, melde es bitte.");
+            if g.kanal.vorabversionen() {
+                text.push_str(" Dein Kanal schließt Vorabversionen ein.");
             }
             let (mut info, mut ok) = (false, false);
             banner(ui, &text, |ui| {
@@ -813,7 +818,7 @@ impl App {
         section(ui, "Start", |ui| {
             if ui
                 .checkbox(&mut self.autostart, "Mit Windows starten")
-                .on_hover_text("Startet unsichtbar im Infobereich (Tray) und sucht alle 6 Stunden nach Updates.")
+                .on_hover_text("Startet den Agenten bei der Windows-Anmeldung.")
                 .changed()
             {
                 let msg = match autostart::set(self.autostart) {
@@ -826,7 +831,26 @@ impl App {
                 };
                 g.log(msg);
             }
-            hint(ui, "Startet unsichtbar im Infobereich und sucht alle 6 Stunden nach Updates. Installiert wird nur auf Klick.");
+            let mut anzeigen = self.cfg.show_on_start;
+            if ui.checkbox(&mut anzeigen, "Beim Start das Fenster öffnen").changed() {
+                match Config::modify(|c| c.show_on_start = anzeigen) {
+                    Ok(c) => self.cfg = c,
+                    Err(e) => g.log(format!("Startoption nicht gespeichert: {e:#}")),
+                }
+            }
+            hint(
+                ui,
+                "Standardmäßig erscheint nur das Symbol im Infobereich. Ein Klick öffnet das Fenster.",
+            );
+        });
+        section(ui, "Suchregeln", |ui| {
+            let mut regeln = self.cfg.suche;
+            if regeln.bearbeiten(ui) {
+                match Config::modify(|c| c.suche = regeln) {
+                    Ok(c) => self.cfg = c,
+                    Err(e) => g.log(format!("Suchregeln nicht gespeichert: {e:#}")),
+                }
+            }
         });
 
         section(ui, "Benachrichtigungen", |ui| {
@@ -882,22 +906,7 @@ impl App {
                 "Neue Versionen werden bei den automatischen Updates installiert, ohne Rückfrage. \
                  Es wird nur installiert, was nachweislich vom Hersteller stammt (signiert).",
             );
-            let mut beta = g.beta;
-            let r = ui
-                .add_enabled(
-                    !busy && self.running_installed,
-                    egui::Checkbox::new(&mut beta, "Vorabversionen testen (Beta)"),
-                )
-                .on_hover_text("Windows fragt dabei nach Administratorrechten.")
-                .on_disabled_hover_text("Nur für die installierte Version");
-            if r.changed() {
-                acts.channel = Some(beta);
-            }
-            hint(
-                ui,
-                "Du bekommst neue Versionen, bevor sie für alle freigegeben sind. \
-                 Wenn etwas nicht klappt, melde es bitte über „Info → Fehlerbericht erstellen“.",
-            );
+            acts.channel = g.kanal.auswahl(ui, !busy && self.running_installed);
         });
 
         section(ui, "Paketquellen", |ui| {
@@ -1112,8 +1121,8 @@ impl App {
             .spacing([16.0, 8.0])
             .show(ui, |ui| {
                 ui.label(RichText::new("Version").weak());
-                if g.beta {
-                    ui.label(format!("{} (Beta – Vorabversionen)", installer::VERSION));
+                if g.kanal.vorabversionen() {
+                    ui.label(format!("{} ({})", installer::VERSION, g.kanal.anzeige()));
                 } else {
                     ui.label(installer::VERSION);
                 }
@@ -1375,19 +1384,14 @@ impl App {
                 ctx2.request_repaint();
             }
         }
-        if let Some(beta) = acts.channel {
+        if let Some(channel) = acts.channel {
             start_job(&self.s, ctx, admin, move |s, ctx, admin| {
                 lock(s).busy = Some(crate::kern::text::confirm_uac("Einstellung wird gespeichert"));
                 ctx.request_repaint();
-                let channel = if beta {
-                    crate::win::agent::selfupdate::Kanal::Beta
-                } else {
-                    crate::win::agent::selfupdate::Kanal::Stabil
-                };
                 let result = if admin {
                     crate::win::agent::selfupdate::set_channel(channel)
                 } else {
-                    let arg = if beta { "beta" } else { "stable" };
+                    let arg = channel.name();
                     match installer::run_elevated(&["channel".to_string(), arg.to_string()]) {
                         Ok(0) => Ok(()),
                         Ok(code) => Err(anyhow::anyhow!("Fehlercode {code} – Details in der Logdatei")),
@@ -1396,13 +1400,24 @@ impl App {
                 };
                 let mut g = lock(s);
                 // Was wirklich gilt, steht in der Datei im Programmordner.
-                g.beta = crate::win::agent::selfupdate::channel().vorabversionen();
+                let vorher = g.kanal;
+                g.kanal = crate::win::agent::selfupdate::channel();
+                let geaendert = vorher != g.kanal;
+                if geaendert {
+                    g.agent_update = None;
+                    g.agent_update_note = None;
+                    g.agent_auto = false;
+                    g.notified_agent_version = None;
+                }
+                let name = g.kanal.anzeige();
                 g.log(match result {
-                    Ok(()) if beta => "Beta eingeschaltet: Du bekommst jetzt auch Vorabversionen.".to_string(),
-                    Ok(()) => "Beta ausgeschaltet: Ab jetzt nur noch freigegebene Versionen.".to_string(),
+                    Ok(()) => format!("Aktiver Update-Kanal: {name}"),
                     Err(e) => format!("Einstellung nicht geändert: {e:#}"),
                 });
                 drop(g);
+                if geaendert {
+                    super::agent_pruefen(s, ctx);
+                }
                 ctx.request_repaint();
             });
         }

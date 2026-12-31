@@ -261,6 +261,7 @@ fn log_tail() -> Vec<String> {
 pub fn collect(failures: Vec<String>) -> String {
     let facts = Facts {
         version: match crate::win::agent::selfupdate::channel() {
+            crate::win::agent::selfupdate::Kanal::EarlyAccess => format!("{} (Early Access)", crate::VERSION),
             crate::win::agent::selfupdate::Kanal::Beta => format!("{} (Beta)", crate::VERSION),
             crate::win::agent::selfupdate::Kanal::Stabil => crate::VERSION.to_string(),
         },

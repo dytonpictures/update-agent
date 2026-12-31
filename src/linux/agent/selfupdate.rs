@@ -2,7 +2,7 @@
 //! signiertes Manifest (`manifest-linux.json`) aus dem öffentlichen Release, nur neuere Versionen,
 //! Größe und SHA256 aus dem Manifest. Installiert wird nur als root: Der Root-Teil lädt und prüft das
 //! Manifest selbst (nie Werte vom Aufrufer), lädt das Paket in einen Ordner, der nur root gehört,
-//! und installiert es mit apt. Der Kanal (stable/beta) steht in `/etc/update-agent/kanal.txt`
+//! und installiert es mit apt. Der Kanal (stable/beta/early-access) steht in `/etc/update-agent/kanal.txt`
 //! („beta“ gibt mehr frei – darf darum nie aus dem Benutzerordner kommen).
 
 use crate::kern::kanal::Kanal;
@@ -29,34 +29,25 @@ pub enum Check {
     Failed(String),
 }
 
-/// Kanal „Beta“ (auch Vorabversionen)? Nur aus der Datei, die root gehört.
-pub fn beta() -> bool {
-    Kanal::aus_datei(std::fs::read_to_string(CHANNEL_FILE).ok().as_deref()).vorabversionen()
+/// Nur die systemweite, root-eigene Datei darf zusätzliche Kanäle freischalten.
+pub fn channel() -> Kanal {
+    Kanal::aus_datei(std::fs::read_to_string(CHANNEL_FILE).ok().as_deref())
 }
 
-/// Kanal ändern (nur als root).
-pub fn set_beta(beta: bool) -> Result<()> {
+pub fn set_channel(kanal: Kanal) -> Result<()> {
     if !proc::is_root() {
         bail!(
             "Den Kanal ändern geht nur mit Rootrechten: sudo update-agent channel {}",
-            name(beta)
+            kanal.name()
         );
     }
     let path = Path::new(CHANNEL_FILE);
     std::fs::create_dir_all(path.parent().expect("hat einen Ordner"))?;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, name(beta))?;
+    std::fs::write(&tmp, kanal.name())?;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))?;
     std::fs::rename(&tmp, path)?;
     Ok(())
-}
-
-pub fn name(beta: bool) -> &'static str {
-    if beta {
-        "beta"
-    } else {
-        "stable"
-    }
 }
 
 /// Gibt es eine neuere Version? (ohne Rootrechte)
@@ -64,7 +55,7 @@ pub fn check() -> Check {
     if ota::public_key().is_none() {
         return Check::NotConfigured;
     }
-    match ota::latest_for_platform(Platform::Linux, beta()) {
+    match ota::latest_for_platform(Platform::Linux, channel()) {
         Ok(m) if is_newer(&m.version, crate::VERSION) => Check::Available(m.version),
         Ok(_) => Check::UpToDate,
         Err(e) => Check::Failed(format!("{e:#}")),
@@ -110,14 +101,14 @@ pub fn install_as_root() -> Result<Option<String>> {
     if !proc::exe_is_protected(&exe) {
         bail!("Selbst-Update nur aus dem installierten Paket (/usr/bin/update-agent)");
     }
-    let m = ota::latest_for_platform(Platform::Linux, beta()).context("Signiertes Manifest nicht verfügbar")?;
+    let m = ota::latest_for_platform(Platform::Linux, channel()).context("Signiertes Manifest nicht verfügbar")?;
     let Some(entry) = expected_entry(&m, crate::VERSION, std::env::consts::ARCH)? else {
         return Ok(None);
     };
     let file = cache_dir()?.join(&entry.file);
     let _ = std::fs::remove_file(&file);
     let result = ota::download(
-        &ota::version_url(&m.version, &entry.file),
+        &ota::version_url(&m.release_tag(), &entry.file),
         entry.size + 1024 * 1024,
         &file,
     )

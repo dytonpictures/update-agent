@@ -12,6 +12,7 @@
 //! Schlüssel und denselben Regeln. Getrennt, weil ältere Windows-Agenten ein Manifest mit unbekannten Dateien
 //! ablehnen – ein gemeinsames Manifest würde ihr Selbst-Update stoppen.
 
+use crate::kern::kanal::Kanal;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -103,6 +104,24 @@ pub struct Manifest {
 }
 
 // ---------------------------------------------------------------------------
+// Frühe Builds haben eine eigene signierte Produktkennung. Auch ältere
+// Agenten lehnen sie dadurch ab, selbst wenn GitHub sie als Latest markiert.
+const EARLY: &str = "-early";
+
+fn produkt(platform: Platform, early: bool) -> String {
+    format!("{}{}", platform.product(), if early { EARLY } else { "" })
+}
+
+impl Manifest {
+    pub fn release_tag(&self) -> String {
+        if self.product.ends_with(EARLY) {
+            format!("{}{EARLY}", self.version)
+        } else {
+            self.version.clone()
+        }
+    }
+}
+
 // Schlüssel und Signatur
 // ---------------------------------------------------------------------------
 
@@ -156,7 +175,12 @@ pub fn verify_manifest(json: &[u8], sig: &str, key: &[u8; 32]) -> Result<Manifes
 }
 
 /// Prüft Signatur und Inhalt eines Manifests für `platform`. Erst danach wird das JSON überhaupt gelesen.
+#[cfg(test)]
 pub fn verify_for(platform: Platform, json: &[u8], sig: &str, key: &[u8; 32]) -> Result<Manifest> {
+    verify_release(platform, false, json, sig, key)
+}
+
+pub fn verify_release(platform: Platform, early: bool, json: &[u8], sig: &str, key: &[u8; 32]) -> Result<Manifest> {
     let invalid = || anyhow!("Signatur ungültig");
     let sig_bytes: [u8; 64] = base64::engine::general_purpose::STANDARD
         .decode(sig.trim())
@@ -168,20 +192,19 @@ pub fn verify_for(platform: Platform, json: &[u8], sig: &str, key: &[u8; 32]) ->
         .map_err(|_| invalid())?;
 
     let m: Manifest = serde_json::from_slice(json).context("Manifest unlesbar")?;
-    if m.product != platform.product() {
+    if m.product != produkt(platform, early) {
         bail!("Manifest gehört nicht zum Update-Agent für dieses System");
     }
-    if m.version.contains('-') || m.version.trim().is_empty() {
-        bail!("Vorabversionen werden nicht installiert");
+    if !release_version(&m.version) {
+        bail!("Version im Manifest ungültig");
     }
     if m.files.is_empty() {
         bail!("Manifest nennt keine Dateien");
     }
-    // Die Version steckt unter Linux im Dateinamen und in der URL: nur Ziffern und Punkte.
-    if platform == Platform::Linux && !m.version.chars().all(|c| c.is_ascii_digit() || c == '.') {
-        bail!("Version im Manifest ungültig");
-    }
-    for f in &m.files {
+    for (index, f) in m.files.iter().enumerate() {
+        if f.size == 0 || m.files[..index].iter().any(|other| other.arch == f.arch) {
+            bail!("Leere Datei oder doppelte Architektur im Manifest");
+        }
         let known = match platform {
             Platform::Windows => FILES.iter().any(|(a, n)| *a == f.arch && *n == f.file),
             Platform::Linux => LINUX_ARCHS.contains(&f.arch.as_str()) && f.file == deb_name(&m.version, &f.arch),
@@ -203,6 +226,8 @@ pub fn verify_for(platform: Platform, json: &[u8], sig: &str, key: &[u8; 32]) ->
 
 /// Manifest für ein Release (UTF-8 ohne BOM, kompakt) – genau diese Bytes werden signiert.
 pub fn make_manifest(version: &str, exes: &[(&str, &[u8])], notes: &str) -> Result<Vec<u8>> {
+    let early = version.ends_with(EARLY);
+    let version = version.strip_suffix(EARLY).unwrap_or(version);
     let mut files = Vec::new();
     for (arch, bytes) in exes {
         let (_, file) = FILES
@@ -217,7 +242,7 @@ pub fn make_manifest(version: &str, exes: &[(&str, &[u8])], notes: &str) -> Resu
         });
     }
     let m = Manifest {
-        product: PRODUCT.into(),
+        product: produkt(Platform::Windows, early),
         version: version.trim().trim_start_matches(['v', 'V']).into(),
         notes: notes.replace("\r\n", "\n").trim().into(),
         files,
@@ -227,6 +252,8 @@ pub fn make_manifest(version: &str, exes: &[(&str, &[u8])], notes: &str) -> Resu
 
 /// Manifest für die Linux-Pakete eines Releases: je Architektur `(amd64 | arm64, Inhalt der .deb)`.
 pub fn make_linux_manifest(version: &str, debs: &[(&str, &[u8])], notes: &str) -> Result<Vec<u8>> {
+    let early = version.ends_with(EARLY);
+    let version = version.strip_suffix(EARLY).unwrap_or(version);
     let version = version.trim().trim_start_matches(['v', 'V']).to_string();
     if debs.is_empty() {
         bail!("Kein Linux-Paket angegeben");
@@ -244,7 +271,7 @@ pub fn make_linux_manifest(version: &str, debs: &[(&str, &[u8])], notes: &str) -
         });
     }
     let m = Manifest {
-        product: PRODUCT_LINUX.into(),
+        product: produkt(Platform::Linux, early),
         version,
         notes: notes.replace("\r\n", "\n").trim().into(),
         files,
@@ -383,17 +410,18 @@ pub fn download(url: &str, max_bytes: u64, to: &Path) -> Result<()> {
     curl(&curl_args(url, max_bytes, Some(to)), DOWNLOAD_TIMEOUT).map(|_| ())
 }
 
-pub fn fetch_verified(platform: Platform, manifest_url: &str, sig_url: &str) -> Result<Manifest> {
+fn fetch_verified(platform: Platform, early: bool, manifest_url: &str, sig_url: &str) -> Result<Manifest> {
     let key = public_key().context(NOT_CONFIGURED)?;
     let json = fetch(manifest_url, SMALL_MAX)?;
     let sig = fetch(sig_url, SMALL_MAX)?;
-    verify_for(platform, &json, &String::from_utf8_lossy(&sig), &key)
+    verify_release(platform, early, &json, &String::from_utf8_lossy(&sig), &key)
 }
 
 /// Manifest der neuesten freigegebenen Version.
 pub fn latest_of(platform: Platform) -> Result<Manifest> {
     fetch_verified(
         platform,
+        false,
         &latest_url(platform.manifest_name()),
         &latest_url(platform.sig_name()),
     )
@@ -409,33 +437,63 @@ struct ApiRelease {
     tag_name: String,
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+}
+
+fn release_version(v: &str) -> bool {
+    v.len() <= 32
+        && v.split('.').count() == 3
+        && v.split('.').all(|teil| {
+            (teil == "0" || !teil.starts_with('0'))
+                && teil.bytes().all(|b| b.is_ascii_digit())
+                && teil.parse::<u32>().is_ok()
+        })
 }
 
 /// Neueste Version aus der Release-Liste, Vorabversionen eingeschlossen. Nur Tags der Form
-/// `v1.2.3` (Ziffern und Punkte) zählen – die Version landet in einer URL.
-pub fn newest_version(json: &[u8]) -> Option<String> {
+/// `v1.2.3` und bei Early Access auch `v1.2.3-early` zählen – die Version landet in einer URL.
+fn newest_version(json: &[u8], platform: Platform, kanal: Kanal) -> Option<String> {
+    if kanal == Kanal::Stabil {
+        return None;
+    }
     let list: Vec<ApiRelease> = serde_json::from_slice(json).ok()?;
     list.into_iter()
-        .filter(|r| !r.draft)
+        .filter(|r| {
+            !r.draft
+                && [platform.manifest_name(), platform.sig_name()]
+                    .iter()
+                    .all(|name| r.assets.iter().any(|a| a.name == *name))
+        })
         .filter_map(|r| r.tag_name.strip_prefix('v').map(str::to_string))
-        .filter(|v| !v.is_empty() && v.len() <= 32 && v.chars().all(|c| c.is_ascii_digit() || c == '.'))
-        .max_by(|a, b| crate::kern::version::compare_versions(a, b))
+        .filter(|v| {
+            release_version(v) || (kanal == Kanal::EarlyAccess && v.strip_suffix(EARLY).is_some_and(release_version))
+        })
+        .max_by(|a, b| {
+            crate::kern::version::compare_versions(a.trim_end_matches(EARLY), b.trim_end_matches(EARLY))
+                .then_with(|| b.ends_with(EARLY).cmp(&a.ends_with(EARLY)))
+        })
 }
 
 /// Manifest der neuesten Version für den Kanal. Beta: auch Vorabversionen; klappt die Abfrage der
 /// Release-Liste nicht, gilt die neueste freigegebene Version.
-pub fn latest_for(beta: bool) -> Result<Manifest> {
-    latest_for_platform(Platform::Windows, beta)
+pub fn latest_for(kanal: Kanal) -> Result<Manifest> {
+    latest_for_platform(Platform::Windows, kanal)
 }
 
 /// Wie `latest_for`, für ein bestimmtes System.
-pub fn latest_for_platform(platform: Platform, beta: bool) -> Result<Manifest> {
-    if !beta {
+pub fn latest_for_platform(platform: Platform, kanal: Kanal) -> Result<Manifest> {
+    if kanal == Kanal::Stabil {
         return latest_of(platform);
     }
-    let newest = fetch(&releases_api_url(), SMALL_MAX)
+    let newest = fetch(&releases_api_url(), 4 * SMALL_MAX)
         .ok()
-        .and_then(|json| newest_version(&json));
+        .and_then(|json| newest_version(&json, platform, kanal));
     match newest {
         Some(v) => version_of(platform, &v),
         None => latest_of(platform),
@@ -448,11 +506,19 @@ pub fn for_version(version: &str) -> Result<Manifest> {
 }
 
 pub fn version_of(platform: Platform, version: &str) -> Result<Manifest> {
-    fetch_verified(
+    if !release_version(version.strip_suffix(EARLY).unwrap_or(version)) {
+        bail!("Ungültiger Release-Tag");
+    }
+    let manifest = fetch_verified(
         platform,
+        version.ends_with(EARLY),
         &version_url(version, platform.manifest_name()),
         &version_url(version, platform.sig_name()),
-    )
+    )?;
+    if manifest.release_tag() != version {
+        bail!("Signiertes Manifest passt nicht zum Release-Tag");
+    }
+    Ok(manifest)
 }
 
 #[cfg(windows)]
@@ -461,7 +527,11 @@ pub fn download_exe(m: &Manifest, to: &Path) -> Result<FileEntry> {
     let entry = pick_file(m, native_arch())
         .context("Für diesen PC gibt es keine passende Datei")?
         .clone();
-    download(&version_url(&m.version, &entry.file), entry.size + 1024 * 1024, to)?;
+    download(
+        &version_url(&m.release_tag(), &entry.file),
+        entry.size + 1024 * 1024,
+        to,
+    )?;
     check_file(to, &entry)?;
     Ok(entry)
 }
@@ -479,17 +549,66 @@ pub fn check_file(path: &Path, entry: &FileEntry) -> Result<()> {
 mod tests {
     #[test]
     fn newest_version_includes_prereleases_but_not_drafts() {
-        let json = br#"[
-            {"tag_name":"v0.4.9","draft":false,"prerelease":false},
-            {"tag_name":"v0.4.10","draft":false,"prerelease":true},
-            {"tag_name":"v0.5.0","draft":true,"prerelease":false},
-            {"tag_name":"v0.6.0-rc1","draft":false},
-            {"tag_name":"v9/../../x","draft":false},
-            {"tag_name":"latest","draft":false}
-        ]"#;
-        assert_eq!(newest_version(json).as_deref(), Some("0.4.10"));
-        assert_eq!(newest_version(b"[]"), None);
-        assert_eq!(newest_version(b"kein json"), None);
+        let assets = serde_json::json!([{"name":"manifest.json"},{"name":"manifest.sig"}]);
+        let list = serde_json::json!([
+            {"tag_name":"v0.4.9","assets":assets},
+            {"tag_name":"v0.4.10","prerelease":true,"assets":assets},
+            {"tag_name":"v0.4.11-early","prerelease":true,"assets":assets},
+            {"tag_name":"v0.5.0","draft":true,"assets":assets},
+            {"tag_name":"v0.6.0-rc1","assets":assets},
+            {"tag_name":"v9/../../x","assets":assets},
+            {"tag_name":"v9..1","assets":assets},
+            {"tag_name":"v8.0.0","assets":[{"name":"manifest.json"}]},
+            {"tag_name":"v1.0.0","assets":[{"name":"manifest-linux.json"},{"name":"manifest-linux.sig"}]}
+        ]);
+        let json = serde_json::to_vec(&list).unwrap();
+        assert_eq!(newest_version(&json, Platform::Windows, Kanal::Stabil), None);
+        assert_eq!(
+            newest_version(&json, Platform::Windows, Kanal::EarlyAccess).as_deref(),
+            Some("0.4.11-early")
+        );
+        assert_eq!(
+            newest_version(&json, Platform::Windows, Kanal::Beta).as_deref(),
+            Some("0.4.10")
+        );
+        assert_eq!(
+            newest_version(&json, Platform::Linux, Kanal::Beta).as_deref(),
+            Some("1.0.0")
+        );
+        assert_eq!(newest_version(b"[]", Platform::Windows, Kanal::Beta), None);
+        assert_eq!(newest_version(b"kein json", Platform::Windows, Kanal::Beta), None);
+    }
+
+    #[test]
+    fn early_access_ist_signiert_und_getrennt() {
+        for (platform, json) in [
+            (
+                Platform::Windows,
+                make_manifest("1.2.3-early", &[("x64", b"exe")], "").unwrap(),
+            ),
+            (
+                Platform::Linux,
+                make_linux_manifest("1.2.3-early", &[("amd64", b"deb")], "").unwrap(),
+            ),
+        ] {
+            let sig = sign(&json, &SEED);
+            assert!(verify_for(platform, &json, &sig, &key()).is_err());
+            let m = verify_release(platform, true, &json, &sig, &key()).unwrap();
+            assert_eq!(m.version, "1.2.3");
+            assert_eq!(m.release_tag(), "1.2.3-early");
+        }
+    }
+
+    #[test]
+    fn mehrdeutige_dateien_ablehnen() {
+        let mut m: Manifest = serde_json::from_slice(&sample()).unwrap();
+        m.files.push(m.files[0].clone());
+        let (json, sig) = signed(&serde_json::to_vec(&m).unwrap());
+        assert!(verify_manifest(&json, &sig, &key()).is_err());
+        m.files.pop();
+        m.files[0].size = 0;
+        let (json, sig) = signed(&serde_json::to_vec(&m).unwrap());
+        assert!(verify_manifest(&json, &sig, &key()).is_err());
     }
 
     use super::*;

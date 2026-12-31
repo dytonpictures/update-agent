@@ -1,0 +1,48 @@
+name: OTA-Kanal
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      expect_preview:
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release-Tag (z. B. v0.4.11)
+        required: true
+        type: string
+  release:
+    types: [published, edited, released, prereleased]
+
+permissions:
+  contents: read
+
+jobs:
+  channel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Freigabe auf GitHub prüfen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          EXPECT_PREVIEW: ${{ inputs.expect_preview }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-early)?$ ]]
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+            --json tagName,isLatest,isDraft,isPrerelease > releases.json
+          channel=$(jq -er --arg tag "$TAG" '
+            .[] | select(.tagName == $tag) |
+            if .isDraft then "Entwurf"
+            elif (.tagName | endswith("-early")) then "Early Access"
+            elif .isLatest and (.isPrerelease | not) then "Stabil"
+            else "Beta" end' releases.json)
+          echo "### $TAG · $channel" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$EXPECT_PREVIEW" == true || "$channel" == "Early Access" ]]; then
+            jq -e --arg tag "$TAG" 'any(.[]; .tagName == $tag and .isPrerelease and (.isLatest | not) and (.isDraft | not))' releases.json
+          fi

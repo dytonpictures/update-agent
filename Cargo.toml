@@ -1,6 +1,6 @@
 [package]
 name = "update-agent"
-version = "0.4.9"
+version = "0.4.11"
 edition = "2021"
 publish = false
 description = "Einfacher Update-Agent für Windows- und Programm-Updates"
@@ -16,7 +16,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # Oberfläche und Tray (Windows und Linux)
-eframe = { version = "0.31", features = ["persistence"] }
+eframe = { version = "0.32", features = ["persistence"] }
 tray-icon = "0.26"
 
 # Selbst-Update (Windows und Linux): Signatur und Prüfsummen

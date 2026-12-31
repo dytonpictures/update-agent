@@ -279,7 +279,7 @@ fn restart_if_updated(periodic: bool) {
         }
         Err(e) => {
             // Weiterlaufen wie bisher; Einzelinstanz wieder übernehmen.
-            gui::win::focus_existing_instance();
+            gui::win::existing_instance(false);
             env.s
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

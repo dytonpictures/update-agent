@@ -79,7 +79,7 @@ pub fn check() -> Check {
     if ota::public_key().is_none() {
         return Check::NotConfigured;
     }
-    match ota::latest_for(channel().vorabversionen()) {
+    match ota::latest_for(channel()) {
         Ok(m) => classify(m, installer::VERSION),
         Err(e) => Check::Failed(format!("{e:#}")),
     }
@@ -87,7 +87,16 @@ pub fn check() -> Check {
 
 /// „Was ist neu?“ aus dem signierten Manifest der Version.
 pub fn release_notes(version: &str) -> Option<String> {
-    let notes = ota::for_version(version).ok()?.notes;
+    let notes = ota::for_version(version)
+        .or_else(|e| {
+            if channel() == Kanal::EarlyAccess {
+                ota::for_version(&format!("{version}-early"))
+            } else {
+                Err(e)
+            }
+        })
+        .ok()?
+        .notes;
     (!notes.trim().is_empty()).then_some(notes)
 }
 
@@ -155,7 +164,7 @@ pub fn install_verified(from: &Path, opts: &Options) -> Result<()> {
     if ota::public_key().is_none() {
         bail!(ota::NOT_CONFIGURED);
     }
-    let manifest = ota::latest_for(channel().vorabversionen()).context("Signiertes Manifest nicht verfügbar")?;
+    let manifest = ota::latest_for(channel()).context("Signiertes Manifest nicht verfügbar")?;
     let entry = expected_entry(&manifest, installer::VERSION, ota::native_arch())?;
     let staged = sys::install_dir().join("update-agent.new.exe");
     let _ = std::fs::remove_file(&staged);

@@ -139,11 +139,12 @@ struct Shared {
     reboot: bool,
     /// Neue Version des Agenten (Nummer), wenn es eine gibt.
     agent_update: Option<String>,
+    agent_fehler: bool,
     /// Das Programm wurde ersetzt – neu starten, sobald nichts mehr läuft.
     restart: bool,
     /// Einstellungen des Agenten-Updates (gelten für alle, liegen unter /etc).
     agent_auto: bool,
-    beta: bool,
+    kanal: crate::kern::kanal::Kanal,
     /// Automatische Updates: 0 = unbekannt, 1 = aus, 2 = an, 3 = nicht eingerichtet (Timer fehlt).
     timer: Arc<AtomicU8>,
 }
@@ -265,7 +266,12 @@ fn apply_outcome(g: &mut Shared, outcome: Result<crate::linux::Outcome, String>)
 // ---------------------------------------------------------------------------
 
 /// Startet eine Aufgabe im Hintergrund – nur, wenn gerade keine läuft.
-fn start_job(s: &State, ctx: &egui::Context, msg: &str, job: fn(&State, &egui::Context)) -> bool {
+fn start_job(
+    s: &State,
+    ctx: &egui::Context,
+    msg: &str,
+    job: impl FnOnce(&State, &egui::Context) + Send + 'static,
+) -> bool {
     {
         let mut g = lock(s);
         if g.busy.is_some() {
@@ -296,6 +302,7 @@ fn search_job(s: &State, ctx: &egui::Context) {
         }
     };
     let found = search(&cfg);
+    tray::suche_beendet();
     let mut g = lock(s);
     g.rows = rows_after_search(&found, &g.rows);
     g.errors = found.errors.clone();
@@ -307,18 +314,30 @@ fn search_job(s: &State, ctx: &egui::Context) {
     g.last_search = Some(proc::local_time_hm());
     g.reboot = proc::reboot_required();
     let total = found.total();
-    g.log(if total == 0 {
+    g.log(if total == 0 && !found.errors.is_empty() {
+        "Suche unvollständig.".into()
+    } else if total == 0 {
         "Alles aktuell.".to_string()
     } else {
         format!("{} gefunden.", count(total, "Update"))
     });
     drop(g);
-    // Neue Version des Agenten? (wie unter Windows nach jeder Suche)
-    let agent = match selfupdate::check() {
+    agent_pruefen(s, ctx);
+}
+
+fn agent_pruefen(s: &State, ctx: &egui::Context) {
+    let ergebnis = selfupdate::check();
+    let mut g = lock(s);
+    g.kanal = selfupdate::channel();
+    g.agent_fehler = matches!(ergebnis, selfupdate::Check::Failed(_));
+    let agent = match ergebnis {
         selfupdate::Check::Available(v) => Some(v),
+        selfupdate::Check::Failed(e) => {
+            g.log(format!("Agent-Update konnte nicht geprüft werden: {e}"));
+            None
+        }
         _ => None,
     };
-    let mut g = lock(s);
     if agent.is_some() && g.agent_update != agent {
         g.log(format!(
             "Neue Version des Update-Agents: {}",
@@ -446,7 +465,7 @@ fn read_agent_settings(g: &mut Shared) {
     g.agent_auto = !Config::read(std::path::Path::new(SYSTEM_CONFIG))
         .unwrap_or_default()
         .disable_agent_auto_update;
-    g.beta = selfupdate::beta();
+    g.kanal = selfupdate::channel();
 }
 
 /// Einstellung für alle über den Root-Teil ändern (polkit fragt nach dem Passwort).
@@ -472,15 +491,7 @@ fn root_setting(s: &State, ctx: &egui::Context, args: &[&str], done: &str) {
 // Fenster
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq)]
-enum Page {
-    Updates,
-    History,
-    General,
-    Schedule,
-    Exclusions,
-    About,
-}
+use crate::kern::ansicht::Page;
 
 struct App {
     s: State,
@@ -502,12 +513,13 @@ struct Actions {
     exclude: Option<String>,
     include: Option<String>,
     save_cfg: bool,
+    save_rules: bool,
     autostart: Option<bool>,
     timer: Option<bool>,
     /// Agent automatisch aktualisieren an/aus
     agent_auto: Option<bool>,
-    /// Kanal Beta an/aus
-    beta: Option<bool>,
+    /// Gewünschter Update-Kanal
+    kanal: Option<crate::kern::kanal::Kanal>,
 }
 
 pub fn run() -> Result<()> {
@@ -527,8 +539,8 @@ pub fn run() -> Result<()> {
             .with_title(TITLE)
             .with_app_id("update-agent")
             .with_icon(Arc::new(icon))
-            .with_inner_size([820.0, 640.0])
-            .with_min_inner_size([560.0, 420.0]),
+            .with_inner_size([940.0, 680.0])
+            .with_min_inner_size([480.0, 360.0]),
         persist_window: true,
         ..Default::default()
     };
@@ -583,6 +595,17 @@ impl App {
         let flag = lock(&app.s).timer.clone();
         thread::spawn(move || query_timer(&flag));
         start_job(&app.s, &ctx, "Suche nach Updates …", search_job);
+        // Solange kein Tray läuft, übernimmt das offene Fenster den Minutentakt.
+        let state = Arc::downgrade(&app.s);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_secs(60));
+            let Some(s) = state.upgrade() else {
+                break;
+            };
+            if !proc::Lock::is_held("tray.lock") && tray::suche_faellig(tray::letzte_suche()) {
+                start_job(&s, &ctx, "Suche nach Updates …", search_job);
+            }
+        });
         app
     }
 }
@@ -601,10 +624,13 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        self.navigation(ctx, &g);
-        if self.page == Page::Updates {
+        if !self.page.kompakt(ctx, g.pending(), g.kanal) {
+            self.navigation(ctx, &g);
+        }
+        if self.page == Page::Updates && ctx.screen_rect().height() >= 560.0 {
             egui::TopBottomPanel::bottom("log")
                 .resizable(true)
+                .max_height(ctx.screen_rect().height() * 0.32)
                 .default_height(110.0)
                 .show(ctx, |ui| {
                     ui.add_space(4.0);
@@ -620,10 +646,20 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| match self.page {
             Page::Updates => self.page_updates(ui, &mut g, busy, &mut acts),
             Page::History => page_history(ui, &mut g),
-            Page::General => self.page_general(ui, &g, busy, &mut acts),
-            Page::Schedule => self.page_schedule(ui, &g, busy, &mut acts),
+            Page::General => {
+                egui::ScrollArea::vertical()
+                    .id_salt(self.page)
+                    .show(ui, |ui| self.page_general(ui, &g, busy, &mut acts));
+            }
+            Page::Schedule => {
+                egui::ScrollArea::vertical()
+                    .id_salt(self.page)
+                    .show(ui, |ui| self.page_schedule(ui, &g, busy, &mut acts));
+            }
             Page::Exclusions => self.page_exclusions(ui, &mut acts),
-            Page::About => page_about(ui),
+            Page::About => {
+                egui::ScrollArea::vertical().id_salt(self.page).show(ui, page_about);
+            }
         });
         drop(g);
         self.run_actions(ctx, acts);
@@ -708,32 +744,23 @@ impl App {
             .iter()
             .any(|r| r.selected && r.state != RowState::Ok && r.source.needs_root());
 
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if let Some(msg) = &g.busy {
-                spinner(ui, 16.0);
-                ui.label(msg);
-            } else if !g.searched {
-                ui.label(RichText::new("Noch nicht gesucht").weak());
-            } else if pending == 0 {
-                ui.label(RichText::new("✓ Alles aktuell").color(GREEN).strong());
-            } else {
-                ui.label(RichText::new(format!("{} verfügbar", count(pending, "Update"))).strong());
-            }
-            if let Some(t) = &g.last_search {
-                ui.label(RichText::new(format!("· zuletzt gesucht {t}")).weak());
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("Update-Agent {}", crate::VERSION)).weak());
-            });
+        crate::kern::ansicht::Uebersicht {
+            kanal: g.kanal,
+            offen: pending,
+            zuletzt: g.last_search.as_deref(),
+            aufgabe: g.busy.as_deref(),
+            unvollstaendig: !g.errors.is_empty() || g.agent_fehler,
+            regeln: &self.user_cfg.suche,
+        }
+        .anzeigen(ui, |ui| {
+            spinner(ui, 16.0);
         });
-
         if let Some(v) = g.agent_update.clone() {
             self.agent_banner(ui, &v, busy, acts);
         }
 
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let label = if selected > 0 {
                 format!("{} installieren", count(selected, "Update"))
             } else {
@@ -819,7 +846,7 @@ impl App {
             let mut on = self.autostart;
             if ui
                 .checkbox(&mut on, "Beim Anmelden im Infobereich starten")
-                .on_hover_text("Sucht im Hintergrund alle 6 Stunden nach Updates und meldet neue.")
+                .on_hover_text("Startet die Hintergrundsuche nach deinen Regeln.")
                 .changed()
             {
                 acts.autostart = Some(on);
@@ -828,6 +855,9 @@ impl App {
                 ui,
                 "Schließt du das Fenster, läuft der Update-Agent im Infobereich weiter.",
             );
+        });
+        section(ui, "Suchregeln im Infobereich", |ui| {
+            acts.save_rules = self.user_cfg.suche.bearbeiten(ui);
         });
         section(ui, "Quellen", |ui| {
             for (label, user, system) in [
@@ -872,15 +902,7 @@ impl App {
                 "Neue Versionen werden bei den automatischen Updates installiert, ohne Rückfrage. \
                  Es wird nur installiert, was nachweislich vom Hersteller stammt (signiert).",
             );
-            let mut beta = g.beta;
-            let r = ui
-                .add_enabled(ok, egui::Checkbox::new(&mut beta, "Vorabversionen testen (Beta)"))
-                .on_hover_text("Danach wirst du nach deinem Passwort gefragt.")
-                .on_disabled_hover_text("Geht nur, wenn der Update-Agent als Paket installiert ist.");
-            if r.changed() {
-                acts.beta = Some(beta);
-            }
-            hint(ui, "Gilt für alle Benutzer dieses Rechners.");
+            acts.kanal = g.kanal.auswahl(ui, ok);
         });
     }
 
@@ -984,6 +1006,9 @@ impl App {
             self.save_cfg();
             lock(&self.s).log(format!("{id} wird wieder aktualisiert (ab der nächsten Suche)."));
         }
+        if acts.save_rules {
+            self.save_cfg();
+        }
         if acts.save_cfg {
             self.save_cfg();
             start_job(&self.s, ctx, "Suche nach Updates …", search_job);
@@ -1002,7 +1027,7 @@ impl App {
             };
             start_job(&self.s, ctx, "Bitte das Passwort eingeben …", job);
         }
-        self.run_agent_settings(ctx, acts.agent_auto, acts.beta);
+        self.run_agent_settings(ctx, acts.agent_auto, acts.kanal);
     }
 
     /// Hinweis auf eine neue Version des Agenten, mit Knopf zum Aktualisieren.
@@ -1029,7 +1054,12 @@ impl App {
             });
     }
 
-    fn run_agent_settings(&mut self, ctx: &egui::Context, agent_auto: Option<bool>, beta: Option<bool>) {
+    fn run_agent_settings(
+        &mut self,
+        ctx: &egui::Context,
+        agent_auto: Option<bool>,
+        kanal: Option<crate::kern::kanal::Kanal>,
+    ) {
         if let Some(on) = agent_auto {
             let job: fn(&State, &egui::Context) = if on {
                 |s, c| {
@@ -1052,20 +1082,20 @@ impl App {
             };
             start_job(&self.s, ctx, "Bitte das Passwort eingeben …", job);
         }
-        if let Some(on) = beta {
-            let job: fn(&State, &egui::Context) = if on {
-                |s, c| root_setting(s, c, &["channel", "beta"], "Vorabversionen (Beta) sind eingeschaltet.")
-            } else {
-                |s, c| {
-                    root_setting(
-                        s,
-                        c,
-                        &["channel", "stable"],
-                        "Vorabversionen (Beta) sind ausgeschaltet.",
-                    )
+        if let Some(neu) = kanal {
+            start_job(&self.s, ctx, "Bitte das Passwort eingeben …", move |s, c| {
+                let vorher = lock(s).kanal;
+                root_setting(
+                    s,
+                    c,
+                    &["channel", neu.name()],
+                    &format!("Update-Kanal geändert auf {}", neu.anzeige()),
+                );
+                if lock(s).kanal != vorher {
+                    lock(s).agent_update = None;
+                    agent_pruefen(s, c);
                 }
-            };
-            start_job(&self.s, ctx, "Bitte das Passwort eingeben …", job);
+            });
         }
     }
 
@@ -1103,7 +1133,7 @@ fn draw_row(ui: &mut egui::Ui, r: &mut Row, busy: bool, acts: &mut Actions) {
         name.context_menu(|ui| {
             if ui.button("Nie aktualisieren").clicked() {
                 acts.exclude = Some(r.pkg.id.clone());
-                ui.close_menu();
+                ui.close();
             }
         });
     });

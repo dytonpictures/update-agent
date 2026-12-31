@@ -35,7 +35,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Grafische Oberfläche öffnen (Standard ohne Befehl)
+    /// Grafische Oberfläche öffnen
     Gui {
         /// Unsichtbar im Infobereich (Tray) starten
         #[arg(long)]
@@ -164,10 +164,10 @@ enum Cmd {
         #[arg(long)]
         check: bool,
     },
-    /// Update-Kanal des Agenten anzeigen oder ändern: stable (Standard) oder beta (auch Vorabversionen)
+    /// Update-Kanal des Agenten anzeigen oder ändern: stable (Standard), beta oder early-access
     Channel {
         /// Neuer Kanal (ändern braucht Administratorrechte)
-        #[arg(value_parser = ["stable", "beta"])]
+        #[arg(value_parser = ["stable", "beta", "early-access"])]
         kanal: Option<String>,
     },
     /// (intern) Admin-Teile einer Installation aus der Oberfläche ausführen
@@ -214,6 +214,8 @@ enum Cmd {
         /// Linux-Manifest prüfen
         #[arg(long)]
         linux: bool,
+        #[arg(long)]
+        early_access: bool,
     },
     #[command(hide = true)]
     ElevatedInstall {
@@ -289,8 +291,15 @@ pub fn main() -> ExitCode {
 
 /// Gibt `Ok(false)` zurück, wenn einzelne Updates fehlgeschlagen sind.
 fn run(cli: Cli) -> Result<bool> {
-    match cli.cmd.unwrap_or(Cmd::Gui { tray: false }) {
-        Cmd::Gui { tray } => gui::run(tray).map(|_| true),
+    let Some(cmd) = cli.cmd else {
+        let tray = sys::running_installed() && Config::load().is_ok_and(|c| !c.show_on_start);
+        return gui::run(tray, true).map(|_| true);
+    };
+    match cmd {
+        Cmd::Gui { tray } => {
+            let hidden = tray && !Config::load().is_ok_and(|c| c.show_on_start);
+            gui::run(hidden, !hidden).map(|_| true)
+        }
         Cmd::Check { scope } => check(scope),
         Cmd::Update {
             scope,
@@ -426,14 +435,25 @@ fn run(cli: Cli) -> Result<bool> {
             println!("Signatur geschrieben: {}", out.display());
             Ok(true)
         }
-        Cmd::VerifyManifest { input, sig, linux } => {
+        Cmd::VerifyManifest {
+            input,
+            sig,
+            linux,
+            early_access,
+        } => {
             let key = ota::public_key().context(ota::NOT_CONFIGURED)?;
             let platform = if linux {
                 ota::Platform::Linux
             } else {
                 ota::Platform::Windows
             };
-            let m = ota::verify_for(platform, &std::fs::read(&input)?, &std::fs::read_to_string(&sig)?, &key)?;
+            let m = ota::verify_release(
+                platform,
+                early_access,
+                &std::fs::read(&input)?,
+                &std::fs::read_to_string(&sig)?,
+                &key,
+            )?;
             println!("Signatur gültig: Version {} ({} Datei(en))", m.version, m.files.len());
             Ok(true)
         }
@@ -487,6 +507,7 @@ fn run(cli: Cli) -> Result<bool> {
                 log(&format!("Update-Kanal: {k}"));
             }
             match selfupdate::channel() {
+                Kanal::EarlyAccess => println!("Update-Kanal: early-access (frühe Testversionen)"),
                 Kanal::Beta => println!("Update-Kanal: beta (auch Vorabversionen)"),
                 Kanal::Stabil => println!("Update-Kanal: stable (nur freigegebene Versionen)"),
             }
@@ -839,7 +860,7 @@ fn unattended_agent_update_allowed(cfg: &Config, admin: bool, quiet: bool) -> bo
 /// Gibt die installierte Version zurück; Fehler landen nur im Log.
 fn self_update_unattended() -> Option<String> {
     let result = (|| -> Result<Option<String>> {
-        let m = ota::latest_for(selfupdate::channel().vorabversionen())?;
+        let m = ota::latest_for(selfupdate::channel())?;
         if !selfupdate::is_newer(&m.version, installer::VERSION) {
             return Ok(None);
         }

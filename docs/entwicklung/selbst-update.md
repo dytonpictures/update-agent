@@ -20,7 +20,7 @@ Wege:
 
 Nach einem Update durch den Task startet sich die GUI selbst neu (Tray-Timer alle 10 min und nach jeder Suche, `gui::should_restart`, nur wenn nichts läuft) und meldet „von A auf B“ über `last-version.txt`.
 
-**Kanal (#18):** `selfupdate::channel()` liest `kanal.txt` im geschützten Programmordner, änderbar nur per UAC bzw. `update-agent channel beta|stable`. Beta nimmt über `ota::latest_for` die höchste Version aus der öffentlichen Release-Liste der GitHub-API (inkl. Vorabversionen, Tags nur `v` + Ziffern/Punkte), sonst `releases/latest`.
+**Kanal** wird über `update-agent channel stable|beta|early-access` mit Administratorrechten gesetzt. Stabil liest `releases/latest`. Beta berücksichtigt auch reguläre Vorabversionen, Early Access zusätzlich Tags mit `-early`. Die Auswahl erfordert Manifest und Signatur für die Plattform. Der Agent prüft die signierte Produktkennung und die numerische Version gegen den gewählten Tag.
 
 ## Linux
 

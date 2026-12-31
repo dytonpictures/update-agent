@@ -52,6 +52,10 @@ pub fn log_path() -> PathBuf {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Config {
+    #[serde(default)]
+    pub show_on_start: bool,
+    #[serde(default)]
+    pub suche: crate::kern::suche::Regeln,
     /// winget-IDs, die nie automatisch aktualisiert werden.
     #[serde(default)]
     pub exclude: Vec<String>,

@@ -46,7 +46,7 @@ Bedienbar per **Oberfläche** (Doppelklick) oder **Kommandozeile**, mit Ausschlu
 | Klare Fehlergründe | Schlägt ein Update fehl, steht der Grund im Tooltip, im Verlauf und im Log – bei winget die offizielle Beschreibung des Fehlercodes (z. B. „Die Anwendung wird zurzeit ausgeführt …“). Updates, die nur noch einen Neustart brauchen, zählen als erfolgreich. |
 | Agent-Update | Prüft bei jeder Suche, ob es eine neue Version des Agenten gibt, und zeigt sie im Fenster, im Tray-Menü, am Tray-Symbol und als Benachrichtigung. Mit eingerichteten automatischen Updates installiert der geplante Task sie selbst (abschaltbar); sonst auf Klick. Jede neue Version ist signiert und wird vor der Installation geprüft. Danach meldet der Agent „wurde von A auf B aktualisiert“ samt „Was ist neu“. |
 | Ausschlussliste | Einzelne Programme dauerhaft von Updates ausnehmen. |
-| Infobereich (Tray) | Läuft nach dem Schließen im Tray weiter, sucht alle 6 Stunden nach Updates; optional mit Windows starten. |
+| Infobereich (Tray) | Läuft nach dem Schließen im Tray weiter, sucht standardmäßig alle 6 Stunden nach Updates; optional mit Windows starten. |
 | Automatik | Täglicher oder wöchentlicher Lauf über die Windows-Aufgabenplanung. |
 | Log | Jede Aktion wird mit Zeitstempel protokolliert. |
 
@@ -87,7 +87,7 @@ Die Installation legt an:
 
 ## Auf andere PCs verteilen
 
-Verteilt wird über **GitHub-Releases** dieses öffentlichen Repositories. Jedes Release enthält `update-agent.exe` (x64), `update-agent-arm64.exe` (ARM64), je eine `.sha256`-Datei sowie `manifest.json` und `manifest.sig` für das Selbst-Update. Ab 0.4.8 kommen das Linux-Paket `update-agent_<version>_amd64.deb` (siehe [Linux](#linux-ubuntu)), ab 0.4.9 dessen eigenes signiertes Manifest `manifest-linux.json` / `manifest-linux.sig` (getrennt, weil ältere Windows-Agenten unbekannte Dateien im Manifest ablehnen) und je eine Software-Stückliste (SBOM, CycloneDX) für Windows und Linux dazu: `update-agent-sbom-windows.cdx.json`, `update-agent-sbom-linux.cdx.json` – sie listet alle enthaltenen Bibliotheken mit Version.
+Verteilt wird über **GitHub-Releases** dieses öffentlichen Repositories. Jedes Release enthält `update-agent.exe` (x64), `update-agent-arm64.exe` (ARM64), je eine `.sha256`-Datei sowie `manifest.json` und `manifest.sig` für das Selbst-Update. Ab 0.4.8 kommen das Linux-Paket `update-agent_<version>_amd64.deb` (siehe [Linux](#linux-ubuntu)), ab 0.4.11 dessen eigenes signiertes Manifest `manifest-linux.json` / `manifest-linux.sig` (getrennt, weil ältere Windows-Agenten unbekannte Dateien im Manifest ablehnen) und je eine Software-Stückliste (SBOM, CycloneDX) für Windows und Linux dazu: `update-agent-sbom-windows.cdx.json`, `update-agent-sbom-linux.cdx.json` – sie listet alle enthaltenen Bibliotheken mit Version.
 
 ### Neue Version veröffentlichen
 
@@ -100,8 +100,8 @@ Verteilt wird über **GitHub-Releases** dieses öffentlichen Repositories. Jedes
    ```
 
    Die Pipeline bricht ab, wenn der Tag nicht zur Version in `Cargo.toml` passt, der CHANGELOG-Abschnitt fehlt oder der Signaturschlüssel fehlt bzw. nicht zum eingebauten öffentlichen Schlüssel passt. Einmalige Einrichtung des Schlüssels: [docs/ota-einrichten.md](docs/ota-einrichten.md).
-3. Das Release entsteht als **Vorabversion** (pre-release). Installierte Agenten aktualisieren sich darauf noch **nicht** – sie holen nur die „neueste“ Version (`releases/latest`). Zum Ausprobieren die EXE aus dem Release von Hand laden.
-4. **Freigeben:** Release auf GitHub bearbeiten, „Set as a pre-release“ abwählen und „Set as the latest release“ anhaken. Ab dann aktualisieren sich alle installierten Agenten.
+3. Die Pipeline veröffentlicht `vX.Y.Z` als **Beta**, `vX.Y.Z-early` als **Early Access**. Für jeden neuen Build die numerische Version erhöhen.
+4. Nur eine reguläre Beta auf GitHub freigeben. Dazu „Set as a pre-release“ abwählen und „Set as the latest release“ anhaken. Für Early Access zuerst eine höhere Beta bauen.
    **Im Notfall zurückziehen** (solange es eine Vorabversion ist): Release und Tag löschen (`git push --delete origin v0.4.6`). Ist eine Version schon freigegeben, hilft nur eine neue, höhere Version – Agenten installieren nie eine ältere.
 
 ### Auf einem anderen PC installieren
@@ -128,7 +128,7 @@ Danach hält sich der Agent selbst aktuell (siehe [Selbst-Update](#selbst-update
 - **Mit automatischen Updates** (geplanter Task) installiert der nächste Lauf die neue Version selbst, ohne Rückfrage – abschaltbar unter *Einstellungen → Update-Agent selbst* (`disable_agent_auto_update`). Die Oberfläche startet sich danach von allein neu, sobald nichts mehr läuft.
 - **Ohne Task:** Hinweis „Update-Agent X ist bereit“ mit „Jetzt installieren“ (Windows fragt nach Administratorrechten) oder `update-agent self-update`.
 - Ein Build ohne eingebauten Schlüssel meldet „Agent-Updates sind in diesem Build nicht eingerichtet“ und installiert nie etwas.
-- **Beta (Vorabversionen testen):** Unter *Einstellungen → Allgemein → Update-Agent selbst* oder mit `update-agent channel beta` (bzw. `stable`). Dann bekommt der PC auch Vorabversionen, bevor sie für alle freigegeben sind – Probleme bitte über „Fehlerbericht erstellen“ melden (der Bericht nennt „Beta“). Die Einstellung liegt im geschützten Programmordner (`kanal.txt`), Ändern fragt deshalb nach Administratorrechten. Die Liste der Releases kommt von der öffentlichen GitHub-API; Signatur, Prüfsumme und „nur höhere Version“ gelten genauso. Zurück auf „stable“: Der PC bleibt auf seiner Version, bis eine freigegebene Version sie überholt.
+- **Update-Kanal** unter *Einstellungen → Allgemein* oder per `update-agent channel stable`, `beta` oder `early-access`. **Stabil** ist voreingestellt und folgt GitHub „Latest“. **Beta** erhält zusätzlich reguläre Vorabversionen. **Early Access** erhält auch frühe Testversionen. Die Wahl gilt für alle Benutzer und erfordert Administratorrechte. Der Agent prüft Signatur und Prüfsumme und installiert nur höhere Versionen. Beim Wechsel zurück auf Stabil bleibt die installierte Version erhalten, bis sie überholt wird.
 
 > Hinweis: Auf PCs mit aktivem **Smart App Control** wird die (noch unsignierte) EXE blockiert – siehe [Smart App Control & Signierung](#smart-app-control--signierung).
 
@@ -136,7 +136,7 @@ Ohne Installation läuft die EXE auch direkt (z. B. aus „Downloads“); automa
 
 ## Oberfläche
 
-Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das Fenster:
+Mit `update-agent gui` öffnest du das Fenster direkt. Die installierte EXE startet ohne Argumente standardmäßig im Infobereich. Ein zweiter Start zeigt das Fenster.
 
 ```
 ┌─ Update-Agent ──────────────────────────────────────────────────────┐
@@ -152,12 +152,12 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Navigation links als Baum:** *Übersicht* (Updates, Verlauf) und *Einstellungen* (Allgemein, Automatisch installieren, Ausschlüsse, Info).
-  - **Allgemein:** Mit Windows starten, Benachrichtigungen, Paketquellen (Chocolatey an/aus).
+- **Navigation** links oder bei schmalen Fenstern oben. Die Einstellungen lassen sich auch bei geringer Fensterhöhe durchblättern.
+  - **Allgemein** enthält Startverhalten, Suchregeln, Benachrichtigungen, Paketquellen und Update-Kanal.
   - **Automatisch installieren:** täglich oder an einem Wochentag, mit Status „eingerichtet / nicht eingerichtet“.
   - **Ausschlüsse:** Liste mit *Entfernen*, Feld zum *Hinzufügen*.
   - **Info:** Version, Rechte, Programmpfad (geschützt?), Konfiguration und Log mit *Öffnen*.
-- Beim Start wird sofort nach Updates gesucht (erneut: **F5**). Die Statuszeile zeigt „✓ Alles aktuell“ bzw. die Anzahl offener Updates und wann zuletzt gesucht wurde.
+- Beim sichtbaren Programmstart wird sofort nach Updates gesucht (erneut: **F5**). Die Statuszeile zeigt „✓ Alles aktuell“ bzw. die Anzahl offener Updates und wann zuletzt gesucht wurde.
 - Per Häkchen auswählen (oder **Alle auswählen / Keine**), dann **„N Updates installieren“**. Während der Installation zeigt ein **Fortschrittsbalken** „2 von 5“.
 - Pfeile zeigen die Richtung: **↑** (grün) = Update, **↓** (orange) = Downgrade, **=** = gleiche Version.
 - Das **„…“-Menü** jeder Zeile bietet: *Andere Version wählen (auch älter)*, *Wieder neueste Version verwenden*, *Von Updates ausschließen*. Ausgeschlossene Programme stehen eingeklappt unter **„Ausgeschlossen“**. Nach einem erfolgreichen Downgrade wird das Programm automatisch ausgeschlossen.
@@ -171,7 +171,7 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
 ### Infobereich (Tray)
 
 - **Fenster schließen** = der Agent läuft im Infobereich (unten rechts) weiter.
-- **Beim Start** öffnet sich das Fenster nur, wenn man den Agenten selbst startet (Startmenü, Desktop, Doppelklick). Beim Hochfahren, nach der Installation und nach einem Update startet er nur im Infobereich.
+- **Beim Start** bleibt der installierte Agent standardmäßig im Infobereich. Unter *Allgemein* kannst du das Fenster beim Start einblenden lassen. Ohne verfügbares Tray öffnet sich das Fenster automatisch.
 - **Linksklick** auf das Symbol öffnet das Fenster wieder.
 - **Rechtsklick** öffnet das **Schnellmenü** – für die meisten Fälle braucht man das Fenster gar nicht:
 
@@ -192,9 +192,9 @@ Ein **Doppelklick** auf `update-agent.exe` (oder `update-agent gui`) öffnet das
   ```
 
 - Ein **oranger Punkt** am Symbol zeigt verfügbare Updates (oder einen nötigen Neustart); der Tooltip nennt den Status.
-- Im Hintergrund wird **alle 6 Stunden** gesucht (installiert wird nur auf Klick). Im Akkubetrieb wartet die Suche, bis das Netzteil wieder dran ist; auch beim Hochfahren mit Akku wird erst dann gesucht. Eine Suche per Klick läuft immer.
+- **Hintergrundsuche** läuft standardmäßig alle sechs Stunden im Netzbetrieb. Unter *Allgemein* lassen sich Suche, Abstand (15 bis 1440 Minuten), Akkubetrieb und lokales Zeitfenster einstellen. Gleiche Grenzen erlauben den ganzen Tag, ein Ende vor dem Beginn gilt für die folgende Nacht. Der laufende Agent prüft jede Minute, ob die Suche fällig und erlaubt ist. Manuelles Suchen bleibt möglich und startet das Intervall neu. Automatische Installationen haben einen eigenen Zeitplan.
 - „Neu starten“ ist nur aktiv, wenn Windows oder ein Installer einen Neustart verlangt und gerade nichts installiert wird.
-- **„Mit Windows starten“** (*Einstellungen → Allgemein → Start*) trägt den Agenten in den Autostart ein; er startet dann unsichtbar im Tray (`update-agent gui --tray`).
+- **„Mit Windows starten“** schaltet den Autostart ein. Ob dabei das Fenster erscheint, bestimmst du separat.
 - Es läuft immer nur **eine Instanz** – ein zweiter Start holt das vorhandene Fenster nach vorn.
 
 ## Kommandozeile
@@ -224,7 +224,7 @@ update-agent exclude list
 update-agent log                    # letzte 30 Log-Einträge
 update-agent log -l 100
 
-update-agent gui --tray             # unsichtbar im Infobereich starten
+update-agent gui --tray             # Start gemäß gespeicherter Fenstereinstellung
 update-agent test-notification      # Testbenachrichtigung anzeigen
 update-agent self-update --check     # neue Agent-Version vorhanden?
 update-agent self-update             # Agent auf die neueste Version aktualisieren (fragt nach Adminrechten)
@@ -349,15 +349,15 @@ Abwandlungen mit apt (Linux Mint, Pop!_OS, Zorin, Kubuntu) sollten genauso laufe
 für alle Benutzer brauchen Rootrechte, Flatpak-Apps nur für den eigenen Benutzer nicht.
 
 **Installieren:** Ab Version 0.4.8 hängt das Paket `update-agent_<version>_amd64.deb` mit seiner
-`.sha256`-Datei an jedem [Release](https://github.com/dytonpictures/update-agent/releases). Ab 0.4.9 gibt es
+`.sha256`-Datei an jedem [Release](https://github.com/dytonpictures/update-agent/releases). Ab 0.4.11 gibt es
 dazu `update-agent_<version>_arm64.deb` für ARM-Rechner (zum Beispiel Raspberry Pi 4/5 mit 64-Bit-Ubuntu oder
-Ubuntu auf ARM-Servern). Zwischenstände gibt es unter *Actions → Linux-Build → Artifacts*. Ab 0.4.9
+Ubuntu auf ARM-Servern). Zwischenstände gibt es unter *Actions → Linux-Build → Artifacts*. Ab 0.4.11
 aktualisiert sich der Agent danach selbst und wählt dabei das Paket für den eigenen Prozessor
 (siehe unten, „Neue Versionen des Agenten“).
 
 ```bash
-sha256sum -c update-agent_0.4.9_amd64.deb.sha256   # auf ARM: ..._arm64.deb.sha256
-sudo apt install ./update-agent_0.4.9_amd64.deb    # auf ARM: ..._arm64.deb
+sha256sum -c update-agent_0.4.11_amd64.deb.sha256   # auf ARM: ..._arm64.deb.sha256
+sudo apt install ./update-agent_0.4.11_amd64.deb    # auf ARM: ..._arm64.deb
 ```
 
 Danach steht **Update-Agent** im Startmenü (Anwendungen). Ab der nächsten Anmeldung startet das Symbol im
@@ -367,8 +367,8 @@ Infobereich von selbst.
 „… installieren“ installiert die angehakten Updates. Für System-Updates fragt Ubuntu einmal nach dem Passwort.
 Rechtsklick auf ein Update → „Nie aktualisieren“. Schließt man das Fenster, läuft der Agent im Infobereich weiter.
 
-**Symbol im Infobereich:** sucht beim Anmelden und dann alle 6 Stunden nach Updates (im Akkubetrieb nicht –
-das wird nachgeholt) und meldet neue Updates. Menü: Status, Update-Agent öffnen, Jetzt suchen, Alle Updates
+**Symbol im Infobereich** sucht nach den unter *Allgemein* gewählten Regeln (standardmäßig alle sechs Stunden
+im Netzbetrieb) und meldet neue Updates. Menü: Status, Update-Agent öffnen, Jetzt suchen, Alle Updates
 installieren, Beenden. Abschalten im Fenster unter *Allgemein → Beim Anmelden im Infobereich starten*.
 Unter GNOME braucht es dafür die Erweiterung „AppIndicator“ (bei Ubuntu schon dabei).
 
@@ -381,19 +381,19 @@ update-agent update       # anzeigen, nachfragen, installieren
 update-agent update --yes # ohne Rückfrage
 update-agent tray         # nur das Symbol im Infobereich
 update-agent self-update  # neue Version des Agenten installieren (--check: nur prüfen)
-update-agent channel      # Update-Kanal anzeigen; sudo update-agent channel beta|stable ändert ihn
+update-agent channel      # Update-Kanal anzeigen; sudo update-agent channel stable|beta|early-access ändert ihn
 sudo update-agent agent-auto-update on|off   # neue Agent-Versionen bei den automatischen Updates
 ```
 
-**Neue Versionen des Agenten** (ab 0.4.9, wie unter Windows): Nach jeder Suche schaut der Agent im
+**Neue Versionen des Agenten** (ab 0.4.11, wie unter Windows): Nach jeder Suche schaut der Agent im
 öffentlichen Release nach einer neuen Version. Gibt es eine, steht im Fenster „Neue Version … ist da“ mit
 dem Knopf *Jetzt aktualisieren* (fragt nach dem Passwort), das Symbol im Infobereich meldet sie einmal.
 Sind die automatischen Updates an, installiert der systemd-Timer sie ohne Rückfrage – abschalten im Fenster
 unter *Allgemein → Update-Agent automatisch aktualisieren* (fragt nach dem Passwort, gilt für alle) oder mit
-`sudo update-agent agent-auto-update off`. Dort lässt sich auch *Vorabversionen testen (Beta)* einschalten. Installiert wird nur, was mit dem
+`sudo update-agent agent-auto-update off`. Unter *Allgemein* wählst du Stabil, Beta oder Early Access. Installiert wird nur, was mit dem
 eingebauten Schlüssel signiert ist (`manifest-linux.json`), neuer ist und Größe und SHA256 aus dem Manifest
 hat. Der Teil mit Rootrechten lädt und prüft alles selbst. Fenster und Symbol starten danach von selbst
-mit der neuen Version neu. Kanal *beta* (auch Vorabversionen) steht in `/etc/update-agent/kanal.txt`.
+mit der neuen Version neu. Die Kanalwahl steht in `/etc/update-agent/kanal.txt`.
 
 **Rootrechte:** Gesucht wird ohne Rootrechte. Zum Installieren startet sich der Agent über `pkexec` neu,
 das nach dem Passwort fragt (wie die UAC-Abfrage unter Windows). Ohne `pkexec` geht `sudo update-agent update`.
@@ -424,16 +424,15 @@ und kann nur zusätzlich ausschließen. Das Fenster schreibt dorthin (Ausschlüs
 
 Smart App Control blockiert auch lokale Rust-Builds (Cargo erzeugt und startet unsignierte Hilfsprogramme). Deshalb wird **in der Cloud** gebaut:
 
-- Jeder Push auf `main` startet den Workflow **Build** (`.github/workflows/build.yml`): Tests → Release-Build → EXE als Artefakt.
-- Ein Tag `v*` erstellt zusätzlich ein GitHub-Release:
+- Jeder Push auf `main` startet den Workflow **Build** (`.github/workflows/build.yml`): CI → parallele Windows- und Linux-Builds → EXE- und DEB-Artefakte.
+- Ein Tag `vX.Y.Z` oder `vX.Y.Z-early` auf einem Commit aus `main` erstellt nach den Prüfungen eine GitHub-Vorabversion:
 
   ```powershell
   git tag v0.1.0
   git push origin v0.1.0
   ```
 
-**Debug-Build zum Ausprobieren:** Jeder Push auf einen Branch `claude/…` (oder *Actions → Debug-Build →
-Run workflow*) baut zusätzlich eine Debug-Fassung (`.github/workflows/debug-build.yml`). Download unter dem
+**Debug-Build zum Ausprobieren:** Über *Actions → Debug-Build → Run workflow* entsteht eine Debug-Fassung (`.github/workflows/debug-build.yml`). Download unter dem
 Lauf → *Artifacts* → `update-agent-debug`. Sie schreibt ein ausführliches Protokoll
 (`%LOCALAPPDATA%\update-agent\update-agent-debug.log`: jeder gestartete Prozess mit Argumenten, Dauer,
 Exit-Code und Ausgabe, PowerShell-Skripte, Aufgaben, Tray-Aktionen), zeigt mit **F12** ein Diagnose-Fenster
@@ -463,7 +462,9 @@ src/
 │   ├── quelle.rs     Schnittstelle jeder Quelle (suchen, installieren)
 │   ├── ablauf.rs     Gemeinsamer Ablauf: alle Quellen suchen, Auswahl installieren, Bericht
 │   ├── ausschluss.rs Ausschlüsse; bearbeitbare Liste mit Mehrfachauswahl und Rückgängig
-│   ├── kanal.rs      Update-Kanal (stabil, beta) und seine Kanal-Datei
+│   ├── kanal.rs      Update-Kanal (Stabil, Beta, Early Access) und Kanal-Datei
+│   ├── suche.rs      Regeln und Zeitfenster für die Hintergrundsuche
+│   ├── ansicht.rs    Gemeinsame Navigation und Suchstatus
 │   └── rollback.rs   Rückweg nach einem fehlerhaften Agent-Update (Entscheidung, Sperrliste)
 ├── win/              Windows
 │   ├── cli.rs        Kommandozeile (clap) und Ablauf von check/update

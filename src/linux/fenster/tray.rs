@@ -21,8 +21,6 @@ use std::time::{Duration, SystemTime};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-/// Wie oft im Hintergrund nach Updates gesucht wird.
-const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// Sperre: nur ein Tray-Symbol je Benutzer.
 const TRAY_LOCK: &str = "tray.lock";
 /// Datei, die das Fenster nach einer Installation berührt – dann sucht der Tray neu.
@@ -50,16 +48,24 @@ fn lock(s: &Shared) -> std::sync::MutexGuard<'_, Status> {
     s.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Ist die Hintergrundsuche fällig? `elapsed`: `None` = noch nie gesucht, `Some(None)` = Uhr wurde
-/// zurückgestellt. Im Akkubetrieb nie – sie wird nachgeholt, sobald das Netzteil dran ist.
-fn search_due(elapsed: Option<Option<Duration>>, on_battery: bool) -> bool {
-    if on_battery {
-        return false;
+// Fenster und Tray laufen in getrennten Prozessen. Die Änderungszeit genügt.
+pub(super) fn letzte_suche() -> Option<SystemTime> {
+    std::fs::metadata(proc::runtime_dir()?.join("letzte-suche"))
+        .ok()?
+        .modified()
+        .ok()
+}
+
+pub(super) fn suche_beendet() {
+    if !proc::is_root() {
+        if let Some(dir) = proc::runtime_dir() {
+            let _ = std::fs::write(dir.join("letzte-suche"), b"");
+        }
     }
-    match elapsed {
-        None | Some(None) => true,
-        Some(Some(d)) => d >= CHECK_INTERVAL,
-    }
+}
+
+pub(super) fn suche_faellig(letzte: Option<SystemTime>) -> bool {
+    Config::load_user().is_ok_and(|c| c.suche.faellig(letzte, proc::on_battery(), &proc::local_time_hm()))
 }
 
 /// Erste Zeile im Menü: was gerade los ist.
@@ -123,6 +129,7 @@ fn search_job(s: &Shared) {
         }
     };
     let found = search(&cfg);
+    suche_beendet();
     let total = found.total();
     let notify = {
         let mut g = lock(s);
@@ -277,7 +284,7 @@ pub fn run() -> Result<()> {
 
     let s: Shared = Arc::default();
     // Beim Start suchen – außer im Akkubetrieb, dann übernimmt das die Hintergrundsuche.
-    if !proc::on_battery() {
+    if suche_faellig(letzte_suche()) {
         start(&s, "Suche nach Updates …", search_job);
     }
 
@@ -294,8 +301,8 @@ pub fn run() -> Result<()> {
                 }
                 let stamp = changed_stamp();
                 let window_installed = stamp != seen_stamp;
-                let elapsed = lock(&s2).last_search.map(|t| t.elapsed().ok());
-                if (window_installed || search_due(elapsed, proc::on_battery()))
+                let letzte = lock(&s2).last_search.max(letzte_suche());
+                if suche_faellig(if window_installed { None } else { letzte })
                     && start(&s2, "Suche nach Updates …", search_job)
                 {
                     seen_stamp = stamp;
@@ -344,16 +351,6 @@ pub fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn background_search_waits_for_power() {
-        assert!(search_due(None, false));
-        assert!(!search_due(None, true));
-        assert!(search_due(Some(None), false));
-        assert!(!search_due(Some(Some(Duration::from_secs(60))), false));
-        assert!(search_due(Some(Some(CHECK_INTERVAL)), false));
-        assert!(!search_due(Some(Some(CHECK_INTERVAL)), true));
-    }
 
     #[test]
     fn menu_says_what_is_going_on() {
