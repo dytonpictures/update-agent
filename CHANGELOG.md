@@ -8,18 +8,23 @@ Aufbau für Nutzer (einfache Sprache, ohne Emojis – die kann das Fenster unter
 `### Neu`, `### Verbessert`, `### Behoben`, `### Geplant (noch nicht in dieser Version)`. Jeder Punkt sagt,
 was sich für dich ändert.
 
-## 0.4.9
+## 0.4.11
 
 ### Neu
 
-- Linux: Es gibt jetzt auch ein Paket für ARM-Rechner (`update-agent_0.4.9_arm64.deb`), zum Beispiel für
+- Du kannst zwischen Stabil, Beta und Early Access wählen. Die Wahl gilt für den ganzen Rechner.
+- Unter „Allgemein“ kannst du einstellen, wann und wie oft nach Updates gesucht wird und ob die Suche auch im Akkubetrieb läuft.
+- Windows startet den installierten Agenten standardmäßig im Infobereich. Wenn du das Fenster gleich sehen möchtest, kannst du das separat einstellen.
+- Auf schmalen Fenstern wandert die Navigation nach oben. Du siehst den Kanal und den Stand der letzten Suche in der Übersicht.
+
+- Linux: Es gibt jetzt auch ein Paket für ARM-Rechner (`update-agent_0.4.11_arm64.deb`), zum Beispiel für
   einen Raspberry Pi mit 64-Bit-Ubuntu. Das Selbst-Update holt automatisch das Paket, das zum Rechner passt.
 - Linux: Der Update-Agent aktualisiert sich jetzt selbst, wie unter Windows. Gibt es eine neue Version,
   steht im Fenster ein Hinweis mit dem Knopf „Jetzt aktualisieren“. Sind die automatischen Updates an,
   passiert das ohne Rückfrage. Installiert wird nur eine geprüfte, neuere Version. Wirksam ab dem
-  nächsten Update nach 0.4.9.
+  nächsten Update nach 0.4.11.
 - Linux: Unter „Allgemein“ gibt es jetzt wie unter Windows „Update-Agent automatisch aktualisieren“
-  und „Vorabversionen testen (Beta)“. Beides gilt für alle Benutzer, darum fragt Ubuntu nach dem Passwort.
+  und die Auswahl des Update-Kanals. Beides gilt für alle Benutzer, darum fragt Ubuntu nach dem Passwort.
 
 ### Behoben
 

@@ -12,7 +12,7 @@ Selbst-Update: `selbst-update.md`.
 
 **Rechtetrennung (`elevated.rs`):** Die GUI läuft ohne Admin. Für Chocolatey/Windows Update startet sie die eigene EXE per UAC mit dem internen Befehl `elevated-install --choco <id[=version]> --windows --result <json>`; das Ergebnis kommt als JSON-Datei (`Report`) zurück. Der elevated Prozess aktualisiert nur Chocolatey-Pakete, die eine frische `choco outdated`-Abfrage bestätigt.
 
-**GUI (`gui.rs`, `gui/pages.rs`):** Zustand liegt in `State = Arc<Mutex<Shared>>`. Arbeit läuft in Hintergrund-Threads über `start_job`, das atomar `busy` prüft/setzt (es läuft immer nur ein Job), Panics abfängt und danach `ctx.request_repaint()` aufruft. Einzelinstanz über einen benannten Mutex; ein zweiter Start holt das bestehende Fenster nach vorn. Fenster schließen = Verstecken in den Tray (`tray.rs`), dort Hintergrundsuche alle 6 Stunden (Minuten-Takt nach der Uhr, im Akkubetrieb ausgesetzt – `background_search_due`). Lade-Symbole nur über `gui::spinner` (4 Bilder/s), nie `egui::Spinner` (zeichnet ununterbrochen, kostet Akku). `pages.rs` enthält Navigation/Seiten und den Installations-Dialog.
+**GUI (`gui.rs`, `gui/pages.rs`):** Zustand liegt in `State = Arc<Mutex<Shared>>`. Arbeit läuft in Hintergrund-Threads über `start_job`, das atomar `busy` prüft/setzt (es läuft immer nur ein Job), Panics abfängt und danach `ctx.request_repaint()` aufruft. Einzelinstanz über einen benannten Mutex; ein zweiter Start holt das bestehende Fenster nach vorn. Fenster schließen = Verstecken in den Tray (`tray.rs`), dort Hintergrundsuche nach `kern::suche::Regeln` im Minutentakt. Bei `gui --tray` entscheidet `show_on_start` über die Sichtbarkeit. Lade-Symbole nur über `gui::spinner` (4 Bilder/s), nie `egui::Spinner` (zeichnet ununterbrochen, kostet Akku). `pages.rs` enthält Navigation/Seiten und den Installations-Dialog.
 
 **Tray (`tray.rs`):** muda ruft den Menü-Handler auf, während der angeklickte Eintrag ausgeliehen ist – im Handler das Menü nie ändern oder verwerfen (sonst Abbruch ohne Unwind). Aktionen werden in `PENDING` vorgemerkt und per `timer::once` danach ausgeführt.
 
@@ -33,4 +33,4 @@ Selbst-Update: `selbst-update.md`.
 
 **Benachrichtigungen (`notify.rs`):** Toasts über PowerShell mit eigener App-ID (`HKCU\Software\Classes\AppUserModelId\UpdateAgent`, Absender „Update-Agent“ mit Symbol).
 
-**Debug-Build (`debug.rs`, Feature `debug-tools`):** nur über `.github/workflows/debug-build.yml` (Branches `claude/**`, Artefakt, nie Release): ausführliches Protokoll `update-agent-debug.log`, Diagnosefenster mit F12, Version mit „+debug“. Hooks über `debug::trace(|| …)` kosten im normalen Build nichts.
+**Debug-Build (`debug.rs`, Feature `debug-tools`):** nur über `.github/workflows/debug-build.yml` (manuell, Artefakt, nie Release): ausführliches Protokoll `update-agent-debug.log`, Diagnosefenster mit F12, Version mit „+debug“. Hooks über `debug::trace(|| …)` kosten im normalen Build nichts.

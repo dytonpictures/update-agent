@@ -3,19 +3,20 @@
 //! Eine Einstellung aus dem Benutzerprofil dürfte nur einschränken; „Beta“ gibt aber mehr frei – darum nie von dort.
 
 /// Ein Update-Kanal. Weitere Kanäle kommen hier dazu; die Oberfläche zeigt die Auswahl nach `alle()`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Kanal {
     /// Nur freigegebene Versionen.
+    #[default]
     Stabil,
     /// Auch Vorabversionen.
     Beta,
+    EarlyAccess,
 }
 
 impl Kanal {
     /// Alle Kanäle in der Reihenfolge der Auswahlliste.
-    #[allow(dead_code)] // Die Oberfläche zeigt die Auswahl mit Ticket 20.
     pub fn alle() -> &'static [Kanal] {
-        &[Kanal::Stabil, Kanal::Beta]
+        &[Kanal::Stabil, Kanal::Beta, Kanal::EarlyAccess]
     }
 
     /// Name für die Kommandozeile und die Kanal-Datei.
@@ -23,21 +24,47 @@ impl Kanal {
         match self {
             Kanal::Stabil => "stable",
             Kanal::Beta => "beta",
+            Kanal::EarlyAccess => "early-access",
         }
     }
 
     /// Beschriftung in der Oberfläche (einfache Sprache).
-    #[allow(dead_code)] // Die Oberfläche zeigt die Auswahl mit Ticket 20.
     pub fn anzeige(self) -> &'static str {
         match self {
-            Kanal::Stabil => "Stabil (nur freigegebene Versionen)",
-            Kanal::Beta => "Beta (auch Vorabversionen)",
+            Kanal::Stabil => "Stabil",
+            Kanal::Beta => "Beta",
+            Kanal::EarlyAccess => "Early Access",
         }
+    }
+
+    /// Erst nach der Systemabfrage den gespeicherten Wert erneut lesen.
+    pub fn auswahl(self, ui: &mut eframe::egui::Ui, erlaubt: bool) -> Option<Self> {
+        let mut neu = self;
+        ui.add_space(6.0);
+        ui.strong("Update-Kanal");
+        ui.add_enabled_ui(erlaubt, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for &k in Self::alle() {
+                    ui.radio_value(&mut neu, k, k.anzeige());
+                }
+            });
+        });
+        ui.weak(match self {
+            Self::Stabil => "Nur die neueste freigegebene Version.",
+            Self::Beta => "Zusätzlich reguläre Vorabversionen vor der Freigabe.",
+            Self::EarlyAccess => "Auch frühe Testversionen vor der Beta. Funktionen können noch unvollständig sein.",
+        });
+        ui.weak(if erlaubt {
+            "Gilt für alle Benutzer. Ein Wechsel installiert keine ältere Version."
+        } else {
+            "Zum Wechseln muss der Agent installiert und bereit sein."
+        });
+        (erlaubt && neu != self).then_some(neu)
     }
 
     /// Darf dieser Kanal Vorabversionen installieren?
     pub fn vorabversionen(self) -> bool {
-        self == Kanal::Beta
+        self != Kanal::Stabil
     }
 
     /// Kanal aus dem Inhalt der Kanal-Datei; fehlt sie oder ist sie unbekannt, gilt der stabile Kanal.
@@ -45,7 +72,7 @@ impl Kanal {
         text.and_then(|t| Kanal::aus_name(t.trim())).unwrap_or(Kanal::Stabil)
     }
 
-    /// Kanal aus einem Namen der Kommandozeile (`stable`, `beta`).
+    /// Kanal aus einem Namen der Kommandozeile (`stable`, `beta`, `early-access`).
     pub fn aus_name(name: &str) -> Option<Kanal> {
         Kanal::alle()
             .iter()
@@ -54,11 +81,12 @@ impl Kanal {
     }
 
     /// Inhalt der Kanal-Datei; `None` heißt: Datei löschen (stabil ist der Standard).
-    #[cfg_attr(not(windows), allow(dead_code))] // Unter Linux schreibt `set_beta` die Datei selbst.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn dateiinhalt(self) -> Option<&'static str> {
         match self {
             Kanal::Stabil => None,
             Kanal::Beta => Some("beta\n"),
+            Kanal::EarlyAccess => Some("early-access\n"),
         }
     }
 }
@@ -104,7 +132,7 @@ mod tests {
     #[test]
     fn auswahlliste_ist_vollstaendig_und_eindeutig() {
         let alle = Kanal::alle();
-        assert_eq!(alle, [Kanal::Stabil, Kanal::Beta]);
+        assert_eq!(alle, [Kanal::Stabil, Kanal::Beta, Kanal::EarlyAccess]);
         assert_eq!(alle[0], Kanal::Stabil, "der Standard steht oben");
         for k in alle {
             assert!(!k.anzeige().is_empty());

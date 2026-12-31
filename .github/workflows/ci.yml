@@ -1,11 +1,8 @@
-# Prüft jeden Push (alle Branches) und jeden Pull Request:
-# Formatierung, Clippy, Tests und die Abhängigkeiten (Sicherheitslücken, Lizenzen, Herkunft).
-# Zusätzlich läuft die Abhängigkeits-Prüfung wöchentlich, damit neu bekannt gewordene
-# Sicherheitslücken auch ohne Code-Änderung auffallen.
 name: CI
 
 on:
-  push:
+  workflow_call:
+  merge_group:
   pull_request:
   schedule:
     - cron: "0 5 * * 1" # montags 05:00 UTC
@@ -15,28 +12,43 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
 
 jobs:
+  workflows:
+    if: github.event_name != 'schedule'
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: GitHub Actions prüfen
+        run: |
+          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o actionlint.tgz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tgz" | sha256sum -c -
+          tar xzf actionlint.tgz actionlint
+          ./actionlint
+
   check:
     name: Format, Clippy, Tests
     if: github.event_name != 'schedule'
-    runs-on: windows-latest
+    timeout-minutes: 30
+    runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - uses: ./.github/actions/rust
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: github.ref_type != 'tag'
 
       - name: Formatierung
         run: cargo fmt --check
@@ -55,17 +67,17 @@ jobs:
   linux:
     name: Linux (Ubuntu) – Format, Clippy, Tests
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - uses: ./.github/actions/rust
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: github.ref_type != 'tag'
 
       - name: Entwicklerpakete für Fenster und Tray (GTK, AppIndicator, xdo)
         run: |
@@ -80,12 +92,27 @@ jobs:
 
   deps:
     name: Abhängigkeiten (Sicherheit, Lizenzen, Herkunft)
-    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
+          arguments: --all-features --locked
           command: check advisories bans licenses sources
+
+  required:
+    name: CI erfolgreich
+    if: always() && github.event_name != 'schedule'
+    needs: [workflows, check, linux, deps]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Alle Pflichtprüfungen erfolgreich?
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"

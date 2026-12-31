@@ -83,10 +83,10 @@ enum Cmd {
         #[arg(long)]
         check: bool,
     },
-    /// Update-Kanal des Agenten anzeigen oder ändern: stable (Standard) oder beta (auch Vorabversionen)
+    /// Update-Kanal des Agenten anzeigen oder ändern: stable (Standard), beta oder early-access
     Channel {
         /// Neuer Kanal (ändern braucht Rootrechte)
-        #[arg(value_parser = ["stable", "beta"])]
+        #[arg(value_parser = ["stable", "beta", "early-access"])]
         kanal: Option<String>,
     },
     /// Neue Versionen des Agenten bei den automatischen Updates ohne Rückfrage installieren (on, Standard)
@@ -110,6 +110,8 @@ enum Cmd {
 /// Einstellungen. Für den Root-Teil gilt nur `/etc/update-agent/config.json` (gehört root).
 #[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 struct Config {
+    #[serde(default)]
+    suche: crate::kern::suche::Regeln,
     /// Paket-IDs, die nie aktualisiert werden.
     #[serde(default)]
     exclude: Vec<String>,
@@ -740,10 +742,10 @@ fn run(cli: Cli) -> Result<bool> {
         Cmd::SelfUpdate { check } => self_update(check),
         Cmd::Channel { kanal } => {
             if let Some(k) = kanal {
-                selfupdate::set_beta(k == "beta")?;
+                selfupdate::set_channel(crate::kern::kanal::Kanal::aus_name(&k).context("Unbekannter Kanal")?)?;
                 log(&format!("Update-Kanal: {k}"));
             }
-            println!("Update-Kanal: {}", selfupdate::name(selfupdate::beta()));
+            println!("Update-Kanal: {}", selfupdate::channel().name());
             Ok(true)
         }
         Cmd::AgentAutoUpdate { state } => {

@@ -14,9 +14,6 @@ use std::thread;
 use std::time::Duration;
 
 pub(crate) const TITLE: &str = "Update-Agent";
-/// Wie oft im Hintergrund nach Updates gesucht wird.
-const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
-
 const GREEN: Color32 = Color32::from_rgb(60, 160, 90);
 const ORANGE: Color32 = Color32::from_rgb(230, 140, 20);
 
@@ -72,6 +69,8 @@ pub(crate) struct Shared {
     pub searching_win: bool,
     /// Uhrzeit der letzten abgeschlossenen Suche.
     pub last_search: Option<String>,
+    letzter_lauf: Option<std::time::SystemTime>,
+    suchfehler: bool,
     /// Fortschritt der laufenden Installation (erledigt, gesamt).
     pub progress: Option<(usize, usize)>,
     pub apps: Vec<AppRow>,
@@ -115,8 +114,8 @@ pub(crate) struct Shared {
     pub release_notes: Option<String>,
     /// Läuft gerade eine Agent-Update-Prüfung (eigener Thread, blockiert keine Installation)?
     agent_checking: bool,
-    /// Bekommt dieser PC auch Vorabversionen des Agenten (Beta-Kanal, #18)?
-    pub beta: bool,
+    /// Tatsächlich eingestellter Systemkanal.
+    pub kanal: crate::kern::kanal::Kanal,
 }
 
 impl Shared {
@@ -295,16 +294,7 @@ const SCHED_UNKNOWN: u8 = 0;
 const SCHED_NO: u8 = 1;
 const SCHED_YES: u8 = 2;
 
-/// Seiten der Navigation (Baum links).
-#[derive(Clone, Copy, PartialEq)]
-enum Page {
-    Updates,
-    History,
-    General,
-    Schedule,
-    Exclusions,
-    About,
-}
+use crate::kern::ansicht::Page;
 
 pub struct App {
     s: State,
@@ -320,6 +310,7 @@ pub struct App {
     autostart: bool,
     hwnd: isize,
     tray_hint_shown: bool,
+    tray_start: bool,
     page: Page,
     /// Offener Installations-Dialog
     install_form: Option<InstallForm>,
@@ -359,11 +350,11 @@ impl Default for InstallForm {
 }
 
 /// Startet das Fenster. Mit `start_in_tray` bleibt es zunächst unsichtbar.
-pub fn run(start_in_tray: bool) -> anyhow::Result<()> {
+pub fn run(start_in_tray: bool, focus: bool) -> anyhow::Result<()> {
     // Eine heruntergeladene Kopie soll auch starten können, wenn die installierte Version
     // gerade im Tray läuft – sonst könnte man sie nicht über das Fenster aktualisieren.
     let foreign_copy = !sys::running_installed() && sys::installed_exe().exists();
-    if !foreign_copy && win::focus_existing_instance() {
+    if !foreign_copy && win::existing_instance(focus) {
         return Ok(());
     }
     win::detach_console();
@@ -378,8 +369,8 @@ pub fn run(start_in_tray: bool) -> anyhow::Result<()> {
             .with_title(TITLE)
             .with_icon(Arc::new(icon))
             .with_visible(!start_in_tray)
-            .with_inner_size([820.0, 640.0])
-            .with_min_inner_size([560.0, 420.0]),
+            .with_inner_size([940.0, 680.0])
+            .with_min_inner_size([480.0, 360.0]),
         // Fenstergröße/-position und aufgeklappte Bereiche merken.
         persist_window: true,
         ..Default::default()
@@ -407,6 +398,7 @@ impl App {
             autostart: autostart::is_enabled(),
             hwnd: win::hwnd(cc).unwrap_or(0),
             tray_hint_shown: false,
+            tray_start: start_in_tray,
             page: Page::Updates,
             install_form: None,
             confirm_uninstall: false,
@@ -416,8 +408,11 @@ impl App {
             running_installed: sys::running_installed(),
         };
         lock(&app.s).hwnd = app.hwnd;
+        lock(&app.s).letzter_lauf = std::fs::metadata(store::log_path().with_file_name("letzte-suche"))
+            .and_then(|m| m.modified())
+            .ok();
         lock(&app.s).problem = crate::win::agent::report::pending_problem();
-        lock(&app.s).beta = crate::win::agent::selfupdate::channel().vorabversionen();
+        lock(&app.s).kanal = crate::win::agent::selfupdate::channel();
 
         // Ohne Fenster-Handle könnten wir das Fenster nicht zurückholen – dann kein Tray.
         if app.hwnd != 0 {
@@ -456,11 +451,8 @@ impl App {
             }
         }
 
-        // Beim Start direkt suchen – außer beim Hochfahren im Akkubetrieb (#10): dann übernimmt das die
-        // Hintergrundsuche, sobald das Netzteil dran ist.
-        let mut last_search = None;
-        if !(start_in_tray && sys::on_battery()) && start_job(&app.s, &ctx, app.admin, search) {
-            last_search = Some(std::time::SystemTime::now());
+        if !start_in_tray || suche_faellig(&app.s) {
+            start_job(&app.s, &ctx, app.admin, search);
         }
 
         // Regelmäßige Suche im Hintergrund: jede Minute nach der Uhr prüfen (ein langer Schlaf würde sich
@@ -468,24 +460,10 @@ impl App {
         let (s, ctx2, admin) = (app.s.clone(), ctx.clone(), app.admin);
         thread::Builder::new()
             .name("hintergrundsuche".into())
-            .spawn(move || {
-                let mut told_battery = false;
-                loop {
-                    thread::sleep(Duration::from_secs(60));
-                    let elapsed = last_search.map(|t: std::time::SystemTime| t.elapsed().ok());
-                    let battery = sys::on_battery();
-                    if !background_search_due(elapsed, battery) {
-                        if battery && background_search_due(elapsed, false) && !told_battery {
-                            told_battery = true;
-                            crate::win::agent::debug::trace(|| "Hintergrundsuche wegen Akkubetrieb verschoben".into());
-                        }
-                        continue;
-                    }
-                    told_battery = false;
-                    // Läuft schon etwas, wird diese Runde übersprungen und in einer Minute neu geprüft.
-                    if start_job(&s, &ctx2, admin, search) {
-                        last_search = Some(std::time::SystemTime::now());
-                    }
+            .spawn(move || loop {
+                thread::sleep(Duration::from_secs(60));
+                if suche_faellig(&s) {
+                    start_job(&s, &ctx2, admin, search);
                 }
             })
             .ok();
@@ -640,6 +618,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
     let result = winupdate::search();
     let reboot = ps::reboot_pending();
     let mut g = lock(s);
+    g.suchfehler = !cfg_ok || !found.errors.is_empty() || result.is_err();
     match result {
         Ok(ups) => {
             g.log(format!(
@@ -671,12 +650,14 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
     g.searched = true;
     g.restart_check = true;
     g.last_search = Some(sys::local_now().hm());
+    g.letzter_lauf = Some(std::time::SystemTime::now());
 
     // Benachrichtigen, wenn neue Updates da sind und das Fenster nicht offen ist.
     let total = g.pending_total();
     let notify_now = total > g.notified_total && !win::is_visible(g.hwnd);
     g.notified_total = total;
     drop(g);
+    let _ = store::write_file(&store::log_path().with_file_name("letzte-suche"), b"");
     if notify_now {
         notify::toast(
             &format!("{} verfügbar", crate::kern::text::count(total, "Update")),
@@ -684,11 +665,16 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
         );
     }
 
+    agent_pruefen(s, ctx);
+}
+
+fn agent_pruefen(s: &State, ctx: &egui::Context) {
     // Neue Version des Agenten selbst? (nur für die installierte Version)
     // Eigener Thread: Hängt gh (bis zu 2 Minuten), bleibt das Installieren trotzdem möglich.
     if sys::running_installed() && lock(s).try_begin_agent_check() {
         let (s, ctx) = (s.clone(), ctx.clone());
         thread::spawn(move || {
+            let kanal = crate::win::agent::selfupdate::channel();
             let check = crate::win::agent::selfupdate::check();
             let auto = matches!(check, crate::win::agent::selfupdate::Check::Available(_))
                 && crate::win::agent::schedule::exists()
@@ -696,6 +682,12 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
             let (due, visible) = {
                 let mut g = lock(&s);
                 g.end_agent_check();
+                if kanal != crate::win::agent::selfupdate::channel() {
+                    drop(g);
+                    agent_pruefen(&s, &ctx);
+                    return;
+                }
+                g.kanal = kanal;
                 g.agent_auto = auto;
                 (g.apply_agent_check(check), win::is_visible(g.hwnd))
             };
@@ -753,16 +745,9 @@ pub(crate) fn update_agent(s: &State, ctx: &egui::Context, _admin: bool) {
     ctx.request_repaint();
 }
 
-/// Ist die Hintergrundsuche fällig? `elapsed`: `None` = noch nie gesucht, `Some(None)` = Uhr wurde
-/// zurückgestellt. Im Akkubetrieb nie – sie wird nachgeholt, sobald das Netzteil dran ist (#10).
-pub(crate) fn background_search_due(elapsed: Option<Option<Duration>>, on_battery: bool) -> bool {
-    if on_battery {
-        return false;
-    }
-    match elapsed {
-        None | Some(None) => true,
-        Some(Some(d)) => d >= CHECK_INTERVAL,
-    }
+fn suche_faellig(s: &State) -> bool {
+    let letzte = lock(s).letzter_lauf;
+    Config::load().is_ok_and(|c| c.suche.faellig(letzte, sys::on_battery(), &sys::local_now().hm()))
 }
 
 /// Lade-Symbol, das nur 4× pro Sekunde neu gezeichnet wird. egui-`Spinner` fordert ununterbrochen
@@ -1261,7 +1246,7 @@ impl App {
                 std::process::exit(0);
             }
             Err(_) => {
-                win::focus_existing_instance(); // Sperre wieder übernehmen
+                win::existing_instance(false); // Sperre wieder übernehmen
                 lock(&self.s).log("Neustart als Administrator abgebrochen");
             }
         }
@@ -1376,11 +1361,11 @@ fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: 
             {
                 row.loading_versions = true;
                 acts.load_versions = Some(row.up.clone());
-                ui.close_menu();
+                ui.close();
             }
             if row.target.is_some() && ui.button("Wieder neueste Version verwenden").clicked() {
                 row.target = None;
-                ui.close_menu();
+                ui.close();
             }
             let label = if row.excluded {
                 "Wieder einschließen"
@@ -1389,7 +1374,7 @@ fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: 
             };
             if ui.button(label).clicked() {
                 acts.toggle_exclude = Some((row.up.id.clone(), !row.excluded));
-                ui.close_menu();
+                ui.close();
             }
         })
         .response
@@ -1501,7 +1486,7 @@ pub(crate) mod win {
     }
 
     /// Läuft schon eine Instanz? Dann deren Fenster nach vorn holen und `true` zurückgeben.
-    pub fn focus_existing_instance() -> bool {
+    pub fn existing_instance(focus: bool) -> bool {
         let name = wide("Local\\UpdateAgentGui");
         unsafe {
             let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
@@ -1511,7 +1496,7 @@ pub(crate) mod win {
                 }
                 let title = wide(super::TITLE);
                 let other = FindWindowW(std::ptr::null(), title.as_ptr());
-                if other != 0 {
+                if focus && other != 0 {
                     show(other);
                 }
                 return true;
@@ -1551,20 +1536,6 @@ pub(crate) mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn background_search_waits_for_power() {
-        let h = |n: u64| Some(Some(Duration::from_secs(n * 3600)));
-        assert!(background_search_due(None, false), "noch nie gesucht");
-        assert!(!background_search_due(None, true), "Akku: später");
-        assert!(!background_search_due(h(5), false));
-        assert!(background_search_due(h(6), false));
-        assert!(
-            !background_search_due(h(30), true),
-            "Akku: nachholen, sobald das Netzteil dran ist"
-        );
-        assert!(background_search_due(Some(None), false), "Uhr zurückgestellt");
-    }
 
     #[test]
     fn tray_keeps_users_choice() {

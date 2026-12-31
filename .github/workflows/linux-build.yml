@@ -1,11 +1,6 @@
-# Baut die Linux-Version (Ubuntu) als .deb-Paket – für amd64 und für ARM64, je auf einem Rechner dieser Architektur.
-# Bei jedem Push: Download unter "Actions" -> Lauf -> Artifacts ("update-agent-linux-amd64", "update-agent-linux-arm64", 14 Tage).
-# Bei einem Tag ruft build.yml diesen Ablauf auf; der Release-Job hängt das Paket an und signiert sein Manifest.
 name: Linux-Build
 
 on:
-  push:
-    branches: [main, "claude/**"]
   workflow_dispatch:
   workflow_call:
 
@@ -15,6 +10,7 @@ permissions:
 jobs:
   deb:
     name: deb (${{ matrix.arch }})
+    timeout-minutes: 60
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -25,13 +21,14 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: github.ref_type != 'tag'
 
       - name: Entwicklerpakete für Fenster und Tray (GTK, AppIndicator, xdo)
         run: |
@@ -48,7 +45,7 @@ jobs:
         run: |
           sh packaging/linux/build-deb.sh out
           rm -rf out/pkg
-          cd out && sha256sum *.deb > SHA256SUMS-${{ matrix.arch }}
+          cd out && sha256sum -- *.deb > SHA256SUMS-${{ matrix.arch }}
 
       - name: Paket probeweise installieren
         run: |
@@ -58,16 +55,18 @@ jobs:
           update-agent channel
           # Fenster und Tray auf einem virtuellen Bildschirm starten: dürfen nicht sofort abstürzen.
           sudo apt-get install -y -q --no-install-recommends xvfb
-          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          XDG_RUNTIME_DIR="$(mktemp -d)"
+          export XDG_RUNTIME_DIR
           for role in gui tray; do
             st=0
-            timeout 20 xvfb-run -a update-agent "$role" || st=$?
+            dbus-run-session -- xvfb-run -a timeout 20 update-agent "$role" || st=$?
             echo "$role: Exit-Code $st (124 = lief bis zum Zeitlimit)"
             test "$st" -eq 124
           done
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
+          if-no-files-found: error
           name: update-agent-linux-${{ matrix.arch }}
           path: out/
           retention-days: 14

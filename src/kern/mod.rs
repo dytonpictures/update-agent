@@ -11,10 +11,12 @@ pub mod kanal;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod ota;
 // Entscheidungen für den Rückweg nach einem Update; die Systeme binden sie mit Ticket 17 an.
+pub mod ansicht;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod quelle;
 #[allow(dead_code)]
 pub mod rollback;
+pub mod suche;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod text;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
