@@ -1,0 +1,34 @@
+name: Berichtsserver für v0.5.0 freischalten
+on: workflow_dispatch
+permissions: {}
+jobs:
+  aktivieren:
+    if: github.repository == 'dytonpictures/update-agent' && github.ref == 'refs/tags/v0.5.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Bereitstellung prüfen
+        env:
+          REPORT_PROJECT_REF: ${{ vars.REPORT_PROJECT_REF }}
+          REPORT_WORKER_TOKEN: ${{ secrets.REPORT_WORKER_TOKEN }}
+        run: |
+          [[ "$REPORT_PROJECT_REF" =~ ^[a-z0-9]{20}$ && ${#REPORT_WORKER_TOKEN} -ge 32 ]]
+          code=$(curl -q -sS --max-time 30 --output /dev/null --write-out '%{http_code}' \
+            -H 'Content-Type: text/plain; charset=utf-8' --data-binary 'Test ohne Kennung' \
+            "https://$REPORT_PROJECT_REF.supabase.co/functions/v1/reports")
+          test "$code" = 422
+      - name: Projektkennung signieren
+        run: node .github/scripts/berichtsziel.mjs
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          REPORT_PROJECT_REF: ${{ vars.REPORT_PROJECT_REF }}
+      - name: Freigabe einmalig an bestehende Beta anhängen
+        run: gh release upload v0.5.0 berichte.json
+        env:
+          GH_TOKEN: ${{ github.token }}

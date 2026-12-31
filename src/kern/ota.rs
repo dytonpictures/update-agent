@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Hier liegen Releases, Manifest und Signatur (öffentlich).
 pub const RELEASES_REPO: &str = "dytonpictures/update-agent";
@@ -100,6 +100,9 @@ pub struct Manifest {
     pub product: String,
     pub version: String,
     pub notes: String,
+    /// Signierter Prozentsatz der freigeschalteten Rechner. Alte Manifeste gelten für alle.
+    #[serde(default = "alle", skip_serializing_if = "vollstaendig")]
+    pub rollout: u8,
     pub files: Vec<FileEntry>,
 }
 
@@ -112,7 +115,57 @@ fn produkt(platform: Platform, early: bool) -> String {
     format!("{}{}", platform.product(), if early { EARLY } else { "" })
 }
 
+fn alle() -> u8 {
+    100
+}
+
+fn vollstaendig(anteil: &u8) -> bool {
+    *anteil == 100
+}
+
+/// Vor dem Signieren in der Release-CLI.
+#[cfg(any(test, windows))]
+pub fn mit_rollout(json: &[u8], prozent: u8) -> Result<Vec<u8>> {
+    if prozent > 100 {
+        bail!("Die Verteilung muss zwischen 0 und 100 Prozent liegen.");
+    }
+    let mut m: Manifest = serde_json::from_slice(json)?;
+    m.rollout = prozent;
+    Ok(serde_json::to_vec(&m)?)
+}
+
+/// Rechnerkennung nur lokal verwenden. Beim Erhöhen des Anteils bleiben bereits
+/// freigeschaltete Rechner in der Gruppe. Ohne Kennung nur vollständige Freigaben.
+fn in_gruppe(prozent: u8, kennung: Option<&str>, version: &str) -> bool {
+    if prozent == 100 {
+        return true;
+    }
+    let Some(id) = kennung.map(str::trim).filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    let hash = Sha256::digest(format!("update-agent/{version}/{id}"));
+    let wert = u16::from_be_bytes([hash[0], hash[1]]);
+    u32::from(wert) * 100 < u32::from(prozent) * 65_536
+}
+
+/// Direkt lesen, damit die Kennung auch im Debug-Build nicht ins Prozessprotokoll gelangt.
+#[cfg(windows)]
+fn rechnerkennung() -> Option<String> {
+    crate::win::system::sys::hklm_string(r"SOFTWARE\Microsoft\Cryptography", "MachineGuid")
+}
+
 impl Manifest {
+    pub fn freigegeben(&self) -> bool {
+        if self.rollout == 100 || self.rollout == 0 {
+            return self.rollout == 100;
+        }
+        #[cfg(windows)]
+        let kennung = rechnerkennung();
+        #[cfg(target_os = "linux")]
+        let kennung = std::fs::read_to_string("/etc/machine-id").ok();
+        in_gruppe(self.rollout, kennung.as_deref(), &self.release_tag())
+    }
+
     pub fn release_tag(&self) -> String {
         if self.product.ends_with(EARLY) {
             format!("{}{EARLY}", self.version)
@@ -180,7 +233,7 @@ pub fn verify_for(platform: Platform, json: &[u8], sig: &str, key: &[u8; 32]) ->
     verify_release(platform, false, json, sig, key)
 }
 
-pub fn verify_release(platform: Platform, early: bool, json: &[u8], sig: &str, key: &[u8; 32]) -> Result<Manifest> {
+pub fn signatur_pruefen(json: &[u8], sig: &str, key: &[u8; 32]) -> Result<()> {
     let invalid = || anyhow!("Signatur ungültig");
     let sig_bytes: [u8; 64] = base64::engine::general_purpose::STANDARD
         .decode(sig.trim())
@@ -189,14 +242,20 @@ pub fn verify_release(platform: Platform, early: bool, json: &[u8], sig: &str, k
         .map_err(|_| invalid())?;
     let key = VerifyingKey::from_bytes(key).map_err(|_| invalid())?;
     key.verify(json, &Signature::from_bytes(&sig_bytes))
-        .map_err(|_| invalid())?;
+        .map_err(|_| invalid())
+}
 
+pub fn verify_release(platform: Platform, early: bool, json: &[u8], sig: &str, key: &[u8; 32]) -> Result<Manifest> {
+    signatur_pruefen(json, sig, key)?;
     let m: Manifest = serde_json::from_slice(json).context("Manifest unlesbar")?;
     if m.product != produkt(platform, early) {
         bail!("Manifest gehört nicht zum Update-Agent für dieses System");
     }
     if !release_version(&m.version) {
         bail!("Version im Manifest ungültig");
+    }
+    if m.rollout > 100 {
+        bail!("Ungültiger Prozentsatz im Manifest");
     }
     if m.files.is_empty() {
         bail!("Manifest nennt keine Dateien");
@@ -244,6 +303,7 @@ pub fn make_manifest(version: &str, exes: &[(&str, &[u8])], notes: &str) -> Resu
     let m = Manifest {
         product: produkt(Platform::Windows, early),
         version: version.trim().trim_start_matches(['v', 'V']).into(),
+        rollout: 100,
         notes: notes.replace("\r\n", "\n").trim().into(),
         files,
     };
@@ -273,6 +333,7 @@ pub fn make_linux_manifest(version: &str, debs: &[(&str, &[u8])], notes: &str) -
     let m = Manifest {
         product: produkt(Platform::Linux, early),
         version,
+        rollout: 100,
         notes: notes.replace("\r\n", "\n").trim().into(),
         files,
     };
@@ -405,9 +466,72 @@ pub fn fetch(url: &str, max_bytes: u64) -> Result<Vec<u8>> {
     Ok(curl(&curl_args(url, max_bytes, None), FETCH_TIMEOUT)?.stdout)
 }
 
-/// Große Datei (EXE) nach `to`.
-pub fn download(url: &str, max_bytes: u64, to: &Path) -> Result<()> {
-    curl(&curl_args(url, max_bytes, Some(to)), DOWNLOAD_TIMEOUT).map(|_| ())
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fortschritt {
+    pub geladen: u64,
+    pub gesamt: u64,
+    pub bytes_pro_sekunde: u64,
+    pub versuch: u32,
+}
+
+fn fortschritt(gesamt: u64, geladen: u64, start: u64, dauer: Duration, versuch: u32) -> Fortschritt {
+    let sekunden = dauer.as_secs_f64().max(0.001);
+    Fortschritt {
+        geladen: geladen.min(gesamt),
+        gesamt,
+        bytes_pro_sekunde: (geladen.saturating_sub(start) as f64 / sekunden) as u64,
+        versuch,
+    }
+}
+
+/// Nur einen Teil aus diesem Lauf fortsetzen. Beim letzten Versuch komplett
+/// neu laden, etwa wenn der Server keine Bereichsanfragen unterstützt.
+fn fortsetzen(versuch: u32, vorhanden: u64, gesamt: u64) -> bool {
+    versuch == 2 && vorhanden > 0 && vorhanden < gesamt
+}
+
+fn laden(url: &str, groesse: u64, ziel: &Path, mut melden: impl FnMut(Fortschritt)) -> Result<()> {
+    let beginn = Instant::now();
+    let stand = || std::fs::metadata(ziel).map_or(0, |m| m.len());
+    for versuch in 1..=3 {
+        let limit = DOWNLOAD_TIMEOUT
+            .checked_sub(beginn.elapsed())
+            .context("Zeitlimit beim Laden erreicht")?;
+        let mut args = curl_args(url, groesse, Some(ziel));
+        let mut start = stand();
+        if fortsetzen(versuch, start, groesse) {
+            args.splice(1..1, ["--continue-at".into(), "-".into()]);
+        } else {
+            start = 0;
+            match std::fs::remove_file(ziel) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        let zeit = Instant::now();
+        let ergebnis = std::thread::scope(|scope| {
+            let abruf = scope.spawn(|| curl(&args, limit));
+            while !abruf.is_finished() {
+                melden(fortschritt(groesse, stand(), start, zeit.elapsed(), versuch));
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            abruf.join().map_err(|_| anyhow!("Download abgebrochen"))?
+        });
+        melden(fortschritt(groesse, stand(), start, zeit.elapsed(), versuch));
+        match ergebnis {
+            Ok(_) => return Ok(()),
+            Err(e) if versuch == 3 => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_secs(1)),
+        }
+    }
+    unreachable!()
+}
+
+/// Eine vollständige Datei erst nach der Prüfung aller Bytes freigeben.
+pub fn paket_laden(m: &Manifest, entry: &FileEntry, ziel: &Path, melden: impl FnMut(Fortschritt)) -> Result<()> {
+    let url = version_url(&m.release_tag(), &entry.file);
+    laden(&url, entry.size, ziel, melden)?;
+    check_file(ziel, entry)
 }
 
 fn fetch_verified(platform: Platform, early: bool, manifest_url: &str, sig_url: &str) -> Result<Manifest> {
@@ -444,6 +568,28 @@ struct ApiRelease {
 #[derive(Deserialize)]
 struct Asset {
     name: String,
+}
+
+/// Nur für den Hinweis zum alten Stable-Kanal. Die unsignierte API darf
+/// niemals ein Paket freigeben oder eine ungültige Signatur ersetzen.
+#[cfg(target_os = "linux")]
+pub fn ohne_linux_manifest() -> bool {
+    let url = format!("https://api.github.com/repos/{RELEASES_REPO}/releases/latest");
+    fetch(&url, SMALL_MAX).is_ok_and(|json| altes_release(&json))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn altes_release(json: &[u8]) -> bool {
+    let Ok(r) = serde_json::from_slice::<ApiRelease>(json) else {
+        return false;
+    };
+    !r.draft
+        && r.tag_name.strip_prefix('v').is_some_and(release_version)
+        && r.assets.iter().any(|a| a.name == Platform::Windows.manifest_name())
+        && !r
+            .assets
+            .iter()
+            .any(|a| matches!(a.name.as_str(), "manifest-linux.json" | "manifest-linux.sig"))
 }
 
 fn release_version(v: &str) -> bool {
@@ -521,21 +667,6 @@ pub fn version_of(platform: Platform, version: &str) -> Result<Manifest> {
     Ok(manifest)
 }
 
-#[cfg(windows)]
-/// Lädt die zur Architektur passende EXE nach `to` und prüft Größe und SHA256 gegen das Manifest.
-pub fn download_exe(m: &Manifest, to: &Path) -> Result<FileEntry> {
-    let entry = pick_file(m, native_arch())
-        .context("Für diesen PC gibt es keine passende Datei")?
-        .clone();
-    download(
-        &version_url(&m.release_tag(), &entry.file),
-        entry.size + 1024 * 1024,
-        to,
-    )?;
-    check_file(to, &entry)?;
-    Ok(entry)
-}
-
 /// Stimmen Größe und SHA256 der Datei mit dem Manifest-Eintrag?
 pub fn check_file(path: &Path, entry: &FileEntry) -> Result<()> {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -547,6 +678,16 @@ pub fn check_file(path: &Path, entry: &FileEntry) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fehlendes_linux_manifest_und_unvollstaendige_signatur_unterscheiden() {
+        let alt = br#"{"tag_name":"v0.4.8","assets":[{"name":"manifest.json"}]}"#;
+        assert!(altes_release(alt));
+        for datei in ["manifest-linux.json", "manifest-linux.sig"] {
+            let teil = serde_json::json!({"tag_name":"v0.5.0","assets":[{"name":"manifest.json"},{"name":datei}]});
+            assert!(!altes_release(&serde_json::to_vec(&teil).unwrap()));
+        }
+        assert!(!altes_release(b"{}"));
+    }
     #[test]
     fn newest_version_includes_prereleases_but_not_drafts() {
         let assets = serde_json::json!([{"name":"manifest.json"},{"name":"manifest.sig"}]);
@@ -700,6 +841,32 @@ mod tests {
     }
 
     #[test]
+    fn verteilung_nur_signiert_und_stabil() {
+        let json = sample();
+        assert_eq!(
+            verify_manifest(&json, &sign(&json, &SEED), &key()).unwrap().rollout,
+            100
+        );
+        assert_eq!(mit_rollout(&json, 100).unwrap(), json);
+        let teil = mit_rollout(&json, 15).unwrap();
+        assert!(verify_manifest(&teil, &sign(&json, &SEED), &key()).is_err());
+        assert_eq!(verify_manifest(&teil, &sign(&teil, &SEED), &key()).unwrap().rollout, 15);
+        assert!(mit_rollout(&json, 101).is_err());
+        let mut falsch: Manifest = serde_json::from_slice(&json).unwrap();
+        falsch.rollout = 101;
+        let ungueltig = serde_json::to_vec(&falsch).unwrap();
+        assert!(verify_manifest(&ungueltig, &sign(&ungueltig, &SEED), &key()).is_err());
+        assert!(!in_gruppe(99, None, "1"));
+        assert!(in_gruppe(100, None, "1"));
+        for i in 0..1000 {
+            let id = i.to_string();
+            let drin = |anteil| in_gruppe(anteil, Some(&id), "1");
+            assert!(!drin(0));
+            assert!(!drin(25) || drin(50));
+        }
+    }
+
+    #[test]
     fn roundtrip_ok() {
         let (json, sig) = signed(&sample());
         let m = verify_manifest(&json, &sig, &key()).unwrap();
@@ -789,6 +956,7 @@ mod tests {
         let m = |archs: &[&str]| Manifest {
             product: PRODUCT.into(),
             version: "1.0.0".into(),
+            rollout: 100,
             notes: String::new(),
             files: archs
                 .iter()
@@ -823,6 +991,20 @@ mod tests {
             version_url("0.5.0", "update-agent.exe"),
             "https://github.com/dytonpictures/update-agent/releases/download/v0.5.0/update-agent.exe"
         );
+    }
+
+    #[test]
+    fn nur_echte_teilmenge_fortsetzen() {
+        assert!(!fortsetzen(1, 120, 400));
+        assert!(fortsetzen(2, 120, 400));
+        assert!(!fortsetzen(2, 0, 400));
+        assert!(!fortsetzen(2, 400, 400));
+        assert!(!fortsetzen(2, 450, 400));
+        assert!(!fortsetzen(3, 120, 400));
+        let f = fortschritt(400, 220, 120, Duration::from_secs(2), 2);
+        assert_eq!(f.geladen, 220);
+        assert_eq!(f.bytes_pro_sekunde, 50);
+        assert_eq!(fortschritt(400, 0, 120, Duration::ZERO, 2).bytes_pro_sekunde, 0);
     }
 
     #[test]

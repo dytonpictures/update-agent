@@ -1,9 +1,9 @@
-//! Fehlerberichte (#14) – ohne eigenen Server, nichts geht ohne Klick raus.
+//! Fehlerberichte (#14) – Versand nur nach Vorschau und Klick.
 //!
 //! Der Bericht enthält Version, Windows-Version, Architektur, eine anonyme Kennung, fehlgeschlagene
 //! Updates und die letzten Log-Zeilen. Benutzername, PC-Name und Profilpfad werden durch Platzhalter
-//! ersetzt. Der Nutzer sieht den Text vorher und kann ihn ändern; dann öffnet sich ein vorausgefülltes
-//! GitHub-Issue im Browser – abgeschickt wird erst dort, von ihm selbst.
+//! ersetzt. Der Nutzer sieht den Text vorher und kann ihn ändern; der Versand erfolgt an das feste Supabase-Projekt.
+//! Ohne eingebautes Projekt sind die signierte Freischaltung und der GitHub-Entwurf getrennte Optionen.
 //!
 //! Die anonyme Kennung sind 16 Zufallsbytes (nicht aus Benutzer, PC oder Hardware abgeleitet). Sie
 //! zeigt nur, welche Berichte vom selben PC kommen, und gibt keinerlei Rechte frei.
@@ -263,6 +263,96 @@ pub fn collect(failures: Vec<String>) -> String {
     build(&facts, &Private::current())
 }
 
+/// Im Build ist nur die öffentliche Projektkennung erlaubt. Kein Token und keine frei wählbare URL.
+fn adresse(projekt: &str) -> Option<String> {
+    (projekt.len() == 20 && projekt.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+        .then(|| format!("https://{projekt}.supabase.co/functions/v1/reports"))
+}
+
+#[derive(Clone)]
+pub struct Ziel(String);
+
+pub fn ziel() -> Option<Ziel> {
+    adresse(option_env!("REPORT_PROJECT_REF")?).map(Ziel)
+}
+
+fn freigabe(daten: &[u8], key: &[u8; 32]) -> Result<Ziel> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Freigabe {
+        projekt: String,
+        signatur: String,
+    }
+    let f: Freigabe = serde_json::from_slice(daten)?;
+    let url = adresse(&f.projekt).context("Projektkennung ungültig")?;
+    let text = format!("update-agent/reports/v{}/{}", env!("CARGO_PKG_VERSION"), f.projekt);
+    crate::kern::ota::signatur_pruefen(text.as_bytes(), &f.signatur, key)?;
+    Ok(Ziel(url))
+}
+
+/// Nur nach Klick. Kein Bericht und keine Kennung gehen an GitHub.
+pub fn nachladen() -> Result<Ziel> {
+    use crate::kern::ota;
+    let key = ota::public_key().context("Öffentlicher Schlüssel fehlt")?;
+    let url = ota::version_url(env!("CARGO_PKG_VERSION"), "berichte.json");
+    freigabe(&ota::fetch(&url, 1024)?, &key)
+}
+
+pub fn pruefen(text: &str) -> Result<()> {
+    if text.len() > 32768 {
+        bail!("Bitte den Bericht auf höchstens 32 KiB kürzen.");
+    }
+    if !text.lines().any(|l| {
+        l.strip_prefix("| Kennung | ")
+            .and_then(|s| s.strip_suffix(" |"))
+            .is_some_and(|id| is_valid_id(id) && !id.bytes().any(|b| b.is_ascii_uppercase()))
+    }) {
+        bail!("Die Kennungszeile fehlt. Bitte Bericht erneut öffnen.");
+    }
+    Ok(())
+}
+
+pub fn senden(Ziel(url): Ziel, text: String) -> Result<()> {
+    use crate::win::system::{ps, sys};
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    pruefen(&text)?;
+    // Keine Weiterleitung, keine curlrc, kein Bericht in der Prozessliste oder Debug-Ausgabe.
+    let mut cmd = Command::new(sys::system_tool("curl.exe"));
+    cmd.creation_flags(ps::CREATE_NO_WINDOW).args([
+        "-q",
+        "--silent",
+        "--proto",
+        "=https",
+        "--max-time",
+        "25",
+        "--connect-timeout",
+        "8",
+        "--header",
+        "Content-Type: text/plain; charset=utf-8",
+        "--data-binary",
+        "@-",
+        "--output",
+        "NUL",
+        "--write-out",
+        "%{http_code}",
+        &url,
+    ]);
+    let out = sys::mit_eingabe(
+        &mut cmd,
+        text.into_bytes(),
+        std::time::Duration::from_secs(30),
+        "Fehlerbericht",
+    )?;
+    match (out.status.success(), out.stdout.as_slice()) {
+        (true, b"204") => Ok(()),
+        (_, b"429") => bail!("Zu viele Meldungen. Bitte später erneut versuchen."),
+        (_, b"413") => bail!("Bitte den Bericht kürzen."),
+        (_, b"422") => bail!("Kennung nicht erkannt. Bitte den Bericht erneut öffnen."),
+        _ => bail!("Versand nicht bestätigt. Bitte später erneut versuchen."),
+    }
+}
+
 /// Vorausgefülltes Issue im Browser öffnen (nur die feste GitHub-Adresse).
 pub fn open_in_browser(body: &str) -> Result<()> {
     let url = issue_url("Fehlerbericht", body);
@@ -274,6 +364,38 @@ pub fn open_in_browser(body: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nur_signiertes_projekt_der_eigenen_version() {
+        use crate::kern::ota;
+        let seed = [7u8; 32];
+        let key = ota::public_from_seed(&seed);
+        let projekt = "abcdefghijklmnopqrst";
+        let text = format!("update-agent/reports/v{}/{projekt}", env!("CARGO_PKG_VERSION"));
+        let signatur = ota::sign(text.as_bytes(), &seed);
+        let json = serde_json::json!({ "projekt": projekt, "signatur":signatur }).to_string();
+        assert!(super::freigabe(json.as_bytes(), &key).is_ok());
+        assert!(super::freigabe(json.replace(projekt, "aaaaaaaaaaaaaaaaaaaa").as_bytes(), &key).is_err());
+        let signatur = ota::sign(b"update-agent/reports/v0.0.1/abcdefghijklmnopqrst", &seed);
+        let alt = serde_json::json!({ "projekt":projekt, "signatur":signatur }).to_string();
+        assert!(super::freigabe(alt.as_bytes(), &key).is_err());
+    }
+    #[test]
+    fn berichtsziel_und_vorschau() {
+        assert!(super::adresse("abcdefghijklmnopqrst").is_some());
+        for ziel in [
+            "",
+            "http://example.org/a",
+            "a.bbbbbbbbbbbbbbbbbb",
+            "abcdefghijklmnopqrs/",
+        ] {
+            assert!(super::adresse(ziel).is_none());
+        }
+        let text = "| Kennung | ua-0123456789abcdef0123456789abcdef |";
+        assert!(super::pruefen(text).is_ok());
+        assert!(super::pruefen("ohne Kennung").is_err());
+        assert!(super::pruefen(&format!("{text}\n{}", "x".repeat(32768))).is_err());
+    }
+
     use super::*;
 
     fn me() -> Private {

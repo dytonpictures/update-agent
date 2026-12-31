@@ -135,6 +135,13 @@ fn reg_sz(name: &str, value: &str) -> Result<()> {
     reg(&["add", UNINSTALL_KEY, "/v", name, "/t", "REG_SZ", "/d", value, "/f"])
 }
 
+/// Beim Selbst-Update bleiben Verknüpfungen und Aufgaben erhalten.
+pub(super) fn version_eintragen(version: &str) -> Result<()> {
+    reg_sz("DisplayVersion", version)?;
+    let kb = (std::fs::metadata(sys::installed_exe())?.len() / 1024) as u32;
+    reg_dword("EstimatedSize", kb)
+}
+
 fn reg_dword(name: &str, value: u32) -> Result<()> {
     reg(&[
         "add",
@@ -242,7 +249,7 @@ pub fn install_from(src: &Path, opts: &Options) -> Result<PathBuf> {
 
     // Geplanter Task
     if let Some((time, day)) = &opts.schedule {
-        crate::win::cli::validate_time(time)?;
+        schedule::validate_times(time)?;
         schedule::create_for(&dst, time, day.as_deref())?;
     }
 
@@ -281,6 +288,10 @@ pub fn run_all_steps<'a>(steps: Vec<(&str, Step<'a>)>, mut on_step: impl FnMut(&
 /// Nur eigene Programmdateien löschen. Daten anderer Konten bleiben immer erhalten.
 const PROGRAMM_DATEIEN: &[&str] = &[
     "update-agent.old.exe",
+    "update-agent.previous.exe",
+    "update-agent.previous.json",
+    "update-agent.ota.lock",
+    crate::kern::rollback::SPERRLISTE,
     "update-agent.new.exe",
     "task.xml",
     "system.json",

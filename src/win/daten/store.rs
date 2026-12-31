@@ -51,6 +51,8 @@ pub struct Config {
     #[serde(default)]
     pub show_on_start: bool,
     #[serde(default)]
+    pub automation: crate::win::regeln::Regeln,
+    #[serde(default)]
     pub suche: crate::kern::suche::Regeln,
     /// winget-IDs, die nie automatisch aktualisiert werden.
     #[serde(default)]
@@ -238,9 +240,6 @@ pub fn record_result(id: &str, ok: bool) -> u32 {
     .unwrap_or(0)
 }
 
-/// Ab dieser Größe wird das Log nach `update-agent.log.1` verschoben (eine Generation).
-const LOG_MAX_BYTES: u64 = 1024 * 1024;
-
 /// Schreibt eine Zeile mit Zeitstempel ins Log (Fehler beim Loggen werden ignoriert).
 pub fn log(msg: &str) {
     let path = log_path();
@@ -251,7 +250,7 @@ pub fn log(msg: &str) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX_BYTES) {
+    if fs::metadata(&path).is_ok_and(|m| m.len() > crate::kern::verlauf::grenze(&path)) {
         let _ = rename_file(&path, &path.with_extension("log.1"));
     }
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {

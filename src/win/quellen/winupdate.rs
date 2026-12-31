@@ -120,12 +120,53 @@ pub fn search() -> Result<Vec<WinUpdate>> {
     serde_json::from_str(&json).with_context(|| format!("Unerwartete Ausgabe: {json}"))
 }
 
-fn search_script() -> String {
+/// WUA liefert die letzte Änderung der Veröffentlichung in UTC. Bei unbekannter
+/// Klassifizierung oder fehlendem Datum nichts aufschieben. Der Kategoriename
+/// ist sprachabhängig, die GUID der „Security Updates“ dagegen überall gleich.
+/// Beide Gruppen behalten die Reihenfolge der Suche bei.
+fn priorisierte_suche(tage: u16) -> String {
     format!(
         r#"
 $s = New-Object -ComObject Microsoft.Update.Session
 $r = $s.CreateUpdateSearcher().Search("{CRITERIA}")
-$list = @(foreach ($u in $r.Updates) {{
+$tage = {tage}
+$stichtag = [DateTime]::UtcNow.AddDays(-$tage)
+$sicherheit = New-Object System.Collections.ArrayList
+$weitere = New-Object System.Collections.ArrayList
+foreach ($u in $r.Updates) {{
+    $schutz = $false
+    $bekannt = $false
+    try {{
+        foreach ($k in $u.Categories) {{
+            if ($k.CategoryID -eq '0fa1201d-4330-4fa8-8ae9-b877473b6441') {{
+                $schutz = $true
+                break
+            }}
+            if ($k.Type -eq 'UpdateClassification' -and $k.CategoryID) {{ $bekannt = $true }}
+        }}
+    }} catch {{ $bekannt = $false }}
+    if ($schutz) {{
+        [void]$sicherheit.Add($u)
+        continue
+    }}
+    if ($tage -gt 0 -and $bekannt) {{
+        $datum = $null
+        try {{ $datum = $u.LastDeploymentChangeTime }} catch {{ }}
+        if ($datum -is [DateTime] -and $datum -gt $stichtag) {{ continue }}
+    }}
+    [void]$weitere.Add($u)
+}}
+$updates = $sicherheit.ToArray() + $weitere.ToArray()
+"#
+    )
+}
+
+fn search_script() -> String {
+    let suche = priorisierte_suche(0);
+    format!(
+        r#"
+{suche}
+$list = @(foreach ($u in $updates) {{
     if ($u.InstallationBehavior.CanRequestUserInput) {{ continue }}
     [pscustomobject]@{{
         title    = $u.Title
@@ -140,7 +181,7 @@ ConvertTo-Json -InputObject $list -Compress
 }
 
 /// Lädt alle normalen (nicht optionalen) Windows-Updates herunter und installiert sie (Adminrechte nötig).
-/// So arbeiten der geplante Task und `update`: optionale Updates nie ungefragt.
+/// Für manuelle Läufe ohne Wartezeit.
 pub fn install_all() -> Result<InstallSummary> {
     install(&WinChoice::regular())
 }
@@ -148,22 +189,31 @@ pub fn install_all() -> Result<InstallSummary> {
 /// Installiert die gewählten Windows-Updates (Adminrechte nötig). Es wird frisch gesucht; optionale
 /// Updates nur, wenn ihre ID angehakt ist.
 pub fn install(choice: &WinChoice) -> Result<InstallSummary> {
-    let script = install_script(choice)?;
+    ausfuehren(choice, 0)
+}
+
+/// Nur geplante Läufe dürfen reguläre Updates ohne Sicherheitsbezug zurückstellen.
+pub fn install_geplant(tage: u16) -> Result<InstallSummary> {
+    ausfuehren(&WinChoice::regular(), tage)
+}
+
+fn ausfuehren(choice: &WinChoice, tage: u16) -> Result<InstallSummary> {
+    let script = install_script(choice, tage)?;
     let json = ps::run_timeout(&script, INSTALL_TIMEOUT).context("Windows-Update-Installation fehlgeschlagen")?;
     serde_json::from_str(&json).with_context(|| format!("Unerwartete Ausgabe: {json}"))
 }
 
-fn install_script(choice: &WinChoice) -> Result<String> {
+fn install_script(choice: &WinChoice, tage: u16) -> Result<String> {
+    let suche = priorisierte_suche(tage);
     let want = ps_id_list(&choice.optional_ids)?;
     let regular = if choice.regular { "$true" } else { "$false" };
     let script = format!(
         r#"
 $want = {want}
 $regular = {regular}
-$s = New-Object -ComObject Microsoft.Update.Session
-$r = $s.CreateUpdateSearcher().Search("{CRITERIA}")
+{suche}
 $coll = New-Object -ComObject Microsoft.Update.UpdateColl
-foreach ($u in $r.Updates) {{
+foreach ($u in $updates) {{
     # Updates mit Benutzereingabe würden unbeaufsichtigt ewig warten -> überspringen.
     if ($u.InstallationBehavior.CanRequestUserInput) {{ continue }}
     if ({PS_OPTIONAL}) {{
@@ -241,20 +291,43 @@ mod tests {
     #[test]
     fn install_script_filters_optional_updates() {
         let id = "8a6a4f4e-1c2b-4d5e-9f00-0123456789ab";
-        let task = install_script(&WinChoice::regular()).unwrap();
+        let task = install_script(&WinChoice::regular(), 0).unwrap();
         assert!(task.contains("$want = @()") && task.contains("$regular = $true"));
-        let picked = install_script(&WinChoice {
-            regular: false,
-            optional_ids: vec![id.into()],
-        })
+        let picked = install_script(
+            &WinChoice {
+                regular: false,
+                optional_ids: vec![id.into()],
+            },
+            0,
+        )
         .unwrap();
         assert!(picked.contains(&format!("$want = @('{id}')")) && picked.contains("$regular = $false"));
-        assert!(install_script(&WinChoice {
-            regular: true,
-            optional_ids: vec!["x'; Remove-Item".into()],
-        })
+        assert!(install_script(
+            &WinChoice {
+                regular: true,
+                optional_ids: vec!["x'; Remove-Item".into()],
+            },
+            0
+        )
         .is_err());
         assert!(search_script().contains("optional = [bool]($u.BrowseOnly -or $u.Type -eq 2)"));
+    }
+
+    #[test]
+    fn sicherheitsupdates_kommen_vor_der_wartefrist() {
+        let manuell = install_script(&WinChoice::regular(), 0).unwrap();
+        let geplant = install_script(&WinChoice::regular(), 7).unwrap();
+        for skript in [search_script(), manuell] {
+            assert!(skript.contains("$tage = 0"));
+            assert!(skript.contains("$updates = $sicherheit.ToArray() + $weitere.ToArray()"));
+            assert!(skript.contains("foreach ($u in $updates)"));
+        }
+        assert!(geplant.contains("$tage = 7"));
+        assert!(geplant.contains("$k.CategoryID -eq '0fa1201d-4330-4fa8-8ae9-b877473b6441'"));
+        assert!(geplant.find("$sicherheit.Add($u)").unwrap() < geplant.find("$u.LastDeploymentChangeTime").unwrap());
+        assert!(geplant.contains("if ($tage -gt 0 -and $bekannt)"));
+        assert!(geplant.contains("$datum -is [DateTime] -and $datum -gt $stichtag"));
+        assert!(geplant.contains("$want = @()") && geplant.contains("$want -notcontains $u.Identity.UpdateID"));
     }
 
     #[test]

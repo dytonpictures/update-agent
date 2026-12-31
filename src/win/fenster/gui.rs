@@ -1,6 +1,8 @@
 //! Kleine grafische Oberfläche (egui/eframe). Das Tray-Schnellmenü liegt in `tray.rs`.
 
+use crate::win::agent::report;
 use crate::win::daten::store::{self, Config};
+use crate::win::engine::{self, Scope};
 use crate::win::fenster::tray;
 use crate::win::quellen::apps::{self, Installed, Upgrade};
 use crate::win::quellen::winupdate::{self, WinChoice, WinUpdate};
@@ -29,6 +31,7 @@ pub(crate) struct AppRow {
     pub up: Upgrade,
     pub selected: bool,
     pub excluded: bool,
+    version_gesperrt: bool,
     pub state: RowState,
     /// Gewählte Zielversion; `None` = neueste (`up.available`).
     pub target: Option<String>,
@@ -63,6 +66,10 @@ impl AppRow {
 /// Zustand, den UI-Thread, Tray und Hintergrund-Threads teilen.
 #[derive(Default)]
 pub(crate) struct Shared {
+    bereich: Scope,
+    paket: Option<(Upgrade, Vec<String>)>,
+    inventar: Vec<String>,
+    diagnose: String,
     pub busy: Option<String>,
     pub searched: bool,
     pub searching_apps: bool,
@@ -114,6 +121,7 @@ pub(crate) struct Shared {
     pub release_notes: Option<String>,
     /// Läuft gerade eine Agent-Update-Prüfung (eigener Thread, blockiert keine Installation)?
     agent_checking: bool,
+    agent_geprueft: bool,
     /// Tatsächlich eingestellter Systemkanal.
     pub kanal: crate::kern::kanal::Kanal,
 }
@@ -232,6 +240,7 @@ impl Shared {
                 None
             }
             Check::NotConfigured => {
+                self.agent_update = None;
                 if self.agent_update_note.is_none() {
                     self.log(NOT_CONFIGURED);
                 }
@@ -239,6 +248,7 @@ impl Shared {
                 None
             }
             Check::Failed(e) => {
+                self.agent_update = None;
                 let note = format!("Agent-Update konnte nicht geprüft werden: {e}");
                 if self.agent_update_note.as_deref() != Some(note.as_str()) {
                     self.log(note.clone());
@@ -290,22 +300,30 @@ struct RowActions {
 
 mod pages;
 
-const SCHED_UNKNOWN: u8 = 0;
-const SCHED_NO: u8 = 1;
-const SCHED_YES: u8 = 2;
-
 use crate::kern::ansicht::Page;
 
 pub struct App {
+    verlauf: crate::kern::verlauf::Verlauf,
+    purge: bool,
+    plan: Option<std::sync::mpsc::Receiver<anyhow::Result<Option<crate::win::agent::schedule::Zeitplan>>>>,
+    plan_text: String,
+    plan_vorhanden: Option<bool>,
+    plan_offen: bool,
+    paket_id: String,
+    choco_id: bool,
+    ziel: String,
+    filter: String,
+    sperre: String,
+    reboot_min: u32,
+    reboot_danach: bool,
+    rollback_bestaetigt: bool,
+
     s: State,
     cfg: Config,
     admin: bool,
     sched_time: String,
     /// `None` = täglich, sonst Wochentag für schtasks (MON, TUE, …).
     sched_day: Option<&'static str>,
-    /// Ist der geplante Task eingerichtet? (SCHED_UNKNOWN/NO/YES – im Hintergrund abgefragt,
-    /// damit schtasks die Oberfläche nicht blockiert.)
-    sched_status: Arc<std::sync::atomic::AtomicU8>,
     new_exclude: String,
     autostart: bool,
     hwnd: isize,
@@ -318,6 +336,10 @@ pub struct App {
     confirm_uninstall: bool,
     /// Offener Dialog „Fehler melden“ mit dem (änderbaren) Berichtstext.
     report_text: Option<String>,
+    berichtsziel: Option<report::Ziel>,
+    ziel_abfrage: Option<std::sync::mpsc::Receiver<anyhow::Result<report::Ziel>>>,
+    versand: Option<std::sync::mpsc::Receiver<anyhow::Result<()>>>,
+    versand_fehler: Option<String>,
     /// Anonyme Kennung für Fehlerberichte.
     report_id: String,
     /// Installierte Version (beim Start ermittelt), `None` = nicht installiert.
@@ -409,16 +431,34 @@ impl App {
             admin: ps::is_admin(),
             sched_time: "03:00".into(),
             sched_day: None,
-            sched_status: Arc::new(std::sync::atomic::AtomicU8::new(SCHED_UNKNOWN)),
+
             new_exclude: String::new(),
             autostart: autostart::is_enabled(),
             hwnd: win::hwnd(cc).unwrap_or(0),
             tray_hint_shown: false,
             tray_start: start_in_tray,
-            page: Page::Updates,
+            verlauf: Default::default(),
+            purge: false,
+            plan: None,
+            plan_text: String::new(),
+            plan_vorhanden: None,
+            plan_offen: false,
+            paket_id: String::new(),
+            choco_id: false,
+            ziel: String::new(),
+            filter: String::new(),
+            sperre: String::new(),
+            reboot_min: 5,
+            reboot_danach: false,
+            rollback_bestaetigt: false,
+            page: Page::Dashboard,
             install_form: None,
             confirm_uninstall: false,
             report_text: None,
+            berichtsziel: report::ziel(),
+            ziel_abfrage: None,
+            versand: None,
+            versand_fehler: None,
             report_id: crate::win::agent::report::anon_id(),
             installed: crate::win::agent::installer::installed_version(),
             running_installed: sys::running_installed(),
@@ -560,12 +600,18 @@ pub fn should_restart(installed: Option<&str>, own: &str, busy: bool) -> bool {
 }
 
 pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
+    suche(s, ctx, Scope::default());
+}
+fn suche(s: &State, ctx: &egui::Context, scope: Scope) {
     {
         let mut g = lock(s);
-        g.searching_apps = true;
-        g.searching_win = true;
+        g.bereich = scope;
+        g.searching_apps = scope.apps();
+        g.searching_win = scope.windows();
     }
-    set_busy(s, ctx, "Suche Programm-Updates …");
+    if scope.apps() {
+        set_busy(s, ctx, "Suche Programm-Updates …");
+    }
     // Ist die Konfiguration beschädigt, kennen wir die Ausschlüsse nicht –
     // dann nichts vorauswählen, damit nichts Ausgeschlossenes installiert wird.
     let (cfg, cfg_ok) = match Config::load() {
@@ -575,7 +621,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
             (Config::default(), false)
         }
     };
-    let found = apps::find(&cfg);
+    let found = scope.programme(&cfg);
     let fails = store::failure_counts();
     {
         let mut g = lock(s);
@@ -592,12 +638,13 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
             .upgrades
             .into_iter()
             .map(|up| {
-                let excluded = cfg.is_excluded(&up.id);
+                let excluded = engine::gesperrt(&cfg, &up);
                 let fail_count = fails.get(&up.id).copied().unwrap_or(0);
                 let mut row = AppRow {
                     // Wiederholt fehlschlagende Updates nicht automatisch erneut vorauswählen.
                     selected: cfg_ok && !excluded && fail_count < FAIL_HINT_AFTER,
                     excluded,
+                    version_gesperrt: cfg.automation.blockiert(&up.id, &up.available),
                     up,
                     state: RowState::Idle,
                     target: None,
@@ -614,7 +661,7 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
                         && p.up.available == row.up.available
                         && p.state != RowState::Ok
                 }) {
-                    row.selected = prev.selected && !excluded;
+                    row.selected = cfg_ok && prev.selected && !excluded;
                     row.user_choice = prev.user_choice;
                     row.target = prev.target.clone();
                     row.versions = prev.versions.clone();
@@ -624,21 +671,27 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
             .collect();
         g.searching_apps = false;
         let n = g.apps.len();
-        g.log(format!("{} gefunden", crate::kern::text::count(n, "Programm-Update")));
+        if scope.apps() {
+            g.log(format!("{} gefunden", crate::kern::text::count(n, "Programm-Update")));
+        }
     }
     ctx.request_repaint();
 
-    set_busy(s, ctx, "Suche Windows-Updates …");
-    let result = winupdate::search();
+    if scope.windows() {
+        set_busy(s, ctx, "Suche Windows-Updates …");
+    }
+    let result = scope.system();
     let reboot = ps::reboot_pending();
     let mut g = lock(s);
     g.suchfehler = !cfg_ok || !found.errors.is_empty() || result.is_err();
     match result {
         Ok(ups) => {
-            g.log(format!(
-                "{} gefunden",
-                crate::kern::text::count(ups.len(), "Windows-Update")
-            ));
+            if scope.windows() {
+                g.log(format!(
+                    "{} gefunden",
+                    crate::kern::text::count(ups.len(), "Windows-Update")
+                ));
+            }
             let regular = |l: &[WinUpdate]| -> Vec<WinUpdate> { l.iter().filter(|u| !u.optional).cloned().collect() };
             let (old_regular, new_regular) = (regular(&g.win), regular(&ups));
             let selected = win_selection_after_search(g.win_selected, &old_regular, &new_regular);
@@ -663,7 +716,11 @@ pub(crate) fn search(s: &State, ctx: &egui::Context, _admin: bool) {
     g.refresh_reboot(reboot);
     g.searched = true;
     g.restart_check = true;
-    g.last_search = Some(sys::local_now().hm());
+    g.last_search = Some(format!("{} · {}", sys::local_now().hm(), scope.titel()));
+    if scope != Scope::default() {
+        drop(g);
+        return;
+    }
     g.letzter_lauf = Some(std::time::SystemTime::now());
 
     // Benachrichtigen, wenn neue Updates da sind und das Fenster nicht offen ist.
@@ -696,6 +753,7 @@ fn agent_pruefen(s: &State, ctx: &egui::Context) {
             let (due, visible) = {
                 let mut g = lock(&s);
                 g.end_agent_check();
+                g.agent_geprueft = true;
                 if kanal != crate::win::agent::selfupdate::channel() {
                     drop(g);
                     agent_pruefen(&s, &ctx);
@@ -730,7 +788,20 @@ pub(crate) fn update_agent(s: &State, ctx: &egui::Context, _admin: bool) {
         return;
     };
     set_busy(s, ctx, &format!("Lade Update-Agent {} …", r.version));
-    let result = crate::win::agent::selfupdate::download(&r).and_then(|exe| {
+    let result = crate::win::agent::selfupdate::download_mit_fortschritt(&r, |f| {
+        let prozent = f.geladen.saturating_mul(100) / f.gesamt.max(1);
+        set_busy(
+            s,
+            ctx,
+            &format!(
+                "Agent {} · {prozent} % · {} KiB/s · Versuch {}",
+                r.version,
+                f.bytes_pro_sekunde / 1024,
+                f.versuch
+            ),
+        );
+    })
+    .and_then(|exe| {
         set_busy(s, ctx, &crate::kern::text::confirm_uac("neue Version wird installiert"));
         crate::win::agent::selfupdate::install(&exe)
     });
@@ -896,10 +967,7 @@ fn upgrade_row(s: &State, ctx: &egui::Context, i: usize, up: &Upgrade, target: O
     let to = target.clone().unwrap_or_else(|| up.available.clone());
     begin_row(s, ctx, i, up);
 
-    let result = match &target {
-        Some(v) if *v != up.available => apps::install_version(up, v, true),
-        _ => apps::upgrade(up, true),
-    };
+    let result = engine::ausfuehren(up, target.as_deref(), true);
     let result = result.map_err(|e| format!("{e:#}"));
     let ok = result.is_ok();
     finish_row(&mut lock(s), i, up, &to, result);
@@ -1106,6 +1174,23 @@ fn notify_finished(s: &State, ok: usize, failed: usize) {
 /// Führt eine Liste von Zeilen aus: Benutzer-Teile direkt, Admin-Teile gesammelt
 /// mit einer UAC-Abfrage. Gibt (erfolgreich, fehlgeschlagen) zurück.
 fn run_items(s: &State, ctx: &egui::Context, admin: bool, todo: Vec<Item>, windows: WinChoice) -> (usize, usize) {
+    let cfg = match Config::load() {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            lock(s).log(format!("Installation abgebrochen, Einstellungen nicht lesbar: {e:#}"));
+            return (0, 1);
+        }
+    };
+    if let Some((_, u, _)) = todo
+        .iter()
+        .find(|(_, u, ziel)| cfg.automation.blockiert(&u.id, ziel.as_deref().unwrap_or(&u.available)))
+    {
+        lock(s).log(format!(
+            "Auswahl enthält eine gesperrte Version von {}. Bitte Auswahl ändern.",
+            u.id
+        ));
+        return (0, 1);
+    }
     let want_windows = !windows.is_empty();
     let (elevated, direct): (Vec<Item>, Vec<Item>) = todo
         .into_iter()
@@ -1156,14 +1241,14 @@ fn finish_install(s: &State, ok: usize, failed: usize) {
     notify_finished(s, ok, failed);
 }
 
-pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) {
-    install_with(s, ctx, admin, true);
+pub(crate) fn install(s: &State, ctx: &egui::Context, admin: bool) -> bool {
+    install_with(s, ctx, admin, true)
 }
 
 /// Wie `install`; mit `windows = false` bleiben Windows-Updates aus, ohne das Häkchen zu ändern.
-pub(crate) fn install_with(s: &State, ctx: &egui::Context, admin: bool, windows: bool) {
+pub(crate) fn install_with(s: &State, ctx: &egui::Context, admin: bool, windows: bool) -> bool {
     let Some(_work) = acquire_work_lock(s) else {
-        return;
+        return false;
     };
     let (todo, want_windows) = {
         let mut g = lock(s);
@@ -1180,6 +1265,7 @@ pub(crate) fn install_with(s: &State, ctx: &egui::Context, admin: bool, windows:
     };
     let (ok, failed) = run_items(s, ctx, admin, todo, want_windows);
     finish_install(s, ok, failed);
+    ok > 0 && failed == 0
 }
 
 /// Ein einzelnes Programm aktualisieren (aus dem Tray-Untermenü).
@@ -1202,18 +1288,13 @@ pub(crate) fn install_one(s: &State, ctx: &egui::Context, admin: bool, id: &str)
 }
 
 impl App {
-    /// Fragt im Hintergrund ab, ob der geplante Task existiert.
-    fn refresh_schedule_status(&self, ctx: &egui::Context) {
-        use std::sync::atomic::Ordering;
-        self.sched_status.store(SCHED_UNKNOWN, Ordering::SeqCst);
-        let (status, ctx) = (self.sched_status.clone(), ctx.clone());
+    fn refresh_schedule_status(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.plan_vorhanden = None;
+        self.plan = Some(rx);
+        let ctx = ctx.clone();
         thread::spawn(move || {
-            let v = if crate::win::agent::schedule::exists() {
-                SCHED_YES
-            } else {
-                SCHED_NO
-            };
-            status.store(v, Ordering::SeqCst);
+            let _ = tx.send(crate::win::agent::schedule::read());
             ctx.request_repaint();
         });
     }
@@ -1235,8 +1316,8 @@ impl App {
             Ok(cfg) => {
                 self.cfg = cfg;
                 if let Some(row) = g.apps.iter_mut().find(|r| r.up.id == id) {
-                    row.excluded = exclude;
-                    row.selected = !exclude && row.state != RowState::Ok;
+                    row.excluded = exclude || row.version_gesperrt;
+                    row.selected = !row.excluded && row.state != RowState::Ok;
                 }
                 g.log(if exclude {
                     format!("{id} wird nicht mehr aktualisiert (ausgeschlossen).")
@@ -1350,6 +1431,10 @@ fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: 
                 r.on_hover_text(e);
             }
         }
+        RowState::Idle if row.version_gesperrt => {
+            ui.label(RichText::new("Version gesperrt").weak())
+                .on_hover_text("Unter Ausschlüsse kannst du diese Version freigeben.");
+        }
         RowState::Idle if row.excluded => {
             ui.label(RichText::new("ausgeschlossen").weak());
         }
@@ -1371,6 +1456,10 @@ fn draw_row(ui: &mut egui::Ui, row: &mut AppRow, admin: bool, busy: bool, acts: 
     // Zeilen-Menü
     ui.add_enabled_ui(!busy, |ui| {
         ui.menu_button("…", |ui| {
+            if row.version_gesperrt {
+                ui.label("Freigabe unter Ausschlüsse → Einzelne Programmversionen sperren");
+                return;
+            }
             if row.versions.is_none()
                 && !row.loading_versions
                 && ui.button("Andere Version wählen (auch älter) …").clicked()
@@ -1608,6 +1697,7 @@ mod tests {
         crate::win::agent::selfupdate::Release {
             version: v.into(),
             manifest: crate::kern::ota::Manifest {
+                rollout: 100,
                 product: crate::kern::ota::PRODUCT.into(),
                 version: v.into(),
                 notes: String::new(),

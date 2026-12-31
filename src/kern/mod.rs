@@ -22,4 +22,5 @@ pub mod suche;
 pub mod text;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod update;
+pub mod verlauf;
 pub mod version;

@@ -38,6 +38,8 @@ jobs:
           path: release-notes.md
 
   build:
+    env:
+      REPORT_PROJECT_REF: ${{ vars.REPORT_PROJECT_REF }}
     needs: ci
     timeout-minutes: 60
     runs-on: windows-2025
@@ -54,6 +56,16 @@ jobs:
       # --locked: genau die Versionen aus Cargo.lock, die CI und cargo-deny geprüft haben.
       - name: Tests
         run: cargo test --release --locked
+
+      - name: Ziel für private Fehlerberichte prüfen
+        shell: pwsh
+        run: |
+          if ($env:REPORT_PROJECT_REF -and $env:REPORT_PROJECT_REF -cnotmatch '^[a-z0-9]{20}$') {
+            throw "Ungültige Supabase-Projektkennung"
+          }
+          if (-not $env:REPORT_PROJECT_REF) {
+            Write-Output "::notice::Kein Berichtsserver eingerichtet. Der GitHub-Entwurf bleibt aktiv."
+          }
 
       - name: Build (x64)
         run: cargo build --release --locked
@@ -189,6 +201,7 @@ jobs:
       - name: Manifest erzeugen und signieren
         shell: pwsh
         env:
+          ROLLOUT: ${{ vars.OTA_ROLLOUT || '100' }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           if (-not $env:UPDATE_SIGNING_KEY) { throw "Secret UPDATE_SIGNING_KEY fehlt – siehe docs/ota-einrichten.md" }
@@ -197,14 +210,14 @@ jobs:
           $tagVersion = "$env:GITHUB_REF_NAME".TrimStart('v')
           $verifyArgs = @()
           if ($tagVersion.EndsWith("-early")) { $verifyArgs += "--early-access" }
-          & $exe make-manifest --exe "x64=target/release/update-agent.exe" --exe "arm64=target/release/update-agent-arm64.exe" --version $tagVersion --notes release-notes.md --out manifest.json
+          & $exe make-manifest --rollout $env:ROLLOUT --exe "x64=target/release/update-agent.exe" --exe "arm64=target/release/update-agent-arm64.exe" --version $tagVersion --notes release-notes.md --out manifest.json
           if ($LASTEXITCODE -ne 0) { throw "make-manifest fehlgeschlagen" }
           & $exe sign-manifest --in manifest.json --out manifest.sig
           if ($LASTEXITCODE -ne 0) { throw "sign-manifest fehlgeschlagen" }
           & $exe verify-manifest --in manifest.json --sig manifest.sig @verifyArgs
           if ($LASTEXITCODE -ne 0) { throw "verify-manifest fehlgeschlagen – passt update-signing-key.pub zum Secret?" }
           Get-Content manifest.json
-          & $exe make-manifest --deb "amd64=out/update-agent_${version}_amd64.deb" --deb "arm64=out/update-agent_${version}_arm64.deb" --version $tagVersion --notes release-notes.md --out manifest-linux.json
+          & $exe make-manifest --rollout $env:ROLLOUT --deb "amd64=out/update-agent_${version}_amd64.deb" --deb "arm64=out/update-agent_${version}_arm64.deb" --version $tagVersion --notes release-notes.md --out manifest-linux.json
           if ($LASTEXITCODE -ne 0) { throw "make-manifest (Linux) fehlgeschlagen" }
           & $exe sign-manifest --in manifest-linux.json --out manifest-linux.sig
           if ($LASTEXITCODE -ne 0) { throw "sign-manifest (Linux) fehlgeschlagen" }

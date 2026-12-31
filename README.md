@@ -192,7 +192,7 @@ Mit `update-agent gui` öffnest du das Fenster direkt. Die installierte EXE star
   ```
 
 - Ein **oranger Punkt** am Symbol zeigt verfügbare Updates (oder einen nötigen Neustart); der Tooltip nennt den Status.
-- **Hintergrundsuche** läuft standardmäßig alle sechs Stunden im Netzbetrieb. Unter *Allgemein* lassen sich Suche, Abstand (15 bis 1440 Minuten), Akkubetrieb und lokales Zeitfenster einstellen. Gleiche Grenzen erlauben den ganzen Tag, ein Ende vor dem Beginn gilt für die folgende Nacht. Der laufende Agent prüft jede Minute, ob die Suche fällig und erlaubt ist. Manuelles Suchen bleibt möglich und startet das Intervall neu. Automatische Installationen haben einen eigenen Zeitplan.
+- **Hintergrundsuche** läuft standardmäßig alle sechs Stunden im Netzbetrieb. Unter *Allgemein* lassen sich Suche, Abstand (15 bis 1440 Minuten), Akkubetrieb und bis zu zwei lokale Zeitfenster einstellen. Gleiche Grenzen erlauben den ganzen Tag, ein Ende vor dem Beginn gilt für die folgende Nacht. Der laufende Agent prüft jede Minute, ob die Suche fällig und erlaubt ist. Manuelles Suchen bleibt möglich und startet das Intervall neu. Automatische Installationen haben einen eigenen Zeitplan.
 - „Neu starten“ ist nur aktiv, wenn Windows oder ein Installer einen Neustart verlangt und gerade nichts installiert wird.
 - **„Mit Windows starten“** schaltet den Autostart ein. Ob dabei das Fenster erscheint, bestimmst du separat.
 - Es läuft immer nur **eine Instanz** – ein zweiter Start holt das vorhandene Fenster nach vorn.
@@ -244,13 +244,21 @@ Richtet einen Task in der Windows-Aufgabenplanung ein, der `update-agent update 
 
 ```powershell
 update-agent schedule                      # täglich um 03:00
-update-agent schedule --time 12:30         # täglich um 12:30
+update-agent schedule --time "08:00,18:30" # täglich zu beiden Uhrzeiten
 update-agent schedule --day SUN            # wöchentlich sonntags um 03:00
 update-agent schedule --show               # Task anzeigen
 update-agent schedule --remove             # Task entfernen
 ```
 
-Der Task heißt `UpdateAgent` und läuft, **während du angemeldet bist** (winget ist an das Benutzerkonto gebunden). Er startet nie automatisch neu. Er läuft auch im Akkubetrieb, holt einen verpassten Termin nach (PC war aus) und wird spätestens nach 12 Stunden beendet. In der Oberfläche (*Einstellungen → Automatisch installieren*) geht das Einrichten auch ohne Administrator-Terminal – es kommt eine UAC-Abfrage. Ein mit einer älteren Version angelegter Task bekommt diese Einstellungen, sobald man ihn einmal neu einrichtet („Ändern“).
+Der Task heißt `UpdateAgent` und läuft, **während du angemeldet bist** (winget ist an das Benutzerkonto gebunden). Er startet nie automatisch neu. Er läuft standardmäßig auch im Akkubetrieb, holt einen verpassten Termin nach (PC war aus) und wird spätestens nach 12 Stunden beendet. In der Oberfläche (*Einstellungen → Automatisch installieren*) geht das Einrichten auch ohne Administrator-Terminal – es kommt eine UAC-Abfrage. Ein mit einer älteren Version angelegter Task bekommt diese Einstellungen, sobald man ihn einmal neu einrichtet („Ändern“).
+
+Die Oberfläche liest letzte und nächste Ausführung, Ergebnis und verpasste Termine aus der Windows-Aufgabenplanung. Pro Aufgabe sind bis zu 48 verschiedene Uhrzeiten möglich. Für eigene Wiederholungen verwende die Windows-Aufgabenplanung.
+
+Unter **Automatisch installieren** kannst du geplante Läufe an Netzbetrieb, Akkustand, Speicher, eine ungetaktete Verbindung und Inaktivität binden. Bei einer Pause wartet der Agent bis zum nächsten Termin. Das Erkennen von Vollbild und geöffneten Programmen hängt von Windows und den Prozessnamen ab. Ein optionaler zweiter Versuch prüft das Paket erneut. Die Wartefrist betrifft reguläre Windows-Updates mit bekannter Kategorie und bekanntem Datum. Unter **Ausschlüsse** sperrst du eine bestimmte Programmversion mit `Paket-ID=Version`.
+
+## Selbst-Update und Rückkehr zur vorherigen Version
+
+Ab 0.5.0 prüft der installierende Agent die Versionsausgabe nach dem Austausch. Unter Windows stellt **Update-Agent** oder `update-agent rollback` die letzte geprüfte Sicherung wieder her. Die zurückgenommene Version bleibt für Selbst-Updates gesperrt. Unter Linux braucht die automatische Wiederherstellung ein passendes Paket aus einem früheren erfolgreichen Selbst-Update. Beim Wechsel von 0.4.12 auf 0.5.0 arbeitet noch der alte Installer.
 
 ## Konfiguration
 
@@ -311,13 +319,18 @@ Beispiel für `config.json` mit einem täglichen Suchfenster von 08:00 bis 18:00
 
 *Einstellungen → Info → Fehlerbericht erstellen …* stellt einen Bericht zusammen: Version, Windows-Version,
 x64/ARM64, fehlgeschlagene Updates und die letzten 100 Log-Zeilen. Benutzername, PC-Name und der
-Benutzerordner werden durch Platzhalter ersetzt. Der Text lässt sich vorher ändern; **Im Browser öffnen**
-öffnet eine vorausgefüllte Meldung auf GitHub (Konto nötig). Abgeschickt wird erst dort.
+Benutzerordner werden durch Platzhalter ersetzt. Prüfe den Text und entferne persönliche Daten und Zugangsdaten.
+
+Mit eingerichtetem [Berichtsserver](docs/entwicklung/berichte.md) überträgt **Privat senden** unter Windows nur den sichtbaren Text an Supabase. Für drei verschiedene Kennungen mit passendem Fehler innerhalb von 30 Tagen erstellt das Projekt ein öffentliches GitHub-Issue mit Quelle, Fehlermerkmal und Zählern. Die einzelnen Berichte bleiben privat. Der stündliche Abruf löscht Berichte, die älter als 30 Tage sind. Bei einem Ausfall erfolgt die Löschung beim nächsten Abruf.
+
+Fehlt beim Bau der Windows-Beta v0.5.0 die Serveradresse, kannst du über **Privaten Versand prüfen** eine signierte Freigabe von GitHub abrufen. Dabei bleibt der Bericht auf deinem PC. Erst **Privat senden** überträgt ihn an Supabase. Die Freigabe gilt bis zum Schließen des Agenten.
+
+**GitHub-Entwurf öffnen** überträgt den Text als Teil der Adresse an GitHub. Wer ihn dort abschickt, veröffentlicht den Bericht auf GitHub.
 
 Nach einem Absturz, einer fehlgeschlagenen Suche oder fehlgeschlagenen Updates zeigt das Fenster
 „Es ist ein Fehler passiert“ mit **Fehler melden …** und **Nicht melden**. Ohne Klick geht nichts raus.
 
-Jeder Bericht trägt eine **anonyme Kennung** (`ua-` + 32 Zufallszeichen in
+Jeder Bericht trägt eine **zufällige Kennung** (`ua-` + 32 Zufallszeichen in
 `state.json`). Sie entsteht nicht aus Benutzer, PC oder Hardware und zeigt nur,
 welche Berichte vom selben PC kommen; *Zurücksetzen* erzeugt eine neue.
 
@@ -350,7 +363,7 @@ Der Agent läuft oft mit Administratorrechten. Deshalb gilt:
 - **Zeitlimits** für alle externen Programme: Abfragen 5 Minuten, Installationen 60 Minuten, Windows-Update-Installation 4 Stunden. Hängt ein Installer, wird er beendet, statt den Agenten zu blockieren. Auf den Teil mit Adminrechten (UAC) wartet der Agent bis zu 12 Stunden – lange Windows-Updates gelten so nicht mehr fälschlich als „abgebrochen“.
 - **Nur eine Installation gleichzeitig:** Fenster, Tray, Terminal und geplanter Task teilen sich eine Sperre.
 - **Absturzschutz:** Fehler in Hintergrundaufgaben legen die Oberfläche nicht lahm. Abstürze werden ins Log geschrieben.
-- **Log-Rotation:** Ab 1 MB wird das Log nach `update-agent.log.1` verschoben.
+- **Log-Rotation** verschiebt das Log bei standardmäßig 1 MiB nach `update-agent.log.1`. Im Verlauf kannst du die Grenze für dein Konto ändern. Mit erhöhten Rechten bleibt sie bei 1 MiB. Exporte können persönliche Angaben enthalten und bleiben im Protokollordner, bis du sie löschst.
 - **Windows-Updates, die eine Benutzereingabe verlangen,** werden übersprungen, damit die Installation nicht hängen bleibt.
 - **Optionale Windows-Updates** installiert nur die Oberfläche, und nur angehakte. Der Teil mit Adminrechten bekommt dafür die Update-IDs, prüft sie streng (nur GUIDs) und installiert nur, was eine frische Suche findet. Der geplante Task und `update` installieren nie optionale Updates.
 
@@ -391,8 +404,8 @@ aktualisiert sich der Agent danach selbst und wählt dabei das Paket für den ei
 (siehe unten, „Neue Versionen des Agenten“).
 
 ```bash
-sha256sum -c update-agent_0.4.12_amd64.deb.sha256   # auf ARM: ..._arm64.deb.sha256
-sudo apt install ./update-agent_0.4.12_amd64.deb    # auf ARM: ..._arm64.deb
+sha256sum -c update-agent_0.5.0_amd64.deb.sha256   # auf ARM: ..._arm64.deb.sha256
+sudo apt install ./update-agent_0.5.0_amd64.deb    # auf ARM: ..._arm64.deb
 ```
 
 Danach steht **Update-Agent** im Startmenü (Anwendungen). Ab der nächsten Anmeldung startet das Symbol im
@@ -500,9 +513,12 @@ src/
 │   ├── kanal.rs      Update-Kanal (Stabil, Beta, Early Access)
 │   ├── konfig.rs     Versionierte Systemkonfiguration und atomare JSON-Speicherung
 │   ├── suche.rs      Regeln und Zeitfenster für die Hintergrundsuche
+│   ├── verlauf.rs    Filter, Rotation und Export der Protokolle
 │   ├── ansicht.rs    Gemeinsame Navigation und Suchstatus
 │   └── rollback.rs   Rückweg nach einem fehlerhaften Agent-Update (Entscheidung, Sperrliste)
 ├── win/              Windows
+│   ├── engine.rs     Quellenwahl, Paketaufträge und Diagnose
+│   ├── regeln.rs     Bedingungen für geplante Installationen
 │   ├── cli.rs        Kommandozeile (clap) und Ablauf von check/update
 │   ├── quellen/      Woher Updates kommen
 │   │   ├── apps.rs       Gemeinsame Paketliste aus winget + Chocolatey, Duplikat-Erkennung
@@ -521,7 +537,7 @@ src/
 │   │   ├── selfupdate.rs Agent-Update: Prüfen, Laden, Installieren (Klick, `self-update`, geplanter Task)
 │   │   ├── schedule.rs   Geplanter Task über schtasks (Aufgabendefinition als XML)
 │   │   ├── elevated.rs   Admin-Teil der Oberfläche (eine UAC-Abfrage für Chocolatey/Windows Update)
-│   │   ├── report.rs     Fehlerberichte: anonyme Kennung, Platzhalter für Persönliches, vorausgefülltes GitHub-Issue
+│   │   ├── report.rs     Fehlerberichte mit Vorschau, privatem Versand oder GitHub-Entwurf
 │   │   └── debug.rs      Nur im Debug-Build (`--features debug-tools`): ausführliches Protokoll, Diagnose-Fenster (F12)
 │   ├── daten/ablage.rs   Datenpfade, private Ordner und Übernahme alter Dateien
 │   ├── daten/store.rs    Einstellungen, Zustand und Log mit Rotation

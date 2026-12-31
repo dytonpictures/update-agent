@@ -78,3 +78,12 @@ pub fn schedule_reboot(seconds: u32) -> Result<()> {
     }
     Ok(())
 }
+
+pub fn neustart_abbrechen() -> Result<()> {
+    let mut cmd = Command::new(sys::system_tool("shutdown.exe"));
+    cmd.arg("/a").creation_flags(CREATE_NO_WINDOW);
+    if !sys::status(&mut cmd, sys::MINUTE, "shutdown")?.success() {
+        bail!("Kein geplanter Neustart konnte abgebrochen werden.");
+    }
+    Ok(())
+}

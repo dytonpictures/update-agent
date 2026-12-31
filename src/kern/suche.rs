@@ -11,6 +11,7 @@ pub struct Regeln {
     akku: bool,
     von: u16,
     bis: u16,
+    zweites_fenster: Option<[u16; 2]>,
 }
 
 impl Default for Regeln {
@@ -21,6 +22,7 @@ impl Default for Regeln {
             akku: false,
             von: 0,
             bis: 0,
+            zweites_fenster: None,
         }
     }
 }
@@ -43,12 +45,17 @@ impl Regeln {
         if !self.aktiv || (akku && !self.akku) || self.von >= 1440 || self.bis >= 1440 {
             return false;
         }
-        let im_fenster = if self.von < self.bis {
-            (self.von..self.bis).contains(&jetzt)
-        } else {
-            // Über Mitternacht. Gleiche Grenzen erlauben den ganzen Tag.
-            jetzt >= self.von || jetzt < self.bis
+        let passt = |[von, bis]: [u16; 2]| {
+            if von < bis {
+                (von..bis).contains(&jetzt)
+            } else {
+                jetzt >= von || jetzt < bis
+            }
         };
+        let im_fenster = passt([self.von, self.bis])
+            || self
+                .zweites_fenster
+                .is_some_and(|[a, b]| a < 1440 && b < 1440 && a != b && passt([a, b]));
         let abstand = Duration::from_secs(u64::from(self.intervall_minuten.clamp(15, 1440)) * 60);
         im_fenster && vergangen.is_none_or(|d| d >= abstand)
     }
@@ -66,6 +73,11 @@ impl Regeln {
         if self.von != self.bis {
             let zeit = |m: u16| format!("{:02}:{:02}", m / 60, m % 60);
             text.push_str(&format!(" · {}–{}", zeit(self.von), zeit(self.bis)));
+            if let Some([a, b]) = self.zweites_fenster {
+                if a != b {
+                    text.push_str(&format!(", {}–{}", zeit(a), zeit(b)));
+                }
+            }
         }
         if !self.akku {
             text.push_str(" · nur Netzbetrieb");
@@ -93,6 +105,23 @@ impl Regeln {
                 uhrzeit(ui, &mut self.bis);
                 ui.label("Ortszeit");
             });
+            if self.von != self.bis {
+                let mut aktiv = self.zweites_fenster.is_some();
+                if ui.checkbox(&mut aktiv, "Zweites Suchfenster").changed() {
+                    self.zweites_fenster = aktiv.then_some([1080, 1200]);
+                }
+                if let Some([a, b]) = &mut self.zweites_fenster {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Von");
+                        uhrzeit(ui, a);
+                        ui.label("bis");
+                        uhrzeit(ui, b);
+                        if a == b {
+                            ui.weak("Zweites Fenster inaktiv");
+                        }
+                    });
+                }
+            }
             let text = match self.von.cmp(&self.bis) {
                 std::cmp::Ordering::Equal => "Ganztägig",
                 std::cmp::Ordering::Greater => "Über Mitternacht",
@@ -132,6 +161,22 @@ fn uhrzeit(ui: &mut egui::Ui, minuten: &mut u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn zwei_fenster() {
+        let r = Regeln {
+            von: 480,
+            bis: 540,
+            zweites_fenster: Some([1320, 60]),
+            ..Default::default()
+        };
+        for uhr in ["08:00", "22:00", "00:59"] {
+            assert!(r.faellig(None, false, uhr));
+        }
+        for uhr in ["09:00", "21:59", "01:00"] {
+            assert!(!r.faellig(None, false, uhr));
+        }
+        assert!(!r.faellig(Some(SystemTime::now()), false, "22:30"));
+    }
     #[test]
     fn altes_profil_und_akku() {
         let r: Regeln = serde_json::from_str("{}").unwrap();

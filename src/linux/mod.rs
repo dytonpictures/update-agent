@@ -221,7 +221,7 @@ fn log(msg: &str) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1024 * 1024) {
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > crate::kern::verlauf::grenze(&path)) {
         let _ = std::fs::rename(&path, path.with_extension("log.1"));
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
@@ -685,6 +685,7 @@ fn self_update(check_only: bool) -> Result<bool> {
     }
     match selfupdate::check() {
         selfupdate::Check::UpToDate => println!("Der Update-Agent ist aktuell ({}).", crate::VERSION),
+        selfupdate::Check::OhneManifest => println!("{}", selfupdate::OHNE_MANIFEST),
         selfupdate::Check::NotConfigured => println!("{}", crate::kern::ota::NOT_CONFIGURED),
         selfupdate::Check::Failed(e) => bail!("Suche nach einer neuen Version fehlgeschlagen: {e}"),
         selfupdate::Check::Available(v) => {
@@ -757,7 +758,18 @@ fn run(cli: Cli) -> Result<bool> {
             Ok(true)
         }
         Cmd::InstallVerified => {
-            match selfupdate::install_as_root()? {
+            match selfupdate::mit_fortschritt(|f| {
+                let prozent = f.geladen.saturating_mul(100) / f.gesamt.max(1);
+                if f.geladen == f.gesamt {
+                    println!("Update-Agent · Prüfe und installiere Paket …");
+                } else {
+                    println!(
+                        "Update-Agent · Download {prozent} % · {} KiB/s · Versuch {}",
+                        f.bytes_pro_sekunde / 1024,
+                        f.versuch
+                    );
+                }
+            })? {
                 Some(v) => println!("Der Update-Agent wurde auf Version {v} aktualisiert."),
                 None => println!("Der Update-Agent ist schon aktuell ({}).", crate::VERSION),
             }

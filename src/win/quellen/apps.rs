@@ -46,6 +46,7 @@ pub struct Upgrade {
     pub source: Source,
 }
 
+#[derive(Default)]
 pub struct Found {
     pub upgrades: Vec<Upgrade>,
     pub choco_available: bool,
@@ -101,12 +102,12 @@ pub fn find(cfg: &Config) -> Found {
 }
 
 /// Aktualisiert ein Paket über seine Quelle. `quiet` unterdrückt die Konsolenausgabe (GUI).
-pub fn upgrade(u: &Upgrade, quiet: bool) -> Result<Installed> {
+pub fn upgrade(u: &Upgrade, quiet: bool, version: Option<&str>) -> Result<Installed> {
     match u.source {
-        Source::Winget => winget::upgrade(&u.id, quiet),
+        Source::Winget => winget::upgrade(&u.id, quiet, version),
         Source::Choco => {
             let exe = choco::exe().context("Chocolatey wurde nicht gefunden")?;
-            choco::upgrade(&exe, &u.id, quiet)
+            choco::upgrade(&exe, &u.id, quiet, version)
         }
         Source::Office => office::update(&u.available, false, quiet),
     }

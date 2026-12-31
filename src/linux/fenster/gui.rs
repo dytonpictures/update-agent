@@ -140,6 +140,7 @@ struct Shared {
     /// Neue Version des Agenten (Nummer), wenn es eine gibt.
     agent_update: Option<String>,
     agent_fehler: bool,
+    agent_status: Option<String>,
     /// Das Programm wurde ersetzt – neu starten, sobald nichts mehr läuft.
     restart: bool,
     /// Einstellungen des Agenten-Updates (gelten für alle, liegen unter /etc).
@@ -163,6 +164,8 @@ fn lock(s: &State) -> std::sync::MutexGuard<'_, Shared> {
 impl Shared {
     fn log(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
+        #[cfg(not(test))]
+        crate::linux::log(&msg);
         self.log.push(format!("{}  {msg}", proc::local_time_hm()));
         if self.log.len() > 500 {
             self.log.drain(..100);
@@ -330,6 +333,12 @@ fn agent_pruefen(s: &State, ctx: &egui::Context) {
     let mut g = lock(s);
     g.kanal = selfupdate::channel();
     g.agent_fehler = matches!(ergebnis, selfupdate::Check::Failed(_));
+    g.agent_status = match &ergebnis {
+        selfupdate::Check::UpToDate => Some("Der Agent ist aktuell.".into()),
+        selfupdate::Check::OhneManifest => Some(selfupdate::OHNE_MANIFEST.into()),
+        selfupdate::Check::NotConfigured => Some("Selbst-Update ist in diesem Build nicht eingerichtet.".into()),
+        _ => None,
+    };
     let agent = match ergebnis {
         selfupdate::Check::Available(v) => Some(v),
         selfupdate::Check::Failed(e) => {
@@ -353,15 +362,24 @@ fn agent_pruefen(s: &State, ctx: &egui::Context) {
 
 /// Agent über den Root-Teil aktualisieren (polkit fragt nach dem Passwort).
 fn agent_update_job(s: &State, ctx: &egui::Context) {
-    let msg = match proc::run_as_root_captured(&["install-verified".to_string()]) {
+    let state = s.clone();
+    let fenster = ctx.clone();
+    let msg = match proc::agent_mit_fortschritt(move |text| {
+        lock(&state).busy = Some(text);
+        fenster.request_repaint();
+    }) {
         Ok(o) if proc::root_cancelled(&o.status) => {
             "Abgebrochen – der Update-Agent wurde nicht aktualisiert.".to_string()
         }
         Ok(o) if o.status.success() => {
             let mut g = lock(s);
             g.agent_update = None;
-            g.restart = true;
-            "Der Update-Agent wurde aktualisiert und startet gleich neu.".to_string()
+            g.restart = selfupdate::replaced_on_disk();
+            if g.restart {
+                "Der Update-Agent wurde aktualisiert und startet gleich neu.".to_string()
+            } else {
+                "Keine neue Version zur Installation verfügbar.".to_string()
+            }
         }
         Ok(o) => {
             let err = String::from_utf8_lossy(&o.stderr);
@@ -374,7 +392,6 @@ fn agent_update_job(s: &State, ctx: &egui::Context) {
         }
         Err(e) => format!("Der Update-Agent konnte nicht aktualisiert werden: {e:#}"),
     };
-    crate::linux::log(&msg);
     lock(s).log(msg);
     ctx.request_repaint();
 }
@@ -494,11 +511,14 @@ fn root_setting(s: &State, ctx: &egui::Context, args: &[&str], done: &str) {
 use crate::kern::ansicht::Page;
 
 struct App {
+    system: super::system::System,
+    verlauf: crate::kern::verlauf::Verlauf,
     s: State,
     /// Eigene Einstellungen (nur einschränkend) und die des Systems (nur lesen).
     user_cfg: Config,
     system_cfg: Config,
     page: Page,
+    plan_offen: bool,
     new_exclude: String,
     autostart: bool,
     /// Liegt diese Datei geschützt (installiert)? Sonst gibt es keine System-Updates.
@@ -507,6 +527,7 @@ struct App {
 
 #[derive(Default)]
 struct Actions {
+    ota: bool,
     search: bool,
     install: bool,
     agent_update: bool,
@@ -583,7 +604,10 @@ impl App {
             s: State::default(),
             user_cfg: Config::load_user().unwrap_or_default(),
             system_cfg: Config::read(std::path::Path::new(SYSTEM_CONFIG)).unwrap_or_default(),
-            page: Page::Updates,
+            page: Page::Dashboard,
+            plan_offen: false,
+            system: Default::default(),
+            verlauf: Default::default(),
             new_exclude: String::new(),
             autostart: autostart::is_enabled(),
             protected: proc::current_exe().is_ok_and(|e| proc::exe_is_protected(&e)),
@@ -627,6 +651,15 @@ impl eframe::App for App {
         if !self.page.kompakt(ctx, g.pending(), g.kanal) {
             self.navigation(ctx, &g);
         }
+        if self.page == Page::Schedule && !self.plan_offen {
+            let flag = g.timer.clone();
+            let ctx = ctx.clone();
+            thread::spawn(move || {
+                query_timer(&flag);
+                ctx.request_repaint();
+            });
+        }
+        self.plan_offen = self.page == Page::Schedule;
         if self.page == Page::Updates && ctx.screen_rect().height() >= 560.0 {
             egui::TopBottomPanel::bottom("log")
                 .resizable(true)
@@ -645,8 +678,90 @@ impl eframe::App for App {
         }
         egui::CentralPanel::default().show(ctx, |ui| match self.page {
             Page::Updates => self.page_updates(ui, &mut g, busy, &mut acts),
-            Page::History => page_history(ui, &mut g),
+            Page::History => {
+                page_title(ui, "Verlauf");
+                self.verlauf.anzeigen(ui, &log_path().unwrap_or_default(), &g.log);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("Anzeige der Sitzung leeren").clicked() {
+                        g.log.clear();
+                    }
+                    if let Some(path) = log_path() {
+                        if ui.small_button("Logdatei öffnen").clicked() {
+                            proc::open(&path.to_string_lossy());
+                        }
+                    }
+                });
+            }
+            Page::Dashboard => {
+                egui::ScrollArea::vertical().id_salt(self.page).show(ui, |ui| {
+                    let u = crate::kern::ansicht::Uebersicht {
+                        kanal: g.kanal,
+                        zuletzt: g.last_search.as_deref(),
+                        aufgabe: g.busy.as_deref(),
+                        offen: g.pending(),
+                        unvollstaendig: !g.errors.is_empty() || g.agent_fehler,
+                        regeln: &self.user_cfg.suche,
+                    };
+                    acts.search |= u.dashboard(
+                        ui,
+                        &mut self.page,
+                        request_from(&g.rows).len(),
+                        g.reboot,
+                        g.agent_update.as_deref(),
+                    );
+                });
+            }
+            Page::System => {
+                egui::ScrollArea::vertical()
+                    .id_salt(self.page)
+                    .show(ui, |ui| self.system.anzeigen(ui));
+            }
+            Page::Agent => {
+                egui::ScrollArea::vertical().id_salt(self.page).show(ui, |ui| {
+                    ui.heading(format!("Update-Agent {} · {}", crate::VERSION, g.kanal.anzeige()));
+                    acts.ota = ui.add_enabled(!busy, egui::Button::new("Nur Agent prüfen")).clicked();
+                    if let Some(v) = g.agent_update.clone() {
+                        self.agent_banner(ui, &v, busy, &mut acts);
+                    }
+                    if g.agent_fehler {
+                        ui.label("Prüfung fehlgeschlagen. Details im Verlauf.");
+                    }
+                    if let Some(msg) = &g.agent_status {
+                        ui.label(msg);
+                    }
+                    if let Some(text) = &g.busy {
+                        ui.label(text);
+                    }
+                    acts.kanal = g.kanal.auswahl(ui, !busy && self.protected);
+                    ui.separator();
+                    crate::kern::ansicht::versionen(ui);
+                });
+            }
+            Page::Queue => {
+                egui::ScrollArea::vertical().id_salt(self.page).show(ui, |ui| {
+                    ui.heading("Warteschlange");
+                    if let Some(msg) = &g.busy {
+                        ui.label(msg);
+                    }
+                    if ui.button("Auswahl bearbeiten und installieren").clicked() {
+                        self.page = Page::Updates;
+                    }
+                    for r in &g.rows {
+                        if r.selected || r.state != RowState::Idle {
+                            let status = match r.state {
+                                RowState::Idle => "Ausgewählt",
+                                RowState::Running => "Läuft",
+                                RowState::Ok => "Fertig",
+                                RowState::Failed => "Fehler",
+                            };
+                            ui.label(format!("{status} · {} → {}", r.pkg.name, r.pkg.to));
+                        }
+                    }
+                });
+            }
+
             Page::General => {
+                crate::kern::ansicht::design(ui);
                 egui::ScrollArea::vertical()
                     .id_salt(self.page)
                     .show(ui, |ui| self.page_general(ui, &g, busy, &mut acts));
@@ -688,7 +803,12 @@ impl App {
                         } else {
                             "Updates".to_string()
                         };
+                        self.nav_item(ui, Page::Dashboard, "Dashboard");
                         self.nav_item(ui, Page::Updates, &updates);
+                        self.nav_item(ui, Page::Queue, "Warteschlange");
+
+                        self.nav_item(ui, Page::System, "System");
+                        self.nav_item(ui, Page::Agent, "Update-Agent");
                         self.nav_item(ui, Page::History, "Verlauf");
                     });
                 egui::CollapsingHeader::new(RichText::new("Einstellungen").strong())
@@ -723,14 +843,6 @@ impl App {
             .inner
             .clicked();
         if clicked {
-            if page == Page::Schedule {
-                let flag = lock(&self.s).timer.clone();
-                let ctx = ui.ctx().clone();
-                thread::spawn(move || {
-                    query_timer(&flag);
-                    ctx.request_repaint();
-                });
-            }
             self.page = page;
             ui.ctx().request_repaint();
         }
@@ -985,6 +1097,9 @@ impl App {
     }
 
     fn run_actions(&mut self, ctx: &egui::Context, acts: Actions) {
+        if acts.ota {
+            start_job(&self.s, ctx, "Agent wird geprüft …", agent_pruefen);
+        }
         if acts.search {
             start_job(&self.s, ctx, "Suche nach Updates …", search_job);
         }
@@ -1137,26 +1252,6 @@ fn draw_row(ui: &mut egui::Ui, r: &mut Row, busy: bool, acts: &mut Actions) {
             }
         });
     });
-}
-
-fn page_history(ui: &mut egui::Ui, g: &mut Shared) {
-    page_title(ui, "Verlauf");
-    ui.horizontal(|ui| {
-        if let Some(path) = log_path() {
-            if ui.button("Logdatei öffnen").clicked() {
-                proc::open(&path.to_string_lossy());
-            }
-        }
-        if ui
-            .button("Anzeige leeren")
-            .on_hover_text("Die Logdatei bleibt erhalten.")
-            .clicked()
-        {
-            g.log.clear();
-        }
-    });
-    ui.add_space(6.0);
-    log_view(ui, &g.log);
 }
 
 fn page_about(ui: &mut egui::Ui) {

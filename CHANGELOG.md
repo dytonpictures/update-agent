@@ -8,6 +8,24 @@ Aufbau für Nutzer (einfache Sprache, ohne Emojis – die kann das Fenster unter
 `### Neu`, `### Verbessert`, `### Behoben`, `### Geplant (noch nicht in dieser Version)`. Jeder Punkt sagt,
 was sich für dich ändert.
 
+## 0.5.0
+
+### Neu
+
+- Unter Windows kannst du Fehlerberichte bei eingerichtetem Berichtsserver privat übermitteln. Wiederkehrende Fehler werden für GitHub zusammengefasst. Du prüfst den Text vor dem Versand.
+- Das Dashboard zeigt offene Updates und deine Auswahl. In der Warteschlange kannst du sie vor der Installation prüfen. Unter „System“ findest du Diagnose und installierte Pakete, unter Windows steht die Programmliste unter „Programme“.
+- Unter Windows kannst du Programme und Windows-Updates getrennt suchen. Über die Paket-ID kannst du auch eine ältere Version auswählen. Einzelne Versionen lassen sich unter „Ausschlüsse“ sperren.
+- Windows zeigt den gespeicherten Zeitplan, letzte und nächste Ausführung und verpasste Termine. Du kannst mehrere Uhrzeiten eintragen und Bedingungen für Strom, Speicherplatz, Internetverbindung und Inaktivität festlegen.
+- Auf Wunsch pausieren geplante Installationen bei erkannten Spielen oder Präsentationen und überspringen laufende Programme. Für reguläre Windows-Updates kannst du eine Wartezeit setzen. Erkannte Sicherheitsupdates bleiben sofort verfügbar.
+- Im Verlauf kannst du nach Datum, Quelle und Meldung filtern und die Treffer als Text, CSV oder JSON exportieren.
+
+### Verbessert
+
+- Für die Hintergrundsuche kannst du zwei tägliche Zeitfenster festlegen. Das Suchintervall gilt für beide zusammen.
+- Auf der Seite „Update-Agent“ kannst du den Agenten separat prüfen und frühere Änderungen nachlesen. Bei künftigen Selbst-Updates zeigt das Fenster den Downloadfortschritt. Bei einer Unterbrechung versucht der Agent, den Download fortzusetzen.
+- Künftige Selbst-Updates prüfen, ob sich die neue Version starten lässt. Bei einem Fehler kann der Agent mit einer passenden Sicherung zur vorherigen Version zurückkehren. Unter Windows ist das auch von Hand möglich.
+- Unter Windows kannst du für eine Installation aus der Warteschlange einen Neustart mit Vorwarnung erlauben. Die Einstellung gilt nur für diesen Auftrag.
+
 ## 0.4.12
 
 ### Neu

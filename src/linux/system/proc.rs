@@ -32,7 +32,6 @@ pub fn available(path: &str) -> bool {
 
 extern "C" {
     fn geteuid() -> u32;
-    fn flock(fd: i32, operation: i32) -> i32;
 }
 
 /// Läuft der Prozess als root?
@@ -67,6 +66,20 @@ fn wait(child: &mut std::process::Child, timeout: Duration, what: &str) -> Resul
 
 /// Programm ausführen und Ausgabe sammeln (mit Zeitlimit).
 pub fn output(program: &str, args: &[&str], timeout: Duration, what: &str) -> Result<Output> {
+    output_mit_leser(program, args, timeout, what, |mut out| {
+        let mut v = Vec::new();
+        let _ = out.read_to_end(&mut v);
+        v
+    })
+}
+
+fn output_mit_leser(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    what: &str,
+    lesen: impl FnOnce(std::process::ChildStdout) -> Vec<u8> + Send + 'static,
+) -> Result<Output> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -76,13 +89,9 @@ pub fn output(program: &str, args: &[&str], timeout: Duration, what: &str) -> Re
     let mut child = cmd
         .spawn()
         .with_context(|| format!("{what} konnte nicht gestartet werden"))?;
-    let mut out = child.stdout.take().expect("stdout ist gepiped");
+    let out = child.stdout.take().expect("stdout ist gepiped");
     let mut err = child.stderr.take().expect("stderr ist gepiped");
-    let t_out = thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = out.read_to_end(&mut v);
-        v
-    });
+    let t_out = thread::spawn(move || lesen(out));
     let t_err = thread::spawn(move || {
         let mut v = Vec::new();
         let _ = err.read_to_end(&mut v);
@@ -203,6 +212,21 @@ pub fn run_as_root_captured(args: &[String]) -> Result<Output> {
     output(PKEXEC, &a, ROOT_TIMEOUT, "pkexec")
 }
 
+/// Beim Selbst-Update nur die Fortschrittsmeldungen des installierten Agenten anzeigen.
+pub fn agent_mit_fortschritt(melden: impl Fn(String) + Send + 'static) -> Result<Output> {
+    use std::io::{BufRead, BufReader};
+    let args = root_command(&["install-verified".into()])?;
+    let a: Vec<_> = args.iter().map(String::as_str).collect();
+    output_mit_leser(PKEXEC, &a, ROOT_TIMEOUT, "pkexec", move |out| {
+        for line in BufReader::new(out).lines().map_while(std::result::Result::ok) {
+            if let Some(text) = line.strip_prefix("Update-Agent · ") {
+                melden(text.to_owned());
+            }
+        }
+        Vec::new()
+    })
+}
+
 /// Hat `pkexec` abgebrochen, weil das Passwort nicht eingegeben wurde (126) oder nicht berechtigt (127)?
 pub fn root_cancelled(st: &ExitStatus) -> bool {
     matches!(st.code(), Some(126) | Some(127))
@@ -238,15 +262,20 @@ pub fn runtime_dir() -> Option<PathBuf> {
 
 /// Sperre über `flock` – frei, sobald der Prozess endet (auch bei Absturz). Hält, solange der Wert lebt.
 pub struct Lock {
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Zwischen fork und exec kann ein Kind noch denselben Dateideskriptor
+        // halten. Dann genügt es nicht, nur unsere Kopie zu schließen.
+        let _ = self.file.unlock();
+    }
 }
 
 impl Lock {
     /// Sperre `name` belegen, ohne zu warten. `None`, wenn ein anderer Prozess sie hält.
     pub fn try_acquire(name: &str) -> Option<Lock> {
-        use std::os::fd::AsRawFd;
-        const LOCK_EX: i32 = 2;
-        const LOCK_NB: i32 = 4;
         let path = runtime_dir()?.join(name);
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -254,7 +283,8 @@ impl Lock {
             .write(true)
             .open(path)
             .ok()?;
-        (unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0).then_some(Lock { _file: file })
+        file.try_lock().ok()?;
+        Some(Lock { file })
     }
 
     /// Hält gerade ein anderer Prozess die Sperre?
@@ -436,8 +466,10 @@ mod tests {
         let first = Lock::try_acquire(&name).expect("erste Sperre");
         // flock gilt pro geöffneter Datei: ein zweites Öffnen im selben Prozess bekommt sie nicht.
         assert!(Lock::is_held(&name));
+        let kopie = first.file.try_clone().unwrap();
         drop(first);
         assert!(!Lock::is_held(&name));
+        drop(kopie);
         if let Some(dir) = runtime_dir() {
             let _ = std::fs::remove_file(dir.join(name));
         }
