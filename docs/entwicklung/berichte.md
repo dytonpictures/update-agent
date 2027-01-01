@@ -41,3 +41,7 @@ Der öffentliche Eingang ist für Meldungen ohne Konto vorgesehen. Eine Kennung 
 ## Tests
 
 `node --test supabase/tests/*.test.mjs` testet die HTTP-Verarbeitung und den GitHub-Ablauf mit simulierten Diensten. Die CI spielt die Migration und `supabase/tests/berichte.sql` in einer frischen PostgreSQL-Datenbank mit den Rollen `anon`, `authenticated` und `service_role` ein. Die SQL-Tests ausschließlich in einer leeren Testdatenbank ausführen.
+
+## Interne Ansicht
+
+Die [interne Website](../../intern/README.md) zeigt Gruppen und Tageszahlen nach Anmeldung. Für Berichtstexte ist eine zusätzliche Freigabe nötig. Die Rollenprüfungen stehen in `supabase/tests/intern.sql`.
