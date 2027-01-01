@@ -2,9 +2,13 @@
 
 Die Oberfläche ist eine eigenständige, nur lesende Website. Sie benötigt keine Änderung an den installierten Windows- oder Linux-Clients. Einzelberichte werden erst beim Öffnen einer Gruppe abgerufen. HTML aus Meldungen wird als Text dargestellt.
 
-## Vorführung ohne Datenbank
+## Eigene Berichte lokal lesen
 
-`DEMO=1 docker compose -f intern/compose.yaml up --build` startet die lokale Demo unter `http://127.0.0.1:3100`. Alternativ lässt sich `intern/index.html` direkt öffnen. Die mitgelieferte `config.js` aktiviert ausschließlich Beispieldaten. Die Demo sendet keine Berichte und erzeugt keine Issues.
+`OFFLINE=1 docker compose -f intern/compose.yaml up --build` startet die lokale Auswertung unter `http://127.0.0.1:3100`. Alternativ `intern/index.html` mit den zugehörigen Dateien direkt öffnen. Die mitgelieferte Konfiguration startet leer. Es werden weder Daten hochgeladen noch Issues angelegt.
+
+Eine eigenständige HTML-Datei lässt sich mit `node intern/server.mjs offline > Update-Agent-Auswertung.html` erzeugen. Sie enthält keine Zugangsdaten und sperrt Netzwerkverbindungen.
+
+Unter Windows in „Info“ den Protokollordner öffnen und `update-agent.log` auswählen oder unter „Verlauf“ die Treffer als JSON speichern und einlesen. Alternativ den gesamten Text aus „Fehlerbericht erstellen“ kopieren und in die Website einfügen. Die Ansicht zeigt Fehler aus den letzten 30 Tagen. Logzeilen ohne Kennung zählen als Einträge und lassen keinen Rückschluss auf die Zahl der Installationen zu. Datumslose Meldungen verwenden den Importzeitpunkt. Doppelte Einträge werden zusammengefasst. Beim Neuladen gehen die lokalen Daten verloren.
 
 ## Freigaben
 
@@ -30,7 +34,7 @@ Ohne Freigabe erhält auch ein angemeldetes Konto keine Daten. Die Übersicht en
 
 ## Bereitstellung
 
-Die Variablen `SUPABASE_PROJECT_REF` (20 Zeichen) und `SUPABASE_PUBLISHABLE_KEY` (beginnt mit `sb_publishable_`) sind öffentlich. Keine Service-Schlüssel, Passwörter oder Worker-Tokens eintragen. Im Livebetrieb `DEMO` weglassen.
+Die Variablen `SUPABASE_PROJECT_REF` (20 Zeichen) und `SUPABASE_PUBLISHABLE_KEY` (beginnt mit `sb_publishable_`) sind öffentlich. Keine Service-Schlüssel, Passwörter oder Worker-Tokens eintragen. Im Livebetrieb `OFFLINE` weglassen.
 
 - Für Sites oder einen statischen internen Host mit Node 22 oder neuer `node intern/server.mjs build` ausführen und nur `intern/dist/` über HTTPS für das interne Team bereitstellen. Keine externe Skript- oder Schriftquelle nötig.
 - Für Docker `docker compose -f intern/compose.yaml up --build -d` starten. Der Dienst bindet nur an die lokale Adresse. Für das Team über einen internen HTTPS-Reverse-Proxy bereitstellen.

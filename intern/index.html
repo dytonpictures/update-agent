@@ -28,11 +28,22 @@
       <div id="inhalt" hidden>
         <div class="titel"><div><h1>Fehlerberichte</h1><p id="stand"></p></div>
 <button id="laden"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-7l2 2M20 2v6h-6"/></svg>Aktualisieren</button></div>
+        <section class="panel" id="import" hidden>
+          <h2>Berichte vom eigenen Gerät</h2>
+          <p>Öffne eine Datei <b>update-agent.log</b>, einen JSON-Export aus dem Verlauf oder einen gespeicherten Fehlerbericht. Die Auswertung bleibt in diesem Fenster.</p>
+          <label for="dateien">Dateien auswählen</label><input id="dateien" type="file" multiple accept=".txt,.log,.1,.md,.json">
+          <button id="leeren">Auswertung leeren</button>
+          <details><summary>Bericht aus dem Update-Agent einfügen</summary>
+          <p>Unter „Info → Fehlerbericht erstellen“ den gesamten Text kopieren und hier einfügen.</p>
+          <textarea id="eingabe" aria-label="Berichtstext" spellcheck="false" autocomplete="off"></textarea>
+          <button id="einfuegen" class="primaer">Lokal auswerten</button></details>
+          <p id="ergebnis" role="status"></p>
+        </section>
         <section class="zahlen">
           <div><span>Berichte</span><strong id="gesamt"></strong><small>In den letzten 30 Tagen</small></div>
-          <div><span>Verschiedene Kennungen</span><strong id="personen"></strong><small>Mehrfachmeldungen bereinigt</small></div>
+          <div><span>Verschiedene Kennungen</span><strong id="personen"></strong><small id="kennungText">Mehrfachmeldungen bereinigt</small></div>
           <div><span>Fehlergruppen</span><strong id="gruppen"></strong><small id="offen"></small></div>
-          <div><span>GitHub-Issues</span><strong id="issues"></strong><small>Mit Gruppen verknüpft</small></div>
+          <div><span>GitHub-Issues</span><strong id="issues"></strong><small id="issueText">Mit Gruppen verknüpft</small></div>
         </section>
         <section class="panel verlauf">
           <div class="zeile"><h2>Eingegangene Berichte</h2><span id="tageswert">Pro Tag · UTC</span></div>
@@ -46,7 +57,7 @@
           <div
             class="raster kopf"><span>Fehler und Quelle</span><span>Berichte</span><span>Kennungen</span><span>Zuletzt</span><span>Status</span><span></span></div>
           <div id="liste"></div>
-          <footer>Ein Issue entsteht ab drei verschiedenen Kennungen pro Fehlergruppe innerhalb von 30 Tagen.</footer>
+          <footer id="fuss">Ein Issue entsteht ab drei verschiedenen Kennungen pro Fehlergruppe innerhalb von 30 Tagen.</footer>
         </section>
       </div>
       <dialog id="detail" aria-labelledby="name">
@@ -59,6 +70,7 @@
       </dialog>
     </main>
     <script src="config.js"></script>
+    <script src="import.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

@@ -60,7 +60,7 @@ nav {
   border-radius: 20px;
   color: var(--gruen);
 }
-#modus.demo {
+#modus.lokal {
   color: #8e530e;
   background: #fff2d6;
 }
@@ -452,4 +452,47 @@ summary {
   cursor: pointer;
   color: var(--gruen);
   font-weight: 550;
+}
+
+#import {
+  padding: 20px 24px;
+}
+#import p {
+  margin: 8px 0 15px;
+}
+#import label {
+  display: inline-flex;
+  padding: 10px 15px;
+  background: #087462;
+  color: white;
+  border-radius: 8px;
+  font-weight: 550;
+  cursor: pointer;
+  margin: 0 10px 0 0;
+}
+#import button {
+  display: inline-flex;
+  margin: 5px 0;
+}
+#import input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+#import label:has(+ input:focus-visible) {
+  outline: 3px solid #2d978c;
+}
+#import textarea {
+  width: 100%;
+  height: 130px;
+  border: 1px solid var(--rand);
+  border-radius: 8px;
+  padding: 12px;
+}
+#import details {
+  margin-bottom: 0;
+}
+#ergebnis:empty {
+  display: none;
 }

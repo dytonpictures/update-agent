@@ -1,8 +1,8 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const config = window.konfiguration;
-const demo = config.demo === true;
-const basis = demo ? "" : "https://" + config.projekt + ".supabase.co";
+const offline = config.offline === true;
+const basis = offline ? "" : "https://" + config.projekt + ".supabase.co";
 const tag = 86400000;
 const datum = (zeit) => new Date(zeit).toISOString().slice(0, 10);
 const lokal = (zeit) =>
@@ -13,6 +13,7 @@ const lokal = (zeit) =>
     minute: "2-digit",
   });
 const beschreibung = {
+  "HTTP 404": "Download nicht gefunden",
   "0x80070005": "Zugriff verweigert",
   "0x80070002": "Datei nicht gefunden",
   "0x80070070": "Zu wenig Speicherplatz",
@@ -29,27 +30,18 @@ const quellen = {
   agent: "Update-Agent",
   office: "Microsoft Office",
 };
-function beispiel() {
-  const heute = Date.now();
-  const werte = [2, 4, 1, 3, 6, 5, 3, 4, 6, 2, 4, 5, 7, 3, 4, 3, 1, 2, 6, 8, 4, 3, 6, 2, 3, 5, 8, 6, 7, 4];
-  const tage = Object.fromEntries(werte.map((n, i) => [datum(heute - (29 - i) * tag), n]));
-  const gruppen = [
-    ["windows:0x80070643", 34, 18, 0.2, 101],
-    ["winget:0x80070005", 27, 11, 1.3, 102],
-    ["agent:konfiguration", 19, 8, 2.1, 103],
-    ["office:zeitlimit", 15, 5, 4, null],
-    ["choco:zugriff", 12, 2, 11, null],
-    ["windows:0x80070070", 8, 2, 21, null],
-    ["winget:0x80070002", 6, 1, 27, null],
-    [null, werte.reduce((a, b) => a + b) - 121, 4, 0.6, null],
-  ].map(([gruppe, anzahl, kennungen, h, issue]) => ({
-    gruppe,
-    anzahl,
-    kennungen,
-    zuletzt: heute - h * 3600000,
-    issue,
-  }));
-  return { stand: heute, tage, gruppen, kennungen: 36, details: true };
+const lokaleDaten = new Map();
+function importieren(text) {
+  if (!offline || text.length > 6 * 1024 * 1024) throw Error();
+  const neu = einlesen(text);
+  if (!neu.length) throw Error();
+  const vorher = lokaleDaten.size;
+  if (vorher + neu.length > 20000) throw Error();
+  for (const e of neu) {
+    const schluessel = JSON.stringify([e.importzeit ? null : e.eingang, e.kennung, e.bericht]);
+    if (!lokaleDaten.has(schluessel)) lokaleDaten.set(schluessel, e);
+  }
+  return lokaleDaten.size - vorher;
 }
 let token, daten, auswahl, index, ablauf, anfrage = 0, sitzung = 0;
 function element(art, text, klasse) {
@@ -117,7 +109,9 @@ function gruppe(g) {
   const quelleText = g.gruppe
     ? (quellen[quelle] || quelle) + (code.startsWith("0x") ? " · " + code : "")
     : "Manuelle Prüfung";
-  const status = g.issue
+  const status = offline
+    ? "Lokal"
+    : g.issue
     ? "Issue erstellt"
     : !g.gruppe
     ? "Ungeklärt"
@@ -154,7 +148,12 @@ function liste() {
     zeile.onclick = () => details(g);
     $("liste").append(zeile);
   }
-  if (!reihen.length) $("liste").append(element("p", "Keine passenden Meldungen gefunden."));
+  if (!reihen.length) {
+    $("liste").append(element(
+      "p",
+      daten.gruppen.length ? "Keine passenden Meldungen gefunden." : "Keine Meldungen in den letzten 30 Tagen.",
+    ));
+  }
 }
 function zeichnen() {
   const { stand, gruppen, tage } = daten;
@@ -164,6 +163,12 @@ function zeichnen() {
   $("issues").textContent = gruppen.filter((g) => g.issue).length;
   $("personen").textContent = daten.kennungen;
   $("stand").textContent = "Letzte 30 Tage · Stand " + lokal(stand) + " Uhr";
+  document.querySelector(".verlauf").hidden = !gruppen.length;
+  if (offline) {
+    $("issues").textContent = "–";
+    $("personen").textContent = daten.kennungen || "–";
+    $("leeren").disabled = !lokaleDaten.size;
+  }
   const chart = $("diagramm");
   chart.replaceChildren();
   const max = Math.max(3, Math.ceil(Math.max(0, ...Object.values(tage)) / 3) * 3);
@@ -194,17 +199,18 @@ function zeichnen() {
   }
   liste();
   $("login").hidden = true;
-  $("abmelden").hidden = demo;
+  $("abmelden").hidden = offline;
   $("inhalt").hidden = false;
-  $("modus").textContent = demo ? "Beispieldaten" : "Supabase";
+  $("modus").textContent = offline ? "Lokal · ohne Upload" : "Supabase";
 }
 async function laden() {
   const start = sitzung;
   $("laden").disabled = true;
   hinweis("");
   try {
-    const neu = demo ? beispiel() : await api("/rest/v1/rpc/ua_uebersicht", {});
+    const neu = offline ? lokalLesen(lokaleDaten.values()) : await api("/rest/v1/rpc/ua_uebersicht", {});
     if (start !== sitzung) return;
+    $("ergebnis").textContent = "";
     daten = neu;
     zeichnen();
   } catch {
@@ -217,15 +223,18 @@ async function laden() {
 function details(g) {
   auswahl = g;
   $("name").textContent = g.name;
-  $("quelle").textContent = g.quelleText + " · " + g.anzahl + " Berichte · " + g.kennungen + " Kennungen";
-  $("info").textContent = g.issue
+  $("quelle").textContent = g.quelleText + " · " + g.anzahl + (offline ? " Einträge" : " Berichte") +
+    (offline && !g.kennungen ? " · Ohne Kennung" : " · " + g.kennungen + " Kennungen");
+  $("info").textContent = offline
+    ? "Nur lokal eingelesen. Es wurde kein GitHub-Issue erstellt."
+    : g.issue
     ? "Diese Gruppe ist mit GitHub verknüpft. Der aktuelle Bearbeitungsstand steht im Issue."
     : !g.gruppe
     ? "Diese Berichte können verschiedene Ursachen haben. Sie lösen gemeinsam kein Issue aus."
     : g.kennungen >= 3
     ? "Die Meldeschwelle wurde erreicht. Der stündliche Abgleich steht noch aus."
     : "Weitere benötigte Kennungen bis zur Meldeschwelle · " + (3 - g.kennungen);
-  $("link").hidden = demo || !Number.isSafeInteger(g.issue);
+  $("link").hidden = offline || !Number.isSafeInteger(g.issue);
   $("link").textContent = "Issue #" + g.issue + " auf GitHub öffnen ↗";
   $("link").href = "https://github.com/dytonpictures/update-agent/issues/" + Number(g.issue);
   $("texte").hidden = !daten.details;
@@ -266,21 +275,15 @@ async function eintrag(i) {
   $("bericht").textContent = "";
   $("zeit").textContent = "";
   try {
-    const r = demo
-      ? {
-        eingang: g.zuletzt - i * 3600000,
-        bericht: "**Was ist passiert?**\nBeispielbericht " + (i + 1) +
-          " · Beim Prüfen der Updates wurde eine Meldung angezeigt.\n\n**Erkannter Fehler:** " + g.name +
-          "\n\n| Version | 0.5.0 |\n| Windows | 11 |\n| Architektur | x64 |\n\n**Letzte Log-Zeilen**\n" +
-          g.quelleText + " · Testdaten",
-      }
+    const r = offline
+      ? g.zeilen[i]
       : await api("/rest/v1/rpc/ua_einzelbericht", { p_gruppe: g.gruppe, p_index: i, p_stand: daten.stand });
     if (nr !== anfrage || !$("detail").open) return;
     if (r) {
       $("original").hidden = false;
       lesbar(r.bericht);
     } else $("auszug").textContent = "Bericht nicht mehr vorhanden. Bitte Übersicht aktualisieren.";
-    $("zeit").textContent = r ? lokal(r.eingang) + " Uhr" : "";
+    $("zeit").textContent = r ? (r.importzeit ? "Eingelesen am " : "") + lokal(r.eingang) + " Uhr" : "";
   } catch {
     if (nr === anfrage) $("auszug").textContent = "Einzelbericht nicht verfügbar.";
   }
@@ -323,7 +326,51 @@ document.querySelector("form").onsubmit = async (e) => {
     knopf.disabled = false;
   }
 };
-if (demo) {
-  $("modus").className = "demo";
+if (offline) {
+  $("import").hidden = false;
+  document.querySelector(".zahlen span").textContent = "Fehlereinträge";
+  document.querySelector(".verlauf h2").textContent = "Fehler im Zeitverlauf";
+  document.querySelector(".kopf span:nth-child(2)").textContent = "Einträge";
+  document.querySelector("#texte h3").textContent = "Einträge";
+  $("laden").hidden = true;
+  $("status").hidden = true;
+  $("fuss").textContent =
+    "Lokale Einträge bleiben bis zum Neuladen im Arbeitsspeicher. Bei fehlendem Datum zählt der Zeitpunkt des Einlesens.";
+  $("issueText").textContent = "Lokal deaktiviert";
+  $("kennungText").textContent = "Nur aus Fehlerberichten";
+  $("leeren").onclick = () => {
+    lokaleDaten.clear();
+    $("eingabe").value = $("suche").value = "";
+    laden();
+  };
+  $("einfuegen").onclick = () => {
+    try {
+      const n = importieren($("eingabe").value);
+      $("eingabe").value = "";
+      laden();
+      $("ergebnis").textContent = n ? "Bericht eingelesen." : "Bereits eingelesen.";
+    } catch {
+      hinweis("Keine Fehlermeldung erkannt. Bitte den vollständigen Bericht inklusive Kennungszeile einfügen.");
+    }
+  };
+  $("dateien").onchange = async (e) => {
+    let n = 0, fehler = 0;
+    const dateien = [...e.target.files];
+    e.target.value = "";
+    if (dateien.reduce((sum, f) => sum + f.size, 0) > 12 * 1024 * 1024) {
+      hinweis("Bitte höchstens 12 MiB auf einmal auswählen.");
+      return;
+    }
+    for (const f of dateien) {
+      try {
+        n += importieren(await f.text());
+      } catch {
+        fehler++;
+      }
+    }
+    await laden();
+    $("ergebnis").textContent = "Neue Einträge · " + n +
+      (fehler ? " · Nicht lesbar oder ohne Fehler · " + fehler : "");
+  };
   laden();
 } else beenden();
