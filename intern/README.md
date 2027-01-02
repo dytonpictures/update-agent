@@ -10,6 +10,10 @@ Eine eigenständige HTML-Datei lässt sich mit `node intern/server.mjs offline >
 
 Unter Windows in „Info“ den Protokollordner öffnen und `update-agent.log` auswählen oder unter „Verlauf“ die Treffer als JSON speichern und einlesen. Alternativ den gesamten Text aus „Fehlerbericht erstellen“ kopieren und in die Website einfügen. Die Ansicht zeigt Fehler aus den letzten 30 Tagen. Logzeilen ohne Kennung zählen als Einträge und lassen keinen Rückschluss auf die Zahl der Installationen zu. Datumslose Meldungen verwenden den Importzeitpunkt. Doppelte Einträge werden zusammengefasst. Beim Neuladen gehen die lokalen Daten verloren.
 
+## Verfügbarkeit der Daten
+
+Die veröffentlichte Windows-Version `v0.5.0-early` hat keine eingebaute Serveradresse und sucht die Freigabe am Tag `v0.5.0`. Solange diese fehlt, liefert sie keine privaten Berichte an die Website. Lokale Importe bleiben im Browser. Hinweise zur [Freischaltung des Berichtsservers](../docs/entwicklung/berichte.md).
+
 ## Freigaben
 
 1. Im [Berichtsprojekt](../docs/entwicklung/berichte.md) mit der Supabase CLI die Migrationen über `supabase db push --linked` einspielen. Der Issue-Worker und die Desktop-Installation bleiben unverändert.

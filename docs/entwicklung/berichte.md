@@ -10,9 +10,7 @@ Vorgesehen ist ein eigenes Supabase-Projekt `update-agent-reports` in Frankfurt 
 
 ## Server nach dem Build für v0.5.0 aktivieren
 
-Auch `v0.5.0-early` sucht die Freigabe am Tag `v0.5.0` ohne Kanalsuffix. Solange dieses Release fehlt, funktioniert die nachträgliche Aktivierung über diesen Workflow nicht. Für den nächsten Early-Access-Build vorab `REPORT_PROJECT_REF` setzen.
-
-Wurde v0.5.0 ohne Projektkennung gebaut, nach der Einrichtung den Workflow „Berichtsserver für v0.5.0 freischalten“ mit `gh workflow run berichtsziel.yml --ref v0.5.0` starten. Ein Maintainer prüft die Projektkennung und bestätigt die geschützte Umgebung `release`. Der Workflow prüft die Ablehnung einer Meldung ohne Kennung und signiert ausschließlich eine validierte Projektkennung für diese Version. Er hängt `berichte.json` einmalig an das bestehende Release an. Die Programme, OTA-Manifeste und die Kanalwahl bleiben unverändert.
+Wurde die Beta ohne Projektkennung gebaut, nach der Einrichtung den Workflow „Berichtsserver für v0.5.0 freischalten“ mit `gh workflow run berichtsziel.yml --ref v0.5.0` starten. Ein Maintainer prüft die Projektkennung und bestätigt die geschützte Umgebung `release`. Der Workflow prüft die Ablehnung einer Meldung ohne Kennung und signiert ausschließlich eine validierte Projektkennung für diese Version. Er hängt `berichte.json` einmalig an das bestehende Release an. Die Programme, OTA-Manifeste und die Kanalwahl bleiben unverändert.
 
 Unter Windows ruft „Privaten Versand prüfen“ diese Datei anhand der eingebauten Version ab. Der Agent prüft Signatur und Projektkennung vor dem Anzeigen von „Privat senden“. Die Freigabe wird nur für die laufende Sitzung gehalten. Eine fehlende oder ungültige Freigabe sendet keine Daten. Der GitHub-Entwurf bleibt eine getrennte manuelle Option.
 
@@ -43,7 +41,3 @@ Der öffentliche Eingang ist für Meldungen ohne Konto vorgesehen. Eine Kennung 
 ## Tests
 
 `node --test supabase/tests/*.test.mjs` testet die HTTP-Verarbeitung und den GitHub-Ablauf mit simulierten Diensten. Die CI spielt die Migration und `supabase/tests/berichte.sql` in einer frischen PostgreSQL-Datenbank mit den Rollen `anon`, `authenticated` und `service_role` ein. Die SQL-Tests ausschließlich in einer leeren Testdatenbank ausführen.
-
-## Interne Ansicht
-
-Die [interne Website](../../intern/README.md) zeigt Gruppen und Tageszahlen nach Anmeldung. Für Berichtstexte ist eine zusätzliche Freigabe nötig. Die Rollenprüfungen stehen in `supabase/tests/intern.sql`.
