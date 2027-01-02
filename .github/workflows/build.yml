@@ -40,6 +40,7 @@ jobs:
   build:
     env:
       REPORT_PROJECT_REF: ${{ vars.REPORT_PROJECT_REF }}
+      REPORT_EARLY: ${{ github.ref_type == 'tag' && endsWith(github.ref_name, '-early') }}
     needs: ci
     timeout-minutes: 60
     runs-on: windows-2025
@@ -64,7 +65,7 @@ jobs:
             throw "Ungültige Supabase-Projektkennung"
           }
           if (-not $env:REPORT_PROJECT_REF) {
-            Write-Output "::notice::Kein Berichtsserver eingerichtet. Der GitHub-Entwurf bleibt aktiv."
+            Write-Output "::notice::Privater Versand erst nach signierter Freigabe verfügbar. Berichte werden nur auf Wunsch übermittelt."
           }
 
       - name: Build (x64)

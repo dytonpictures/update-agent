@@ -276,6 +276,15 @@ pub fn ziel() -> Option<Ziel> {
     adresse(option_env!("REPORT_PROJECT_REF")?).map(Ziel)
 }
 
+// Maßgeblich ist der installierte Build, auch nach einem Wechsel des Update-Kanals.
+fn berichtsversion() -> &'static str {
+    if option_env!("REPORT_EARLY") == Some("true") {
+        concat!(env!("CARGO_PKG_VERSION"), "-early")
+    } else {
+        env!("CARGO_PKG_VERSION")
+    }
+}
+
 fn freigabe(daten: &[u8], key: &[u8; 32]) -> Result<Ziel> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -285,7 +294,7 @@ fn freigabe(daten: &[u8], key: &[u8; 32]) -> Result<Ziel> {
     }
     let f: Freigabe = serde_json::from_slice(daten)?;
     let url = adresse(&f.projekt).context("Projektkennung ungültig")?;
-    let text = format!("update-agent/reports/v{}/{}", env!("CARGO_PKG_VERSION"), f.projekt);
+    let text = format!("update-agent/reports/v{}/{}", berichtsversion(), f.projekt);
     crate::kern::ota::signatur_pruefen(text.as_bytes(), &f.signatur, key)?;
     Ok(Ziel(url))
 }
@@ -294,7 +303,7 @@ fn freigabe(daten: &[u8], key: &[u8; 32]) -> Result<Ziel> {
 pub fn nachladen() -> Result<Ziel> {
     use crate::kern::ota;
     let key = ota::public_key().context("Öffentlicher Schlüssel fehlt")?;
-    let url = ota::version_url(env!("CARGO_PKG_VERSION"), "berichte.json");
+    let url = ota::version_url(berichtsversion(), "berichte.json");
     freigabe(&ota::fetch(&url, 1024)?, &key)
 }
 
@@ -370,11 +379,26 @@ mod tests {
         let seed = [7u8; 32];
         let key = ota::public_from_seed(&seed);
         let projekt = "abcdefghijklmnopqrst";
-        let text = format!("update-agent/reports/v{}/{projekt}", env!("CARGO_PKG_VERSION"));
+        let tag = if std::env::var("REPORT_EARLY").as_deref() == Ok("true") {
+            concat!(env!("CARGO_PKG_VERSION"), "-early")
+        } else {
+            env!("CARGO_PKG_VERSION")
+        };
+        assert_eq!(super::berichtsversion(), tag);
+        let text = format!("update-agent/reports/v{tag}/{projekt}");
         let signatur = ota::sign(text.as_bytes(), &seed);
         let json = serde_json::json!({ "projekt": projekt, "signatur":signatur }).to_string();
         assert!(super::freigabe(json.as_bytes(), &key).is_ok());
         assert!(super::freigabe(json.replace(projekt, "aaaaaaaaaaaaaaaaaaaa").as_bytes(), &key).is_err());
+        let andere = if super::berichtsversion().ends_with("-early") {
+            env!("CARGO_PKG_VERSION")
+        } else {
+            concat!(env!("CARGO_PKG_VERSION"), "-early")
+        };
+        let fremd = format!("update-agent/reports/v{andere}/{projekt}");
+        let sig = ota::sign(fremd.as_bytes(), &seed);
+        let falsch = serde_json::json!({ "projekt":projekt, "signatur":sig }).to_string();
+        assert!(super::freigabe(falsch.as_bytes(), &key).is_err());
         let signatur = ota::sign(b"update-agent/reports/v0.0.1/abcdefghijklmnopqrst", &seed);
         let alt = serde_json::json!({ "projekt":projekt, "signatur":signatur }).to_string();
         assert!(super::freigabe(alt.as_bytes(), &key).is_err());
