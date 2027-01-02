@@ -64,6 +64,11 @@ jobs:
       - name: Tests
         run: cargo test --locked
 
+      - name: Berichtsfreigabe für Early Access
+        env:
+          REPORT_EARLY: "true"
+        run: cargo test --locked nur_signiertes_projekt_der_eigenen_version
+
   linux:
     name: Linux (Ubuntu) – Format, Clippy, Tests
     if: github.event_name != 'schedule'

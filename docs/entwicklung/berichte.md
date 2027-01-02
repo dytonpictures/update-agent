@@ -8,9 +8,13 @@ Vorgesehen ist ein eigenes Supabase-Projekt `update-agent-reports` in Frankfurt 
 2. Nach `supabase login` und `gh auth login` im Repository `bash supabase/einrichten.sh <Projektkennung>` ausführen. Die CLI kann nach dem Datenbankpasswort fragen. Der Befehl spielt die Migration ein, stellt die Funktion `reports` bereit und erzeugt bei jeder Ausführung einen neuen gemeinsamen Worker-Schlüssel. Bei einem Abbruch nach der Rotation die Einrichtung erneut ausführen. Für spätere reine Funktionsupdates genügt `supabase functions deploy reports --project-ref <Projektkennung>`.
 3. Prüfen, dass der Workflow „Fehlerberichte bündeln“ auf `main` läuft. Er wird stündlich ausgelöst und lässt sich manuell starten. Der nächste Windows-Build kompiliert nur die öffentliche Variable `REPORT_PROJECT_REF` ein. Vor einem Release im Dialog prüfen, dass „Privat senden“ erscheint. Für einen Test mit echten Diensten ausschließlich synthetische Daten und eine einzelne Kennung verwenden.
 
-## Server nach dem Build für v0.5.0 aktivieren
+## Server nach dem Build aktivieren
 
-Wurde die Beta ohne Projektkennung gebaut, nach der Einrichtung den Workflow „Berichtsserver für v0.5.0 freischalten“ mit `gh workflow run berichtsziel.yml --ref v0.5.0` starten. Ein Maintainer prüft die Projektkennung und bestätigt die geschützte Umgebung `release`. Der Workflow prüft die Ablehnung einer Meldung ohne Kennung und signiert ausschließlich eine validierte Projektkennung für diese Version. Er hängt `berichte.json` einmalig an das bestehende Release an. Die Programme, OTA-Manifeste und die Kanalwahl bleiben unverändert.
+Für Releases mit dem neuen Workflow nach der Einrichtung `gh workflow run berichtsziel.yml --ref "$TAG"` starten. `TAG` ist der vollständige veröffentlichte Tag einschließlich eines eventuellen `-early`. Ein Maintainer prüft die Projektkennung und bestätigt die geschützte Umgebung `release`. Der Workflow prüft die Zugehörigkeit zu main, Version, Änderungsprotokoll, Release-Status und die Ablehnung einer Meldung ohne Kennung. Er signiert die Projektkennung für genau diesen Tag und hängt `berichte.json` einmalig an das Release an. Die Programme, OTA-Manifeste und die Kanalwahl bleiben unverändert.
+
+Der Windows-Build merkt sich den Zusatz `-early` aus dem Release-Tag. Reguläre Beta- und stabile Builds verwenden dieselbe Freigabe, wenn die Beta später zu „Latest“ wird.
+
+**Ausnahme für die bereits veröffentlichte v0.5.0-early** – Diese Version sucht am Tag `v0.5.0` ohne Kanalsuffix. Eine Datei an `v0.5.0-early` erreicht sie nicht. Für die Korrektur ist ein neuer Build mit höherer Versionsnummer erforderlich.
 
 Unter Windows ruft „Privaten Versand prüfen“ diese Datei anhand der eingebauten Version ab. Der Agent prüft Signatur und Projektkennung vor dem Anzeigen von „Privat senden“. Die Freigabe wird nur für die laufende Sitzung gehalten. Eine fehlende oder ungültige Freigabe sendet keine Daten. Der GitHub-Entwurf bleibt eine getrennte manuelle Option.
 

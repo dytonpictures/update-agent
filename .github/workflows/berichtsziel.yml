@@ -1,9 +1,9 @@
-name: Berichtsserver für v0.5.0 freischalten
+name: Berichtsserver für Release freischalten
 on: workflow_dispatch
 permissions: {}
 jobs:
   aktivieren:
-    if: github.repository == 'dytonpictures/update-agent' && github.ref == 'refs/tags/v0.5.0'
+    if: github.repository == 'dytonpictures/update-agent' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
@@ -13,6 +13,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Tag, Version und bestehendes Release prüfen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          python3 .github/scripts/release-notes.py
+          gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft' | grep -Fx false
       - name: Bereitstellung prüfen
         env:
           REPORT_PROJECT_REF: ${{ vars.REPORT_PROJECT_REF }}
@@ -28,7 +36,7 @@ jobs:
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           REPORT_PROJECT_REF: ${{ vars.REPORT_PROJECT_REF }}
-      - name: Freigabe einmalig an bestehende Beta anhängen
-        run: gh release upload v0.5.0 berichte.json
+      - name: Freigabe einmalig an bestehendes Release anhängen
+        run: gh release upload "$GITHUB_REF_NAME" berichte.json
         env:
           GH_TOKEN: ${{ github.token }}

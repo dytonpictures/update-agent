@@ -323,7 +323,7 @@ Benutzerordner werden durch Platzhalter ersetzt. Prüfe den Text und entferne pe
 
 Mit eingerichtetem [Berichtsserver](docs/entwicklung/berichte.md) überträgt **Privat senden** unter Windows nur den sichtbaren Text an Supabase. Für drei verschiedene Kennungen mit passendem Fehler innerhalb von 30 Tagen erstellt das Projekt ein öffentliches GitHub-Issue mit Quelle, Fehlermerkmal und Zählern. Die einzelnen Berichte bleiben privat. Der stündliche Abruf löscht Berichte, die älter als 30 Tage sind. Bei einem Ausfall erfolgt die Löschung beim nächsten Abruf.
 
-Fehlt beim Bau der Windows-Beta v0.5.0 die Serveradresse, kannst du über **Privaten Versand prüfen** eine signierte Freigabe von GitHub abrufen. Dabei bleibt der Bericht auf deinem PC. Erst **Privat senden** überträgt ihn an Supabase. Die Freigabe gilt bis zum Schließen des Agenten.
+Fehlt in deiner Windows-Version die Serveradresse, kannst du über **Privaten Versand prüfen** eine signierte Freigabe von GitHub abrufen. Die Freigabe gehört zur installierten Version. Ein Wechsel des Update-Kanals ändert sie nicht. Dabei bleibt der Bericht auf deinem PC. Erst **Privat senden** überträgt ihn an Supabase. Die Freigabe gilt bis zum Schließen des Agenten.
 
 **GitHub-Entwurf öffnen** überträgt den Text als Teil der Adresse an GitHub. Wer ihn dort abschickt, veröffentlicht den Bericht auf GitHub.
 

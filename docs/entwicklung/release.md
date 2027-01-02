@@ -22,4 +22,4 @@ Tests, Release-Build für x64 und ARM64 (immer `--locked`), Linux-Paket, je eine
 
 Für den Branchschutz von `main` eignet sich der Statuscheck **CI erfolgreich**. Er verlangt, dass alle vier Prüfjobs erfolgreich abgeschlossen wurden. Vor dem Aktivieren den Namen am ersten Pull Request prüfen. Die wöchentliche Prüfung hat keinen Sammelstatus.
 
-Für die nachträgliche Aktivierung des Berichtsservers in v0.5.0 gibt es einen getrennten, manuell freizugebenden [Workflow für die signierte Projektkennung](berichte.md#server-nach-dem-build-für-v050-aktivieren).
+Für die nachträgliche Aktivierung des Berichtsservers gibt es einen getrennten, manuell freizugebenden [Workflow für die signierte Projektkennung](berichte.md#server-nach-dem-build-aktivieren).
