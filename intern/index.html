@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>Fehlerberichte · Update-Agent</title>
+    <link rel="stylesheet" href="stil.css">
+  </head>
+  <body>
+    <header>
+      <nav>
+<svg width="35" height="35" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#087462"/><path d="M9 17a9 9 0 0 1 16-5l2 3m0-7v7h-7M27 19a9 9 0 0 1-16 5l-2-3m0 7v-7h7" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<strong>Update-Agent</strong><span class="bereich">Intern</span>
+<span id="modus"></span><button id="abmelden" hidden>Abmelden</button>
+      </nav>
+    </header>
+    <main>
+      <section id="login" hidden>
+        <p class="klein">Interner Bereich</p>
+        <h1>Fehlerberichte</h1>
+        <p>Mit deinem freigeschalteten Supabase-Konto anmelden.</p>
+        <form><label>E-Mail<input type="email" name="email" required autocomplete="username"></label>
+<label>Passwort<input type="password" name="passwort" required autocomplete="current-password"></label>
+<button class="primaer">Anmelden</button></form>
+      </section>
+      <p id="hinweis" role="alert" hidden></p>
+      <div id="inhalt" hidden>
+        <div class="titel"><div><h1>Fehlerberichte</h1><p id="stand"></p></div>
+<button id="laden"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-7l2 2M20 2v6h-6"/></svg>Aktualisieren</button></div>
+        <section class="panel" id="import" hidden>
+          <h2>Berichte vom eigenen Gerät</h2>
+          <p>Öffne eine Datei <b>update-agent.log</b>, einen JSON-Export aus dem Verlauf oder einen gespeicherten Fehlerbericht. Die Auswertung bleibt in diesem Fenster.</p>
+          <label for="dateien">Dateien auswählen</label><input id="dateien" type="file" multiple accept=".txt,.log,.1,.md,.json">
+          <button id="leeren">Auswertung leeren</button>
+          <details><summary>Bericht aus dem Update-Agent einfügen</summary>
+          <p>Unter „Info → Fehlerbericht erstellen“ den gesamten Text kopieren und hier einfügen.</p>
+          <textarea id="eingabe" aria-label="Berichtstext" spellcheck="false" autocomplete="off"></textarea>
+          <button id="einfuegen" class="primaer">Lokal auswerten</button></details>
+          <p id="ergebnis" role="status"></p>
+        </section>
+        <section class="zahlen">
+          <div><span>Berichte</span><strong id="gesamt"></strong><small>In den letzten 30 Tagen</small></div>
+          <div><span>Verschiedene Kennungen</span><strong id="personen"></strong><small id="kennungText">Mehrfachmeldungen bereinigt</small></div>
+          <div><span>Fehlergruppen</span><strong id="gruppen"></strong><small id="offen"></small></div>
+          <div><span>GitHub-Issues</span><strong id="issues"></strong><small id="issueText">Mit Gruppen verknüpft</small></div>
+        </section>
+        <section class="panel verlauf">
+          <div class="zeile"><h2>Eingegangene Berichte</h2><span id="tageswert">Pro Tag · UTC</span></div>
+          <div id="diagramm"></div>
+        </section>
+        <section class="panel">
+          <div class="werkzeuge"><h2>Meldungen <span id="treffer"></span></h2>
+<input type="search" id="suche" aria-label="Fehler oder Quelle suchen" placeholder="Fehler oder Quelle suchen">
+<select id="status" aria-label="Status"><option value="">Jeder Status</option><option>In Beobachtung</option><option>Issue ausstehend</option><option>Issue erstellt</option><option>Ungeklärt</option></select>
+<select id="sort" aria-label="Sortierung"><option>Häufigste zuerst</option><option>Neueste zuerst</option></select></div>
+          <div
+            class="raster kopf"><span>Fehler und Quelle</span><span>Berichte</span><span>Kennungen</span><span>Zuletzt</span><span>Status</span><span></span></div>
+          <div id="liste"></div>
+          <footer id="fuss">Ein Issue entsteht ab drei verschiedenen Kennungen pro Fehlergruppe innerhalb von 30 Tagen.</footer>
+        </section>
+      </div>
+      <dialog id="detail" aria-labelledby="name">
+<div class="zeile"><span class="klein">Gruppendetails</span><button id="schliessen" aria-label="Schließen">✕</button></div>
+<h2 id="name"></h2><p id="quelle"></p><p id="info"></p><a id="link" target="_blank" rel="noopener noreferrer"></a>
+<section id="texte"><div class="zeile"><h3>Einzelberichte</h3><span id="position"></span></div>
+<p id="zeit"></p><div id="auszug"></div><details id="original"><summary>Originalbericht und Protokoll</summary><pre id="bericht"></pre></details>
+<div class="zeile"><button id="zurueck">← Neuer</button><button id="weiter">Älter →</button></div></section>
+<p id="schutz"></p>
+      </dialog>
+    </main>
+    <script src="config.js"></script>
+    <script src="import.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

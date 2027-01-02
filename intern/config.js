@@ -1,0 +1,1 @@
+window.konfiguration = { offline: true };

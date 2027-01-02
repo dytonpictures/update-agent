@@ -1,0 +1,12 @@
+services:
+  berichte:
+    build: .
+    ports:
+      - "127.0.0.1:3100:3000"
+    environment:
+      OFFLINE: ${OFFLINE:-0}
+      SUPABASE_PROJECT_REF: ${SUPABASE_PROJECT_REF:-}
+      SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
